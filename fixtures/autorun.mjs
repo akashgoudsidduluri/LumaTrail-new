@@ -91,6 +91,14 @@ const chromeArgs = [
         '--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36',
       ]
     : []),
+  // Real-site checks on a VM whose only egress is a proxy: LT_CHROME_PROXY=http://127.0.0.1:<port>
+  // (a local forwarder; localhost stays direct so the fixture/model proxies are not tunnelled).
+  ...(process.env.LT_CHROME_PROXY
+    ? [`--proxy-server=${process.env.LT_CHROME_PROXY}`, '--proxy-bypass-list=localhost;127.0.0.1']
+    : []),
+  // The VM egress proxy re-signs TLS with its own CA (trusted by curl/node, not by Chrome's root store).
+  // LT_CHROME_SPKI pins trust to that one CA's SPKI hash instead of ignoring certificate errors broadly.
+  ...(process.env.LT_CHROME_SPKI ? [`--ignore-certificate-errors-spki-list=${process.env.LT_CHROME_SPKI}`] : []),
   'about:blank',
 ];
 const chrome = spawn(findChrome(), chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
