@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><title>Product controls</title>
+<style>body{font:18px/1.6 system-ui;margin:6vh auto;max-width:620px;padding:0 20px}label,output,div{display:block;margin:16px 0}input,button{padding:10px}div{background:#eef2fd;padding:16px}</style>
+<h1>Store</h1>
+<label>Search support <input type="search" id="support"></label>
+<label>Search products <input type="search" id="products"></label>
+<output id="results"></output>
+<label>Maximum price <input type="range" id="price" min="0" max="100" step="5" value="10"></label>
+<output id="shown">10</output>
+<div role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="10" aria-valuenow="3" aria-label="Rating" id="rating">3</div>
+<button id="replace">Replace product field</button>
+<script>
+const byId=id=>document.getElementById(id);
+byId('products').oninput=e=>byId('results').textContent=e.target.value==='lamp'?'Found desk lamp':'No matching products';
+byId('price').oninput=e=>byId('shown').textContent=e.target.value;
+byId('rating').onkeydown=e=>{
+  if(e.key!=='ArrowRight')return;
+  const n=Math.min(10,1+Number(e.target.getAttribute('aria-valuenow')));
+  e.target.setAttribute('aria-valuenow',n);
+  e.target.textContent=n;
+};
+byId('replace').onclick=()=>{byId('products').replaceWith(byId('products').cloneNode());byId('products').value=''};
+</script></html>

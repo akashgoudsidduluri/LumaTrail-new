@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LumaTrail Reader</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 15px/1.55 system-ui, sans-serif; margin: 0; padding: 16px; }
+      main { display: grid; gap: 12px; max-width: 560px; }
+      h1 { font-size: 20px; margin: 0; }
+      .row { display: flex; gap: 8px; }
+      button, input { font: inherit; padding: 9px 14px; border-radius: 9px; }
+      input { flex: 1; min-width: 0; }
+      #answer { white-space: pre-wrap; word-break: break-word; }
+      .muted { opacity: 0.75; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>LumaTrail Reader</h1>
+      <p class="muted">
+        Reads the visible text of the active tab and answers locally.
+        Form fields are never read; pages with password or payment
+        fields are refused. Nothing leaves this device.
+      </p>
+      <p id="status" role="status">No page read yet. Press “Read this page”.</p>
+      <div class="row">
+        <button id="read" type="button">Read this page</button>
+        <button id="end" type="button">End session</button>
+      </div>
+      <label for="question">Ask about this page</label>
+      <div class="row">
+        <input id="question" type="text" placeholder="e.g. Which items are overdue?" autocomplete="off" />
+        <button id="ask" type="button">Ask</button>
+      </div>
+      <section id="answer-wrap" hidden>
+        <h2>Answer</h2>
+        <pre id="answer"></pre>
+        <p id="citations" class="muted"></p>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

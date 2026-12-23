@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LumaTrail Reader</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <main>
+      <h1>LumaTrail Reader</h1>
+      <p class="lede">
+        Reads the visible text of this tab and answers on this device.
+        Nothing is sent anywhere. Form fields are never read, and pages
+        with password or payment fields are refused.
+      </p>
+      <p id="status" role="status">No page read yet. Press “Read this page”.</p>
+      <div class="row">
+        <button id="read" type="button">Read this page</button>
+        <button id="end" type="button">End session</button>
+      </div>
+      <label for="question">Ask about this page</label>
+      <div class="row">
+        <input id="question" type="text" placeholder="e.g. Which items are overdue?" autocomplete="off" />
+        <button id="ask" type="button">Ask</button>
+      </div>
+      <section id="answer-wrap" hidden>
+        <h2>Answer</h2>
+        <pre id="answer"></pre>
+        <p id="citations" class="muted"></p>
+      </section>
+      <p id="expiry" class="muted"></p>
+    </main>
+    <script src="reader-core.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

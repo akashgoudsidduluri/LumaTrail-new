@@ -1,0 +1,13 @@
+LumaTrail
+Copyright 2026 Akash Goud Sidduluri
+
+This product includes software developed by the Nanobrowser project
+(https://github.com/nanobrowser/nanobrowser), snapshot
+09ffdf47e53b1f2b35ccc815fbc83c56f266965f, licensed under the Apache
+License, Version 2.0. See LICENSE and CHANGES.md for what LumaTrail
+changed. Nanobrowser branding is not used; LumaTrail name and artwork
+are original to this project.
+
+Architecture patterns were also informed by public descriptions of other
+browser-agent systems. No AGPL-licensed code (including Skyvern) is
+included in this repository.
