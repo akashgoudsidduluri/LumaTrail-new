@@ -42,11 +42,11 @@ async function startSession(tab) {
   return session;
 }
 
-// Clicking the toolbar action opens the side panel. setPanelBehavior with
-// openPanelOnActionClick is the supported switch; the action click handler
-// below also starts the session for the tab the user clicked on, which is
-// what grants activeTab access to that tab.
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+// Clicking the toolbar action starts the session for the tab the user
+// clicked on (which is what grants activeTab access to that tab) and opens
+// the side panel. openPanelOnActionClick must stay false: when it is true,
+// Chrome suppresses action.onClicked, so the session would never start.
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
 
 chrome.action.onClicked.addListener(async tab => {
   if (tab && typeof tab.id === 'number') {

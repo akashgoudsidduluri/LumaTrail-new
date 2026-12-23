@@ -51,3 +51,4 @@ import './scenarios';
 import './probe';
 import './record-layout';
 import './real-site-labels';
+import './capture-shots';
