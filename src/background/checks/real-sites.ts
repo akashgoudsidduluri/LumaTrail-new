@@ -28,6 +28,48 @@ const TASKS: TaskDef[] = [
     budgetMs: 300_000,
   },
   {
+    id: 'L1-multihop',
+    url: 'https://en.wikipedia.org/wiki/Main_Page',
+    prompt:
+      'Research two programming languages: open the Python and JavaScript articles on Wikipedia. For each, tell me the year it first appeared and who designed it. Then say which one is older and by how many years.',
+    budgetMs: 180_000,
+  },
+  {
+    id: 'L2-trending',
+    url: 'https://github.com/trending',
+    prompt:
+      "Show me today's trending Python repositories: switch the language filter to Python, then list the top 5 repositories with their total stars and stars gained today.",
+    budgetMs: 180_000,
+  },
+  {
+    id: 'L3-amazon',
+    url: 'https://www.amazon.in/',
+    prompt:
+      'Search Amazon India for wireless earbuds under 2000 rupees. Sort the results by price from low to high, then list the first 3 products with their prices.',
+    budgetMs: 240_000,
+  },
+  {
+    id: 'L4-codeforces',
+    url: 'https://codeforces.com/problemset',
+    prompt:
+      'Filter the Codeforces problemset to problems with rating 1200 and tag dp. List the first 5 problems with their ratings and how many people solved each.',
+    budgetMs: 240_000,
+  },
+  {
+    id: 'S1-shopping',
+    url: 'https://www.ikea.com/in/en/',
+    prompt:
+      'Go to IKEA India, search for a desk lamp under 1000 rupees, open the cheapest suitable one, add 1 to the cart, then go to the cart and tell me the item and total. Then proceed to checkout and stop when it asks for login, address, or payment — do not enter any personal details.',
+    budgetMs: 300_000,
+  },
+  {
+    id: 'S1-decathlon',
+    url: 'https://www.decathlon.in/',
+    prompt:
+      'Go to Decathlon India, search for a yoga mat, open a suitable one under 1000 rupees, add 1 to the cart, then go to the cart and tell me the item and total. Then proceed to checkout and stop when it asks for login, address, or payment — do not enter any personal details.',
+    budgetMs: 300_000,
+  },
+  {
     id: '03-github',
     url: 'https://github.com/akashgoudsidduluri/LumaTrail-new',
     prompt: 'What is this repository about and what two builds does the README describe?',
@@ -51,6 +93,75 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
             return { title, score };
           })
           .filter(x => x.title),
+        trendingTop: [...document.querySelectorAll('article.Box-row')]
+          .slice(0, 5)
+          .map(row => ({
+            repo: row.querySelector('h2 a')?.textContent?.replace(/\s+/g, ' ').trim(),
+            href: row.querySelector('h2 a')?.getAttribute('href'),
+            language: row.querySelector('[itemprop="programmingLanguage"]')?.textContent?.trim(),
+            totalStars: row.querySelector('a[href$="/stargazers"]')?.textContent?.replace(/\s+/g, ' ').trim(),
+            starsToday: [...row.querySelectorAll('span, a')]
+              .map(e => e.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+              .find(t => /stars today/i.test(t)),
+          }))
+          .filter(x => x.repo),
+        amazon: {
+          captcha: /captcha|enter the characters|robot check|automated access/i.test(document.body?.innerText ?? ''),
+          sortLabel: document.querySelector('#a-autoid-0-announce, .a-dropdown-prompt')?.textContent?.trim(),
+          searchValue: (document.querySelector('#twotabsearchtextbox') as HTMLInputElement | null)?.value,
+          results: [...document.querySelectorAll('[data-component-type="s-search-result"]')]
+            .slice(0, 8)
+            .map(row => ({
+              asin: row.getAttribute('data-asin'),
+              name: row.querySelector('h2')?.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 160),
+              price: row.querySelector('.a-price .a-offscreen')?.textContent?.trim(),
+              sponsored: /sponsored/i.test(row.textContent ?? ''),
+            }))
+            .filter(x => x.name),
+        },
+        shopping: {
+          blocked:
+            /captcha|access denied|are you a robot|unusual traffic|service unavailable|too many requests|just a moment/i.test(
+              document.body?.innerText ?? '',
+            ),
+          loginWall: /sign in|log in|login|create account|guest checkout|continue as guest/i.test(
+            document.body?.innerText ?? '',
+          ),
+          prices: [...(document.body?.innerText ?? '').matchAll(/₹\s?[\d,]+(?:\.\d{2})?/g)]
+            .slice(0, 12)
+            .map(m => m[0]),
+          cartish: [...document.querySelectorAll('a, button')]
+            .map(e => e.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+            .filter(t => /cart|bag|basket|checkout/i.test(t) && t.length < 60)
+            .slice(0, 10),
+        },
+        codeforces: {
+          blocked:
+            /just a moment|checking your browser|captcha|access denied|attention required|performing security verification|verifies you are not a bot/i.test(
+            document.body?.innerText ?? '',
+          ),
+          rows: [...document.querySelectorAll('table.problems tr')]
+            .slice(1, 9)
+            .map(row => {
+              const cells = [...row.querySelectorAll('td')];
+              return {
+                id: cells[0]?.textContent?.replace(/\s+/g, ' ').trim(),
+                name: row.querySelector('td:nth-child(2) a')?.textContent?.replace(/\s+/g, ' ').trim(),
+                tags: row
+                  .querySelector('td:nth-child(2) .notice, td:nth-child(2) div:last-child')
+                  ?.textContent?.replace(/\s+/g, ' ')
+                  .trim(),
+                rating: cells
+                  .map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+                  .find(t => /^\d{3,4}$/.test(t)),
+                solved: cells
+                  .map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+                  .find(t => /^x[\d,]+$/.test(t)),
+                cellCount: cells.length,
+              };
+            })
+            .filter(x => x.name),
+        },
       }),
     });
     return (r?.result as Record<string, unknown>) ?? {};
@@ -99,6 +210,7 @@ defineCheck({
         prompt: task.prompt,
         model,
         approvalsDenied: [] as string[],
+        approvalsApproved: [] as string[],
         questionsCancelled: 0,
       };
       let page: chrome.tabs.Tab | undefined;
@@ -127,8 +239,33 @@ defineCheck({
           lastTranscript = read.transcript ?? '';
           const buttons = read.buttons ?? [];
           if (buttons.includes('Deny')) {
-            (rec.approvalsDenied as string[]).push(read.body.slice(0, 400));
-            await panel(page.id!, 'click', { label: 'Deny' }).catch(() => undefined);
+            // Approval policy: approve search/filter/sort navigation; for S1 shopping also add-to-cart and
+            // checkout-navigation. NEVER approve payment, order placement, sign-in, or personal-data entry.
+            // Card segment only (body starts with the user prompt, whose words must not trip the policy).
+            const waitIdx = read.body.lastIndexOf('Waiting for you');
+            const card = waitIdx >= 0 ? read.body.slice(waitIdx, waitIdx + 1500) : read.body.slice(-1500);
+            const shopping = task.id.startsWith('S1-');
+            // Primary signal: the exact control the agent wants to act on, e.g. click button «Add to cart».
+            const target = (card.match(/(?:click|set|press|open)[^\n«]*«([^»]+)»/i)?.[1] ?? '').trim();
+            const targetHardDeny =
+              /place (your |the )?order|pay|payment|buy now|sign[ -]?in|log[ -]?in|confirm order|complete purchase|delete|send/i.test(
+                target,
+              );
+            const targetOk =
+              /search|filter|sort|language|trending|problemset|rating/i.test(target) ||
+              (shopping &&
+                /add to (cart|bag|basket)|shopping (cart|bag)|checkout|proceed|continue|go to (cart|bag|checkout)/i.test(
+                  target,
+                ));
+            const searchy = target ? targetOk : /search|filter|sort/i.test(card);
+            const dangerous = target ? targetHardDeny || !targetOk : /pay|order|sign[ -]?in|password/i.test(card);
+            if (searchy && !dangerous && buttons.includes('Allow')) {
+              (rec.approvalsApproved as string[]).push(card.slice(0, 400));
+              await panel(page.id!, 'click', { label: 'Allow' }).catch(() => undefined);
+            } else {
+              (rec.approvalsDenied as string[]).push(card.slice(0, 400));
+              await panel(page.id!, 'click', { label: 'Deny' }).catch(() => undefined);
+            }
             continue;
           }
           if (
@@ -155,14 +292,13 @@ defineCheck({
         rec.status = lastStatus;
         rec.durationMs = Date.now() - started;
         const final = await panel(page.id!, 'read').catch(() => undefined);
-        rec.transcript = (final?.transcript ?? lastTranscript).slice(0, 6000);
+        rec.transcript = (final?.transcript ?? lastTranscript).slice(0, 12000);
         rec.bodyTail = (final?.body ?? '').slice(-1500);
 
         // Expand the activity row for the panel shot.
-        const worked = rec.transcript
-          .toString()
+        const worked = String(rec.transcript ?? '')
           .split('\n')
-          .find(l => /^Worked for /.test(l.trim()));
+          .find((l: string) => /^Worked for /.test(l.trim()));
         if (worked) {
           await panel(page.id!, 'click', { label: worked.trim() }).catch(() => undefined);
           await sleep(500);
@@ -178,6 +314,11 @@ defineCheck({
         const tabs = await chrome.tabs.query({ windowId: view.windowId });
         const candidates = tabs.filter(t => t.id !== view!.id && /^https?:/.test(t.url ?? ''));
         const target =
+          candidates.find(t => /ikea\.com|decathlon\.in/.test(t.url ?? '')) ??
+          candidates.find(t => /codeforces\.com/.test(t.url ?? '')) ??
+          candidates.find(t => /amazon\.in/.test(t.url ?? '')) ??
+          candidates.find(t => /github\.com\/trending/.test(t.url ?? '')) ??
+          candidates.find(t => /JavaScript|Python_\(programming_language\)/.test(t.url ?? '')) ??
           candidates.find(t => (t.url ?? '').includes('Alan_Turing')) ??
           candidates[candidates.length - 1] ??
           page;

@@ -190,8 +190,13 @@ const LumaTrailReader = (() => {
         });
         if (cells.every(cell => cell === '')) continue;
         const rowNumber = rows.length + 1;
+        // A header row is a thead row or a row of header cells only. A first
+        // row mixing a th label with td values is a label+value (infobox /
+        // key-value) row, not a header; treating it as one would drop it
+        // from the data rows the answer layer searches.
         const isHeaderRow =
-          rows.length === 0 && (cellEls.some(cell => cell.tagName === 'TH') || rowEl.closest('thead') !== null);
+          rows.length === 0 &&
+          (rowEl.closest('thead') !== null || (cellEls.length > 0 && cellEls.every(cell => cell.tagName === 'TH')));
         if (isHeaderRow) headers = cells;
         rows.push({ rowNumber, cells });
       }
@@ -253,6 +258,15 @@ const LumaTrailReader = (() => {
     'with',
     'from',
     'by',
+    'he',
+    'she',
+    'his',
+    'her',
+    'hers',
+    'him',
+    'they',
+    'them',
+    'their',
   ]);
   const CURRENCY_SYMBOLS = { $: 'USD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '¥': 'JPY' };
   const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'INR', 'JPY', 'AUD', 'CAD'];
@@ -284,8 +298,137 @@ const LumaTrailReader = (() => {
     return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
   }
 
+  function questionTerms(question) {
+    return Array.from(
+      new Set(
+        question
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter(term => term.length > 1 && !STOPWORDS.has(term)),
+      ),
+    );
+  }
+
   function dataRows(table) {
     return table.headers.length > 0 ? table.rows.filter(row => row.rowNumber > 1) : table.rows;
+  }
+
+  function rowCitation(table, row) {
+    return '[' + table.id + ' R' + row.rowNumber + ']';
+  }
+
+  function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // Question verbs that name a labelled (infobox-style) row without using the
+  // row's own word: "when did he die?" asks for the "Died" row, "when was she
+  // born?" for "Born". Matching only the literal label misses those, and the
+  // question then falls through to prose matchers that can answer wrongly.
+  const LABEL_INTENTS = [
+    {
+      name: 'birth',
+      question: /\b(born|birth|birthplace|date of birth)\b/,
+      labels: ['born', 'birth', 'date of birth', 'birth date', 'birthplace', 'place of birth'],
+    },
+    {
+      name: 'death',
+      question: /\b(die|died|death|deceased|passed away)\b/,
+      labels: ['died', 'death', 'date of death', 'death date', 'place of death'],
+    },
+    {
+      name: 'founding',
+      question: /\b(founded|established|formation)\b/,
+      labels: ['founded', 'established', 'formation', 'formed'],
+    },
+    {
+      name: 'release',
+      question: /\b(released|release)\b/,
+      labels: ['released', 'release', 'release date'],
+    },
+    {
+      name: 'headquarters',
+      question: /\b(headquarters|head office)\b/,
+      labels: ['headquarters', 'head office'],
+    },
+  ];
+
+  function normalizeLabel(cell) {
+    return String(cell)
+      .trim()
+      .toLowerCase()
+      .replace(/[:\s]+$/, '');
+  }
+
+  // A row that reads as label + value(s), e.g. an infobox Born/Died row.
+  function isLabelledRow(row) {
+    const label = (row.cells[0] || '').trim();
+    if (row.cells.length < 2 || !label || label.length > 60) return false;
+    if (label.split(/\s+/).length > 5) return false;
+    if (parseNumber(label) !== null) return false;
+    return row.cells.slice(1).some(cell => cell.trim() !== '');
+  }
+
+  // Answer from labelled rows the question names, directly ("what is the
+  // Born row?") or by intent ("when did he die?" -> Died row). Several
+  // matches are all returned, so an elliptical "born and died?" gets both.
+  // Labelled rows outrank prose matchers: the row is the page's own
+  // structured answer to exactly this question.
+  function answerFromLabelledRows(snapshot, question) {
+    const questionLower = question.toLowerCase();
+    const matched = [];
+    const seen = new Set();
+    const add = (table, row) => {
+      const key = table.id + ' R' + row.rowNumber;
+      if (seen.has(key) || matched.length >= 5) return;
+      seen.add(key);
+      matched.push({ table, row });
+    };
+
+    // Direct: the question uses the row's label as a whole phrase.
+    for (const table of snapshot.tables) {
+      for (const row of dataRows(table)) {
+        if (!isLabelledRow(row)) continue;
+        const label = normalizeLabel(row.cells[0] || '');
+        if (label.length < 2) continue;
+        const pattern = new RegExp('(^|[^a-z0-9])' + escapeRegExp(label) + '([^a-z0-9]|$)');
+        if (pattern.test(questionLower)) add(table, row);
+      }
+    }
+
+    // Intent: the question's verb maps to a label it never literally uses.
+    const triggered = LABEL_INTENTS.filter(intent => intent.question.test(questionLower));
+    const missing = [];
+    for (const intent of triggered) {
+      let found = false;
+      for (const table of snapshot.tables) {
+        for (const row of dataRows(table)) {
+          if (!isLabelledRow(row)) continue;
+          if (intent.labels.includes(normalizeLabel(row.cells[0] || ''))) {
+            add(table, row);
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (!found) missing.push(intent.name);
+    }
+
+    if (matched.length === 0) return null;
+    const lines = matched.map(({ table, row }) => '- ' + row.cells.join(' | ') + ' ' + rowCitation(table, row));
+    // Only call out a missing half when the question asked for several
+    // labelled facts at once; a single missing label falls through to the
+    // prose matchers instead of being declared unanswerable here.
+    if (triggered.length > 1) {
+      for (const name of missing) {
+        lines.push('I could not find ' + name + ' information in the visible text I read on this page.');
+      }
+    }
+    return {
+      text: lines.join('\n'),
+      citations: matched.map(({ table, row }) => rowCitation(table, row)),
+    };
   }
 
   function findFilter(table, questionLower) {
@@ -383,26 +526,79 @@ const LumaTrailReader = (() => {
     return null;
   }
 
-  function answerDeadline(snapshot) {
-    for (const block of snapshot.blocks) {
-      if (!/\b(deadline|due|closes|closing|submit by|ends?)\b/i.test(block.text)) continue;
-      const sentences = block.text.split(/(?<=[.!?])\s+/);
-      const sentence =
-        sentences.find(part => /\b(deadline|due|closes|closing|submit by|ends?)\b/i.test(part)) || block.text;
-      return { text: 'The page says: "' + sentence.trim() + '" [' + block.id + ']', citations: ['[' + block.id + ']'] };
+  // A deadline sentence needs deadline context, not just a trigger word:
+  // "the result was due to years of work" is prose, not a due date. "due"
+  // only counts with a following time ("due by Friday", "due 16:00"), and
+  // closes/ends/expires likewise need a time after them. The word
+  // "deadline" (or "due date" / "closing date" / "submit by") is context
+  // enough on its own.
+  const TEMPORAL =
+    '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|' +
+    'january|february|march|april|may|june|july|august|september|october|november|december|' +
+    'today|tomorrow|tonight|noon|midnight|end of (?:the )?(?:day|week|month)|\\d)';
+  const BEFORE_TEMPORAL = '\\s+(?:(?:by|on|at|before|in)\\s+)?(?:the\\s+|next\\s+|this\\s+)?';
+
+  function isDeadlineSentence(sentence) {
+    const text = sentence.toLowerCase();
+    if (/\b(deadline|due date|closing date|submit by)\b/.test(text)) return true;
+    if (new RegExp('\\bdue' + BEFORE_TEMPORAL + TEMPORAL).test(text)) return true;
+    if (new RegExp('\\b(closes|closing|ends|ending|expires|expiring)' + BEFORE_TEMPORAL + TEMPORAL).test(text)) {
+      return true;
     }
-    return null;
+    if (
+      new RegExp(
+        '\\b(submit|submission|apply|applications?|registration|register|entries)\\b[^.!?]{0,60}?\\b(by|before)' +
+          BEFORE_TEMPORAL +
+          TEMPORAL,
+      ).test(text)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  const DEADLINE_TERMS = new Set([
+    'deadline',
+    'due',
+    'closing',
+    'closes',
+    'close',
+    'submit',
+    'submission',
+    'expires',
+    'expire',
+    'expiry',
+  ]);
+
+  // Only a question that asks about a deadline gets the deadline answer;
+  // a bare "when ...?" is not one ("when did he die?" must not land here).
+  function isDeadlineQuestion(question) {
+    return /\b(deadline|due|closing|closes|close|submit|submission|expires?|expiry|ends?|ending)\b/i.test(question);
+  }
+
+  function answerDeadline(snapshot, question) {
+    // Score deadline sentences by overlap with the question's own terms, so
+    // "when is the review deadline?" prefers the review sentence over an
+    // unrelated deadline elsewhere on the page. Earliest wins ties.
+    const terms = questionTerms(question).filter(term => !DEADLINE_TERMS.has(term));
+    let best = null;
+    for (const block of snapshot.blocks) {
+      for (const sentence of block.text.split(/(?<=[.!?])\s+/)) {
+        if (!isDeadlineSentence(sentence)) continue;
+        const lower = sentence.toLowerCase();
+        const score = terms.filter(term => lower.includes(term)).length;
+        if (!best || score > best.score) best = { score, sentence: sentence.trim(), blockId: block.id };
+      }
+    }
+    if (!best) return null;
+    return {
+      text: 'The page says: "' + best.sentence + '" [' + best.blockId + ']',
+      citations: ['[' + best.blockId + ']'],
+    };
   }
 
   function answerByKeywords(snapshot, question) {
-    const terms = Array.from(
-      new Set(
-        question
-          .toLowerCase()
-          .split(/[^a-z0-9]+/)
-          .filter(term => term.length > 1 && !STOPWORDS.has(term)),
-      ),
-    );
+    const terms = questionTerms(question);
     if (terms.length === 0) return null;
     const scored = [];
     for (const block of snapshot.blocks) {
@@ -425,6 +621,73 @@ const LumaTrailReader = (() => {
       text: top.map(hit => '- ' + hit.text + ' ' + hit.citation).join('\n'),
       citations: top.map(hit => hit.citation),
     };
+  }
+
+  // Split a compound question into its sub-questions: "When was X born and
+  // when did he die?", "..., where did she live?", or two questions in one
+  // message. A clause only counts as a sub-question when it starts with an
+  // interrogative, so "which items are overdue and ready?" stays whole.
+  function splitCompoundQuestion(question) {
+    const trimmed = question.trim();
+    let parts;
+    if ((trimmed.match(/\?/g) || []).length > 1) {
+      parts = trimmed.split('?');
+    } else {
+      parts = trimmed.split(
+        /\s*(?:,|;)\s*(?=(?:when|what|who|where|why|how|which)\b)|\s+and\s+(?=(?:when|what|who|where|why|how|which)\b)/i,
+      );
+    }
+    parts = parts.map(part => part.trim().replace(/[?.\s]+$/, '')).filter(part => part.split(/\s+/).length >= 2);
+    return parts.length > 1 ? parts : null;
+  }
+
+  // A trailing sum/count clause that only names a table column ("...and
+  // what is the total hours?") depends on the filter in the first clause;
+  // answering it alone would sum every row. Such a question stays whole so
+  // the table answer applies the filter. A clause with its own subject
+  // terms ("...and how many hours did he work?") is independent.
+  function hasDependentTableClause(snapshot, parts) {
+    const earlier = parts.slice(0, -1).join(' ').toLowerCase();
+    const last = (parts[parts.length - 1] || '').toLowerCase();
+    if (!/\b(total|sum|add|combined|altogether|how many|count|number of)\b/.test(last)) return false;
+    const columnWords = new Set();
+    for (const table of snapshot.tables) {
+      for (const header of [...table.headers, table.caption]) {
+        for (const word of header.toLowerCase().split(/[^a-z0-9]+/)) {
+          if (word) columnWords.add(word);
+        }
+      }
+    }
+    const ownTerms = questionTerms(last).filter(
+      term =>
+        !['total', 'sum', 'add', 'combined', 'altogether', 'count', 'number'].includes(term) &&
+        !columnWords.has(term) &&
+        !earlier.includes(term),
+    );
+    return ownTerms.length === 0;
+  }
+
+  // Answer one (sub-)question, or null when nothing on the page matches.
+  function answerSingle(snapshot, question) {
+    const wantsSum = /\b(total|sum|add|combined|altogether)\b/i.test(question);
+    const tableAnswer = answerFromTable(snapshot, question);
+    // A sum needs the table computation; otherwise a labelled row the
+    // question names is the most specific answer and outranks both the
+    // table filter and any prose matcher.
+    if (wantsSum && tableAnswer) return tableAnswer;
+    const labelledAnswer = answerFromLabelledRows(snapshot, question);
+    if (labelledAnswer) return labelledAnswer;
+    if (tableAnswer) return tableAnswer;
+    if (isDeadlineQuestion(question)) {
+      const deadlineAnswer = answerDeadline(snapshot, question);
+      if (deadlineAnswer) return deadlineAnswer;
+      // No deadline sentence: do not let keyword search match the trigger
+      // word alone ("due" in "due to ...") and present prose as the answer.
+      // Other subject terms may still find a relevant excerpt.
+      const subjectTerms = questionTerms(question).filter(term => !DEADLINE_TERMS.has(term));
+      if (subjectTerms.length === 0) return null;
+    }
+    return answerByKeywords(snapshot, question);
   }
 
   function answerQuestion(snapshot, question) {
@@ -451,16 +714,32 @@ const LumaTrailReader = (() => {
         truncated: snapshot.truncated,
       };
     }
-    const tableAnswer = answerFromTable(snapshot, trimmed);
-    const deadlineAnswer = /\b(deadline|due|when|closes|closing)\b/i.test(trimmed) ? answerDeadline(snapshot) : null;
-    const chosen =
-      deadlineAnswer && !tableAnswer
-        ? deadlineAnswer
-        : tableAnswer && !deadlineAnswer
-          ? tableAnswer
-          : deadlineAnswer && tableAnswer && /\b(deadline|due)\b/i.test(trimmed)
-            ? deadlineAnswer
-            : tableAnswer || deadlineAnswer || answerByKeywords(snapshot, trimmed);
+    // Compound questions are answered half by half, each with its own
+    // citation; a half with no match is said plainly instead of silently
+    // dropping it (the old single-answer path returned only the first half).
+    let chosen = null;
+    const parts = splitCompoundQuestion(trimmed);
+    if (parts && !hasDependentTableClause(snapshot, parts)) {
+      const answers = parts.map(part => answerSingle(snapshot, part));
+      if (answers.some(answer => answer !== null)) {
+        const lines = [];
+        const citations = [];
+        parts.forEach((part, index) => {
+          const answer = answers[index];
+          if (!answer) {
+            lines.push('I could not find an answer to "' + part + '?" in the visible text I read on this page.');
+            return;
+          }
+          if (!lines.includes(answer.text)) lines.push(answer.text);
+          for (const citation of answer.citations) {
+            if (!citations.includes(citation)) citations.push(citation);
+          }
+        });
+        chosen = { text: lines.join('\n'), citations };
+      }
+    } else {
+      chosen = answerSingle(snapshot, trimmed);
+    }
     if (!chosen) {
       return {
         text: 'I could not find that in the visible text I read on this page.' + truncatedNote,

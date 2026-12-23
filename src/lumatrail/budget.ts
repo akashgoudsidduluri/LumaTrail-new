@@ -19,6 +19,11 @@ export type BudgetExceededReason =
 export type BudgetCheck = { ok: true } | { ok: false; reason: BudgetExceededReason; limit: number; used: number };
 
 export interface RunBudgetOptions {
+  /**
+   * Model turns including the reserved final-synthesis turn: working turns are
+   * `maxTurns - synthesisReserveTurns`, so the run always has a turn left to
+   * answer from what it already observed instead of dying mid-task.
+   */
   maxTurns?: number;
   maxToolCalls?: number;
   maxWallClockMs?: number;
@@ -27,6 +32,13 @@ export interface RunBudgetOptions {
   costCeilingUsd?: number;
   /** Consecutive identical observations that trip the no-progress stop. */
   maxRepeatedIdenticalStates?: number;
+  /** Turns held back for the final synthesis. Defaults to 1. */
+  synthesisReserveTurns?: number;
+  /**
+   * Wall-clock held back for the final synthesis call. Defaults to 30s,
+   * capped at a quarter of `maxWallClockMs` so a small budget is not born due.
+   */
+  synthesisReserveMs?: number;
   /** Injectable clock (milliseconds). Defaults to Date.now. */
   now?: () => number;
 }
@@ -39,10 +51,44 @@ export interface RunBudgetSnapshot {
   repeatedIdenticalStates: number;
 }
 
+export interface RunBudgetRemaining {
+  turns: number;
+  toolCalls: number;
+  wallClockMs: number;
+}
+
+/**
+ * Whether the run must stop working and produce its final (partial) answer
+ * now: a hard limit is hit, or what is left is only the synthesis reserve.
+ * `exhausted` means even the synthesis model call would overrun the wall
+ * clock, so the caller must fall back to a deterministic summary.
+ */
+export type SynthesisDue =
+  | { due: false }
+  | { due: true; reason: BudgetExceededReason | 'synthesis-reserve'; exhausted: boolean; detail: string };
+
 const OK: BudgetCheck = { ok: true };
 
 function exceeded(reason: BudgetExceededReason, limit: number, used: number): BudgetCheck {
   return { ok: false, reason, limit, used };
+}
+
+/** A limit hit, in words a final answer can carry. */
+export function describeExceeded(check: Extract<BudgetCheck, { ok: false }>): string {
+  switch (check.reason) {
+    case 'max-turns':
+      return `the run reached its turn limit (${check.used} turns used)`;
+    case 'max-tool-calls':
+      return `the run reached its tool-call limit (${check.used} calls used)`;
+    case 'max-wall-clock':
+      return `the run ran out of its time budget (${Math.round(check.used / 1000)}s of ${Math.round(check.limit / 1000)}s used)`;
+    case 'max-retries-per-safe-read':
+      return 'the run reached its retry limit for a read';
+    case 'cost-ceiling':
+      return 'the run reached its cost ceiling';
+    case 'repeated-identical-state':
+      return 'the page stopped changing between observations';
+  }
 }
 
 function positive(name: string, value: number): number {
@@ -57,12 +103,18 @@ export class RunBudget {
   readonly maxRetriesPerSafeRead: number;
   readonly costCeilingUsd: number | undefined;
   readonly maxRepeatedIdenticalStates: number;
+  readonly synthesisReserveTurns: number;
+  readonly synthesisReserveMs: number;
 
   private readonly now: () => number;
   private readonly startedAt: number;
   private turns = 0;
   private toolCalls = 0;
   private cost = 0;
+  /** Time spent waiting on the user does not burn the active-work budget. */
+  private pausedTotalMs = 0;
+  private pausedAt: number | undefined;
+  private pauseDepth = 0;
   private readonly retriesByRead = new Map<string, number>();
   private lastStateFingerprint: string | undefined;
   private repeatedStates = 0;
@@ -79,6 +131,18 @@ export class RunBudget {
       this.costCeilingUsd = options.costCeilingUsd;
     }
     this.maxRepeatedIdenticalStates = positive('maxRepeatedIdenticalStates', options.maxRepeatedIdenticalStates ?? 3);
+    const reserveTurns = options.synthesisReserveTurns ?? 1;
+    if (!Number.isInteger(reserveTurns) || reserveTurns < 0) {
+      throw new RangeError('synthesisReserveTurns must be a non-negative integer');
+    }
+    this.synthesisReserveTurns = reserveTurns;
+    const reserveMs = options.synthesisReserveMs ?? 30_000;
+    if (!Number.isFinite(reserveMs) || reserveMs < 0) {
+      throw new RangeError('synthesisReserveMs must be a non-negative finite number');
+    }
+    // A reserve larger than a quarter of the budget would make the run due
+    // for synthesis before it starts; cap it instead of rejecting the budget.
+    this.synthesisReserveMs = Math.min(reserveMs, this.maxWallClockMs / 4);
     this.now = options.now ?? Date.now;
     this.startedAt = this.now();
   }
@@ -96,7 +160,70 @@ export class RunBudget {
   }
 
   get elapsedMs(): number {
-    return Math.max(0, this.now() - this.startedAt);
+    const paused = this.pausedTotalMs + (this.pausedAt === undefined ? 0 : Math.max(0, this.now() - this.pausedAt));
+    return Math.max(0, this.now() - this.startedAt - paused);
+  }
+
+  /** Hold the wall clock while the run waits on the user (a hand-over card). Nestable. */
+  pause(): void {
+    if (this.pauseDepth === 0) this.pausedAt = this.now();
+    this.pauseDepth += 1;
+  }
+
+  resume(): void {
+    if (this.pauseDepth === 0) return;
+    this.pauseDepth -= 1;
+    if (this.pauseDepth === 0 && this.pausedAt !== undefined) {
+      this.pausedTotalMs += Math.max(0, this.now() - this.pausedAt);
+      this.pausedAt = undefined;
+    }
+  }
+
+  remaining(): RunBudgetRemaining {
+    return {
+      turns: Math.max(0, this.maxTurns - this.turns),
+      toolCalls: Math.max(0, this.maxToolCalls - this.toolCalls),
+      wallClockMs: Math.max(0, this.maxWallClockMs - this.elapsedMs),
+    };
+  }
+
+  /**
+   * The budget-end trigger. Due when a hard limit is hit, when only the
+   * reserved synthesis turn is left, or when the remaining wall clock is
+   * down to the synthesis reserve — starting another working turn then risks
+   * being cut off with no final answer at all. Tool calls reserve nothing:
+   * synthesis needs no tools, so exhaustion itself is the trigger.
+   */
+  synthesisDue(): SynthesisDue {
+    const gate = this.check();
+    if (!gate.ok) {
+      return {
+        due: true,
+        reason: gate.reason,
+        // Only the wall clock can make the synthesis call itself overrun;
+        // turn/tool limits are exactly what the reserve turn is for.
+        exhausted: gate.reason === 'max-wall-clock',
+        detail: describeExceeded(gate),
+      };
+    }
+    const left = this.remaining();
+    if (left.turns <= this.synthesisReserveTurns) {
+      return {
+        due: true,
+        reason: 'synthesis-reserve',
+        exhausted: false,
+        detail: `the run reached its turn limit (${this.turns} working turns used)`,
+      };
+    }
+    if (left.wallClockMs <= this.synthesisReserveMs) {
+      return {
+        due: true,
+        reason: 'synthesis-reserve',
+        exhausted: false,
+        detail: `the run is nearly out of its time budget (${Math.round(this.elapsedMs / 1000)}s of ${Math.round(this.maxWallClockMs / 1000)}s used)`,
+      };
+    }
+    return { due: false };
   }
 
   /** Whether the run may continue at all (any dimension already exhausted). */

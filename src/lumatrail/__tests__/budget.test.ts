@@ -90,3 +90,73 @@ describe('RunBudget repeated identical state', () => {
     expect(budget.check()).toMatchObject({ ok: false, reason: 'repeated-identical-state' });
   });
 });
+
+describe('RunBudget synthesis reserve', () => {
+  it('is due when only the reserved synthesis turn is left', () => {
+    const budget = new RunBudget({ maxTurns: 3 });
+    expect(budget.synthesisDue()).toEqual({ due: false });
+    budget.consumeTurn();
+    expect(budget.synthesisDue()).toEqual({ due: false });
+    budget.consumeTurn();
+    const due = budget.synthesisDue();
+    expect(due).toMatchObject({ due: true, reason: 'synthesis-reserve', exhausted: false });
+    if (due.due) expect(due.detail).toContain('turn limit');
+    expect(budget.remaining().turns).toBe(1);
+  });
+
+  it('is due when the remaining wall clock is down to the reserve, before the hard limit', () => {
+    let now = 0;
+    const budget = new RunBudget({ maxWallClockMs: 240_000, synthesisReserveMs: 30_000, now: () => now });
+    now = 209_999;
+    expect(budget.synthesisDue()).toEqual({ due: false });
+    now = 210_000;
+    expect(budget.synthesisDue()).toMatchObject({ due: true, reason: 'synthesis-reserve', exhausted: false });
+    expect(budget.check()).toEqual({ ok: true }); // hard limit not yet hit: synthesis call may run
+  });
+
+  it('reports exhausted once the wall clock itself is spent, so no synthesis call is attempted', () => {
+    let now = 0;
+    const budget = new RunBudget({ maxWallClockMs: 240_000, now: () => now });
+    now = 240_000;
+    const due = budget.synthesisDue();
+    expect(due).toMatchObject({ due: true, reason: 'max-wall-clock', exhausted: true });
+    if (due.due) expect(due.detail).toContain('time budget');
+  });
+
+  it('is due at the tool-call limit, with the synthesis turn still available', () => {
+    const budget = new RunBudget({ maxToolCalls: 2 });
+    budget.consumeToolCall();
+    expect(budget.synthesisDue()).toEqual({ due: false });
+    budget.consumeToolCall();
+    expect(budget.synthesisDue()).toMatchObject({ due: true, reason: 'max-tool-calls', exhausted: false });
+    expect(budget.remaining()).toMatchObject({ toolCalls: 0 });
+  });
+
+  it('caps the time reserve at a quarter of a small budget so it is not born due', () => {
+    const budget = new RunBudget({ maxWallClockMs: 4_000 });
+    expect(budget.synthesisReserveMs).toBe(1_000);
+    expect(budget.synthesisDue()).toEqual({ due: false });
+  });
+
+  it('pausing for a user wait holds the wall clock, nestably', () => {
+    let now = 0;
+    const budget = new RunBudget({ maxWallClockMs: 10_000, now: () => now });
+    now = 2_000;
+    budget.pause();
+    budget.pause();
+    now = 60_000;
+    expect(budget.elapsedMs).toBe(2_000);
+    budget.resume();
+    expect(budget.elapsedMs).toBe(2_000);
+    budget.resume();
+    now = 63_000;
+    expect(budget.elapsedMs).toBe(5_000);
+    budget.resume(); // unbalanced resume is a no-op
+    expect(budget.elapsedMs).toBe(5_000);
+  });
+
+  it('rejects invalid reserve options', () => {
+    expect(() => new RunBudget({ synthesisReserveTurns: -1 })).toThrow(RangeError);
+    expect(() => new RunBudget({ synthesisReserveMs: -1 })).toThrow(RangeError);
+  });
+});

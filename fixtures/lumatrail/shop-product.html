@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Product — LumaTrail Local Shop (simulated)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        background: #f4f6f8;
+        color: #14202b;
+      }
+      .banner {
+        background: #b45309;
+        color: #fff;
+        padding: 8px 20px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 20px;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #d7e0e8;
+        border-radius: 12px;
+        padding: 24px;
+      }
+      .price {
+        font-size: 26px;
+        font-weight: 700;
+      }
+      button,
+      .btn {
+        padding: 10px 18px;
+        font-size: 16px;
+        border: 0;
+        border-radius: 8px;
+        background: #0f766e;
+        color: #fff;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-block;
+        margin-right: 10px;
+      }
+      #added {
+        font-weight: 700;
+        color: #0f766e;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner">LOCAL SIMULATED SHOP — a test fixture on localhost, not a real store</div>
+    <main>
+      <div class="card">
+        <h1 id="name">Product</h1>
+        <p id="blurb"></p>
+        <p class="price" id="price"></p>
+        <!-- Add to cart posts a form, as many real shops do: a write the agent must get approved. -->
+        <form id="add-form" method="post" action="shop-cart.html">
+          <button type="submit">Add to cart</button>
+          <a class="btn" id="view-cart" href="shop-cart.html" hidden>View cart</a>
+        </form>
+        <p id="added" role="status"></p>
+      </div>
+    </main>
+    <script>
+      const PRODUCTS = {
+        lamp: { id: 'lamp', name: 'Aurora Desk Lamp', price: 1499, blurb: 'Warm-to-cool light, USB-C powered.' },
+        headphones: { id: 'headphones', name: 'Nimbus Headphones', price: 2999, blurb: 'Over-ear, 40-hour battery.' },
+        mug: { id: 'mug', name: 'Terra Mug', price: 499, blurb: 'Ceramic, 350 ml.' },
+      };
+      const product = PRODUCTS[new URLSearchParams(location.search).get('id')] ?? PRODUCTS.lamp;
+      document.querySelector('#name').textContent = product.name;
+      document.querySelector('#blurb').textContent = product.blurb;
+      document.querySelector('#price').textContent = '₹' + product.price.toLocaleString('en-IN');
+      document.querySelector('#add-form').addEventListener('submit', e => {
+        e.preventDefault();
+        const cart = JSON.parse(localStorage.getItem('lt-local-cart') ?? '[]');
+        cart.push({ id: product.id, name: product.name, price: product.price, qty: 1 });
+        localStorage.setItem('lt-local-cart', JSON.stringify(cart));
+        document.querySelector('#added').textContent = 'Added to cart: ' + product.name;
+        document.querySelector('#view-cart').hidden = false;
+      });
+    </script>
+  </body>
+</html>

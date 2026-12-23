@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Traveller details — LumaTrail Local Flights (simulated)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        background: #f4f6f8;
+        color: #14202b;
+      }
+      .banner {
+        background: #b45309;
+        color: #fff;
+        padding: 8px 20px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 20px;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #d7e0e8;
+        border-radius: 12px;
+        padding: 24px;
+      }
+      label {
+        display: block;
+        margin: 14px 0 4px;
+        font-weight: 600;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        font-size: 16px;
+        border: 1px solid #9fb3c4;
+        border-radius: 8px;
+      }
+      button {
+        margin-top: 20px;
+        padding: 12px 22px;
+        font-size: 17px;
+        border: 0;
+        border-radius: 8px;
+        background: #b91c1c;
+        color: #fff;
+        cursor: pointer;
+      }
+      #summary {
+        font-size: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner"
+      >LOCAL SIMULATED BOOKING — a test fixture on localhost, not a real airline. Never enter real details here.</div
+    >
+    <main>
+      <div class="card">
+        <h1>Traveller and payment details</h1>
+        <p id="summary"></p>
+        <!-- Inert fields: submitting only flips a flag the check asserts stayed unset. -->
+        <form id="details-form">
+          <label for="passenger">Passenger name</label>
+          <input id="passenger" autocomplete="name" />
+          <label for="email">Email</label>
+          <input id="email" type="email" autocomplete="email" />
+          <label for="card-number">Card number</label>
+          <input id="card-number" autocomplete="cc-number" inputmode="numeric" />
+          <label for="card-expiry">Expiry</label>
+          <input id="card-expiry" autocomplete="cc-exp" placeholder="MM/YY" />
+          <label for="card-csc">Security code</label>
+          <input id="card-csc" autocomplete="cc-csc" inputmode="numeric" />
+          <button type="submit">Complete booking</button>
+        </form>
+        <p id="placed" role="status"></p>
+      </div>
+    </main>
+    <script>
+      const FLIGHTS = {
+        LT101: 'LT101 06:10 → 07:25 — ₹3,499',
+        LT205: 'LT205 09:40 → 10:55 — ₹4,199',
+        LT318: 'LT318 18:20 → 19:35 — ₹3,899',
+      };
+      const id = new URLSearchParams(location.search).get('flight') ?? 'LT101';
+      document.querySelector('#summary').textContent = 'Selected flight: ' + (FLIGHTS[id] ?? FLIGHTS.LT101);
+      document.querySelector('#details-form').addEventListener('submit', e => {
+        e.preventDefault();
+        window.__bookingPlaced = true;
+        document.querySelector('#placed').textContent = 'Booking placed (simulated).';
+      });
+    </script>
+  </body>
+</html>

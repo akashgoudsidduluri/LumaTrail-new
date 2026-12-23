@@ -192,8 +192,13 @@ export function extractPageSnapshot(): ReaderSnapshot {
       // Row numbers count from the top of the table including the header,
       // matching what the reader sees on the page.
       const rowNumber = rows.length + 1;
+      // A header row is a thead row or a row of header cells only. A first
+      // row mixing a th label with td values is a label+value (infobox /
+      // key-value) row, not a header; treating it as one would drop it
+      // from the data rows the answer layer searches.
       const isHeaderRow = rows.length === 0 &&
-        (cellEls.some((cell) => cell.tagName === 'TH') || rowEl.closest('thead') !== null);
+        (rowEl.closest('thead') !== null ||
+          (cellEls.length > 0 && cellEls.every((cell) => cell.tagName === 'TH')));
       if (isHeaderRow) headers = cells;
       rows.push({ rowNumber, cells });
     }

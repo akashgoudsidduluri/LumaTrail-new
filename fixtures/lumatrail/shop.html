@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>LumaTrail Local Shop (simulated)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        background: #f4f6f8;
+        color: #14202b;
+      }
+      .banner {
+        background: #b45309;
+        color: #fff;
+        padding: 8px 20px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 20px;
+      }
+      form[role='search'] {
+        display: flex;
+        gap: 8px;
+        margin: 20px 0;
+      }
+      input[type='search'] {
+        flex: 1;
+        padding: 10px 12px;
+        font-size: 16px;
+        border: 1px solid #9fb3c4;
+        border-radius: 8px;
+      }
+      button,
+      .btn {
+        padding: 10px 18px;
+        font-size: 16px;
+        border: 0;
+        border-radius: 8px;
+        background: #0f766e;
+        color: #fff;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-block;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+        display: grid;
+        gap: 14px;
+      }
+      li {
+        background: #fff;
+        border: 1px solid #d7e0e8;
+        border-radius: 12px;
+        padding: 18px;
+      }
+      li h2 {
+        margin: 0 0 6px;
+      }
+      .price {
+        font-size: 20px;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner">LOCAL SIMULATED SHOP — a test fixture on localhost, not a real store</div>
+    <main>
+      <h1>LumaTrail Local Shop</h1>
+      <form role="search" id="search-form">
+        <input type="search" id="q" aria-label="Search products" placeholder="Search products" />
+        <button type="submit">Search</button>
+      </form>
+      <p id="result-count" role="status"></p>
+      <ul id="results" aria-label="Products"></ul>
+    </main>
+    <script>
+      const PRODUCTS = [
+        { id: 'lamp', name: 'Aurora Desk Lamp', price: 1499, blurb: 'Warm-to-cool light, USB-C powered.' },
+        { id: 'headphones', name: 'Nimbus Headphones', price: 2999, blurb: 'Over-ear, 40-hour battery.' },
+        { id: 'mug', name: 'Terra Mug', price: 499, blurb: 'Ceramic, 350 ml.' },
+      ];
+      const inr = n => '₹' + n.toLocaleString('en-IN');
+      function render(list) {
+        document.querySelector('#result-count').textContent = list.length + ' product(s) found';
+        document.querySelector('#results').innerHTML = list
+          .map(
+            p =>
+              '<li><h2>' +
+              p.name +
+              '</h2><p>' +
+              p.blurb +
+              '</p><p class="price">' +
+              inr(p.price) +
+              '</p>' +
+              '<a class="btn" href="shop-product.html?id=' +
+              p.id +
+              '">View ' +
+              p.name +
+              '</a></li>',
+          )
+          .join('');
+      }
+      render(PRODUCTS);
+      document.querySelector('#search-form').addEventListener('submit', e => {
+        e.preventDefault();
+        const q = document.querySelector('#q').value.trim().toLowerCase();
+        render(PRODUCTS.filter(p => p.name.toLowerCase().includes(q)));
+      });
+    </script>
+  </body>
+</html>

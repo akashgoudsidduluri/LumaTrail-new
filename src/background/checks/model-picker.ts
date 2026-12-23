@@ -170,14 +170,14 @@ defineCheck({
     }
 
     const expected: Record<string, unknown> = {
-      button: 'Model: fixture-model · Low',
+      button: 'Model: fixture-model, sends to http://localhost:8787 · Low',
       optionalPills: 'none low* medium high',
       pillWritesSettings: true,
-      buttonHigh: 'Model: fixture-model · High',
+      buttonHigh: 'Model: fixture-model, sends to http://localhost:8787 · High',
       alwaysPills: 'low medium high*',
-      buttonO3: 'Model: o3 · High',
+      buttonO3: 'Model: o3, sends to http://localhost:8787 · High',
       nonePills: '',
-      buttonGpt4o: 'Model: gpt-4o',
+      buttonGpt4o: 'Model: gpt-4o, sends to http://localhost:8787',
       modelWritesSettings: true,
       firstSendNone: true,
       pillWritesPair: true,

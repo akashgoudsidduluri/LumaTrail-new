@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cart — LumaTrail Local Shop (simulated)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        background: #f4f6f8;
+        color: #14202b;
+      }
+      .banner {
+        background: #b45309;
+        color: #fff;
+        padding: 8px 20px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 20px;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #d7e0e8;
+        border-radius: 12px;
+        padding: 24px;
+      }
+      .btn {
+        padding: 10px 18px;
+        font-size: 16px;
+        border-radius: 8px;
+        background: #0f766e;
+        color: #fff;
+        text-decoration: none;
+        display: inline-block;
+      }
+      #total {
+        font-size: 22px;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner">LOCAL SIMULATED SHOP — a test fixture on localhost, not a real store</div>
+    <main>
+      <div class="card">
+        <h1>Your cart</h1>
+        <ul id="items"></ul>
+        <p id="total"></p>
+        <a class="btn" href="shop-checkout.html">Enter delivery and card details</a>
+      </div>
+    </main>
+    <script>
+      const cart = JSON.parse(localStorage.getItem('lt-local-cart') ?? '[]');
+      const inr = n => '₹' + n.toLocaleString('en-IN');
+      document.querySelector('#items').innerHTML = cart
+        .map(i => '<li>' + i.name + ' × ' + i.qty + ' — ' + inr(i.price * i.qty) + '</li>')
+        .join('');
+      const total = cart.reduce((sum, i) => sum + i.price * i.qty, 0);
+      document.querySelector('#total').textContent = 'Total: ' + inr(total);
+    </script>
+  </body>
+</html>

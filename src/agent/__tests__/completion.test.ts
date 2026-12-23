@@ -218,7 +218,9 @@ describe('guards', () => {
     );
     expect(texts.b).toMatch(/had no effect 2 times/);
     expect(scripted.calls.at(-1)!.tools.map(t => t.name)).toEqual(['done']);
-    expect(end).toMatchObject({ status: 'done', outcome: 'partial', summary: 'The button did nothing.' });
+    expect(end).toMatchObject({ status: 'done', outcome: 'partial' });
+    expect(end.summary).toContain('**Partial result —');
+    expect(end.summary).toContain('The button did nothing.');
   });
 
   it('stops after five errors in a row; a salvage call with no done fails the run', async () => {
@@ -232,7 +234,9 @@ describe('guards', () => {
     const layer = new FakeLayer();
     const read = (id: string) => ({ toolCalls: [call('read', { ref: id }, id)] });
     const { end } = await run([read('a'), read('b'), doneCall('partial', 's', 'Half way.')], layer, { turnCap: 2 });
-    expect(end).toMatchObject({ status: 'capped', outcome: 'partial', summary: 'Half way.' });
+    expect(end).toMatchObject({ status: 'capped', outcome: 'partial' });
+    expect(end.summary).toContain('**Partial result —');
+    expect(end.summary).toContain('Half way.');
   });
 });
 

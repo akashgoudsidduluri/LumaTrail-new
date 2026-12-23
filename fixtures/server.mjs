@@ -44,6 +44,8 @@ import { EventEmitter } from 'node:events';
 
 export const PORT = Number(process.env.FIXTURE_PORT ?? 8787);
 const PAGES = resolve(import.meta.dirname, 'pages');
+// LumaTrail's own fixture pages (local shop/booking) live beside the kit fixtures, served under /lumatrail/.
+const LUMATRAIL = resolve(import.meta.dirname, 'lumatrail');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -95,8 +97,10 @@ function send(res, status, body, headers = {}) {
 
 async function serveStatic(res, path) {
   const relative = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, '');
-  let file = join(PAGES, relative || 'index.html');
-  if (!file.startsWith(PAGES)) return send(res, 403, 'forbidden');
+  const inLumatrail = relative.startsWith('lumatrail/');
+  const base = inLumatrail ? LUMATRAIL : PAGES;
+  let file = join(base, (inLumatrail ? relative.slice('lumatrail/'.length) : relative) || 'index.html');
+  if (!file.startsWith(base)) return send(res, 403, 'forbidden');
   try {
     if ((await stat(file)).isDirectory()) file = join(file, 'index.html');
     const body = await readFile(file);

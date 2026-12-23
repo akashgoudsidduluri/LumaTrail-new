@@ -53,3 +53,4 @@ import './record-layout';
 import './real-site-labels';
 import './capture-shots';
 import './real-sites';
+import './local-flow';

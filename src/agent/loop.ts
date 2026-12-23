@@ -23,6 +23,11 @@ import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
 import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
 import type { AgentTool, ToolKind } from './tools';
+import { RunBudget } from '../lumatrail/budget';
+import type { RunBudgetOptions } from '../lumatrail/budget';
+import { deterministicPartialSummary, labelPartialSummary } from './budget-synthesis';
+import type { Observation, PartialSummaryInput } from './budget-synthesis';
+import { blockedNote, detectBlockedPage } from './blocked-page';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
 export const RESULT_CAP = 8_000;
@@ -68,6 +73,14 @@ export interface LoopOptions {
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   turnCap: number;
+  /**
+   * The run budget (turns incl. the reserved synthesis turn, tool calls,
+   * wall clock). Defaults: turnCap working turns + 1 synthesis turn, 80 tool
+   * calls, 240s of active work with the last 30s reserved for synthesis —
+   * so a run answers partially from what it observed instead of being cut
+   * off mid-task with no final answer. Time waiting on the user is paused.
+   */
+  budget?: RunBudgetOptions;
   /** Screenshots may reach the model only when true (local model or explicit user consent). */
   allowScreenshots?: boolean;
   /** The conversation's mode, for the page header; only the user changes it. */
@@ -91,8 +104,8 @@ export interface LoopEnd {
   status: RunStatus;
   outcome?: 'success' | 'partial' | 'failed';
   reason?: string;
-  /** Why the run ended badly, when the loop knows: a guard, the context, the provider, or a reply cut off. */
-  cause?: 'guard_errors' | 'guard_no_effect' | 'context' | 'provider' | 'cut';
+  /** Why the run ended badly, when the loop knows: a guard, the budget, the context, the provider, or a reply cut off. */
+  cause?: 'guard_errors' | 'guard_no_effect' | 'budget' | 'context' | 'provider' | 'cut';
   /** The provider's failure that ended the run, as its status code says. */
   providerError?: { status?: number; overflow: boolean; network?: boolean };
   summary?: string;
@@ -165,8 +178,14 @@ export function stopsBatch(call: ToolCallRequest, outcome: CallOutcome): boolean
 
 export class AgentLoop {
   readonly writer: RunWriter;
+  /** The run budget; synthesis is due when only its reserve is left. */
+  readonly budget: RunBudget;
   #usage: Usage = ZERO_USAGE;
   #turns = 0;
+  /** What tool results actually showed, for the budget-end partial answer. */
+  #observations: Observation[] = [];
+  /** Blocked pages already handed over, by tab+kind+site, until one clears. */
+  #blockedClaims = new Set<string>();
   #toolNames: Set<string>;
   /** The address the model last saw for each tab, for the header's "changed" line. */
   #seen = new Map<number, string>();
@@ -201,6 +220,12 @@ export class AgentLoop {
   }
 
   constructor(readonly options: LoopOptions) {
+    this.budget = new RunBudget({
+      maxTurns: options.turnCap + 1,
+      maxToolCalls: 80,
+      maxWallClockMs: 240_000,
+      ...options.budget,
+    });
     this.writer = new RunWriter(options.conversationId, options.runId);
     this.guards = new Guards(options.restore?.guards);
     if (options.restore) this.#debt = options.restore.debt.map(d => ({ ...d }));
@@ -428,10 +453,24 @@ export class AgentLoop {
       this.options.signal,
     );
     if (!result.ok) return;
+    this.budget.consumeToolCall();
+    this.#observe('snapshot', result, true);
     this.#seen.set(active.tabId, active.url);
     // Kept within budget: a share of the window, at 4 characters a token.
     const budget = Math.max(2_000, Math.min(30_000, this.options.model.profile.contextWindow * 4 * 0.2));
-    const outline = cutText(result.text, budget, '… the outline was cut; take a snapshot to see more.');
+    let outline = cutText(result.text, budget, '… the outline was cut; take a snapshot to see more.');
+    // A blocked page from the start: say so at once, so the first turn hands
+    // it to the user instead of spending the budget retrying against it.
+    const blocked = detectBlockedPage({
+      title: result.page?.title,
+      url: result.page?.url ?? active.url,
+      text: result.text,
+    });
+    if (blocked) {
+      outline += `\n${note(
+        `${blockedNote(blocked, 'unavailable')} Hand it over with ask_user (kind "takeover") as your first step.`,
+      )}`;
+    }
     const user = [...(await activeBranch(this.options.conversationId))]
       .reverse()
       .find((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned);
@@ -531,12 +570,128 @@ export class AgentLoop {
     return null;
   }
 
-  /** After a call: hand-overs, guards, verification debt and the result cap. */
+  /** Records what a result showed, for the budget-end partial answer. */
+  #observe(tool: string, result: Result | undefined, ok: boolean): void {
+    const detail = result?.error
+      ? result.error.code
+      : result?.receipt
+        ? [result.receipt.target, result.receipt.effect.verdict].filter(Boolean).join(' · ')
+        : undefined;
+    this.#observations = [
+      ...this.#observations.slice(-29),
+      {
+        tool,
+        ok,
+        ...(result?.page?.title ? { title: result.page.title } : {}),
+        ...(result?.page?.url && siteOf(result.page.url) ? { site: siteOf(result.page.url) } : {}),
+        ...(detail ? { detail } : {}),
+      },
+    ];
+  }
+
+  #partialInput(reason: string): PartialSummaryInput {
+    return {
+      reason,
+      observations: this.#observations,
+      unverified: [
+        ...this.#debt.filter(d => d.state === 'open').map(d => `${d.label}: not verified.`),
+        ...unverifiedLines(this.#debt),
+      ],
+      turns: this.#turns,
+      toolCalls: this.budget.toolCallsUsed,
+    };
+  }
+
+  /**
+   * A blocked page (Cloudflare check, CAPTCHA, 503 rate limit): one bounded
+   * re-observe in case it was transient, then the step is handed to the user
+   * at once via ask_user takeover — never retried against until the budget
+   * is gone. A page already handed over and still blocked only gets a note.
+   */
+  async #blockedPage(outcome: CallOutcome): Promise<CallOutcome> {
+    const result = outcome.result;
+    if (!result || outcome.skipped || outcome.done || outcome.handover) return outcome;
+    if (outcome.call.toolName === 'ask_user' || outcome.call.toolName === 'done') return outcome;
+    const args = (outcome.call.input ?? {}) as Record<string, unknown>;
+    const tabId = result.page?.tabId ?? (args.tabId as number | undefined) ?? this.#activeTab;
+    const url = result.page?.url ?? (tabId !== null && tabId !== undefined ? this.#seen.get(tabId) : undefined);
+    const blocked = detectBlockedPage({ title: result.page?.title, url, text: outcome.text });
+    if (!blocked) {
+      // A clean observation of the tab retires any earlier block claim on it.
+      if (tabId !== null && tabId !== undefined && result.page) {
+        for (const key of [...this.#blockedClaims]) if (key.startsWith(`${tabId}:`)) this.#blockedClaims.delete(key);
+      }
+      return outcome;
+    }
+    if (tabId === null || tabId === undefined) {
+      return { ...outcome, text: `${outcome.text}\n${note(blockedNote(blocked, 'unavailable'))}` };
+    }
+    const key = `${tabId}:${blocked.kind}:${url ? siteOf(url) : (result.page?.title ?? '')}`;
+    if (this.#blockedClaims.has(key)) {
+      return { ...outcome, handover: true, text: `${outcome.text}\n${note(blockedNote(blocked, 'still-blocked'))}` };
+    }
+    // Claim synchronously, before any await: parallel reads of the same
+    // blocked page must not each open a hand-over card.
+    this.#blockedClaims.add(key);
+    if (this.budget.synthesisDue().due) {
+      return { ...outcome, handover: true, text: `${outcome.text}\n${note(blockedNote(blocked, 'budget'))}` };
+    }
+    // One re-observe: a challenge that was still settling may have cleared.
+    if (this.budget.consumeToolCall().ok) {
+      const seen = await this.options.layer.call('snapshot', { tabId }, this.options.signal).catch(() => null);
+      if (seen?.ok) {
+        this.#observe('snapshot', seen, true);
+        const still = detectBlockedPage({ title: seen.page?.title, url: seen.page?.url, text: seen.text });
+        if (!still) {
+          this.#blockedClaims.delete(key);
+          return {
+            ...outcome,
+            text: `${outcome.text}\n${note('the blocked-page check cleared on re-observe; the fresh observation follows.')}\n${seen.text}`,
+          };
+        }
+      }
+    }
+    if (!this.budget.consumeToolCall().ok) {
+      return { ...outcome, handover: true, text: `${outcome.text}\n${note(blockedNote(blocked, 'budget'))}` };
+    }
+    // Hand the step to the user now. Their wait does not burn the budget.
+    this.budget.pause();
+    const answer = await this.options.layer
+      .call('ask_user', { tabId, kind: 'takeover', message: blocked.handoverMessage }, this.options.signal)
+      .catch(() => null)
+      .finally(() => this.budget.resume());
+    if (!answer) {
+      return { ...outcome, handover: true, text: `${outcome.text}\n${note(blockedNote(blocked, 'unavailable'))}` };
+    }
+    this.#observe('ask_user', answer, answer.ok);
+    if (!answer.ok) {
+      const cancelled = answer.error?.code === 'USER_DECLINED';
+      return {
+        ...outcome,
+        handover: true,
+        isError: true,
+        text: `${outcome.text}\n${note(blockedNote(blocked, cancelled ? 'cancelled' : 'unavailable'))}\n${answer.text}`,
+      };
+    }
+    const still = detectBlockedPage({ title: answer.page?.title, url: answer.page?.url, text: answer.text });
+    if (!still) this.#blockedClaims.delete(key);
+    return {
+      ...outcome,
+      handover: true,
+      text: `${outcome.text}\n${note(blockedNote(blocked, still ? 'still-blocked' : 'given-back'))}\n${answer.text}`,
+    };
+  }
+
+  /** After a call: hand-overs, blocked pages, guards, verification debt and the result cap. */
   async afterToolCall(given: CallOutcome): Promise<CallOutcome> {
     let outcome = given;
     if (outcome.result?.error?.code === 'USER_STEP' && outcome.result.error.details)
       outcome = await this.#handOver(outcome);
     else if (!outcome.skipped && !outcome.done) outcome = await this.#promptDialog(outcome);
+    if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
+      this.#observe(outcome.call.toolName, outcome.result, !outcome.isError);
+    }
+    outcome = await this.#blockedPage(outcome);
     const page = outcome.result?.page;
     if (page) this.#seen.set(page.tabId, page.url);
     const notes: string[] = [];
@@ -610,10 +765,11 @@ export class AgentLoop {
       messageId: this.#replyId,
       row: this.#row(outcome.call, 'waiting'),
     });
-    const answer = await this.options.host.handover(
-      { toolCallId: outcome.call.toolCallId, tabId, details, partial },
-      this.options.signal,
-    );
+    // Waiting on the user is not active work: the budget clock holds.
+    this.budget.pause();
+    const answer = await this.options.host
+      .handover({ toolCallId: outcome.call.toolCallId, tabId, details, partial }, this.options.signal)
+      .finally(() => this.budget.resume());
     await this.writer.run({ pendingPrompt: undefined });
     if (answer === 'given-back') {
       // The user did the step: the model gets a full observation of the page, as after ask_user takeover.
@@ -735,8 +891,16 @@ export class AgentLoop {
       return { status, outcome: done.outcome, summary: done.summary, usage: this.#usage, turns: this.#turns };
     }
     if (this.#guardStop) return this.salvage(this.#guardStop.reason, `guard_${this.#guardStop.guard}`);
+    if (!reply.toolCalls.length && !this.#mutated) {
+      return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
+    }
+    // Budget end: only the synthesis reserve is left (turn, tool or time).
+    // Answer now from what was observed instead of starting a turn that
+    // may be cut off with no final answer at all.
+    const due = this.budget.synthesisDue();
+    if (due.due) return this.salvage(`${due.detail}.`, 'budget');
+    if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
     if (!reply.toolCalls.length) {
-      if (!this.#mutated) return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
       // Plain text after a mutation: one note, then partial.
       this.#plainEndings++;
       if (this.#plainEndings >= 2) {
@@ -745,38 +909,65 @@ export class AgentLoop {
       await this.writer.appNote('you acted on a page in this run; finish with `done` and an honest outcome.');
       return null;
     }
-    if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
     return null;
   }
 
   /**
-   * The salvage call: when a guard or the turn cap stops the run, one last request in which only `done` is offered, so
-   * the user gets an honest summary rather than a silent stop.
+   * The salvage call: when a guard, the turn cap or the run budget stops the
+   * run, one last request in which only `done` is offered (the reserved
+   * synthesis turn), so the user gets a final answer from what was already
+   * observed — labelled partial, verified kept apart from not verified —
+   * rather than a silent stop. If that call fails, returns no `done`, or
+   * would itself overrun the wall clock, a deterministic partial summary
+   * from the recorded observations stands in; there is always an answer.
    */
-  async salvage(reason: string, cause: 'guard_errors' | 'guard_no_effect' | 'cap'): Promise<LoopEnd> {
-    const failedEnd: LoopEnd =
-      cause === 'cap'
-        ? { status: 'capped', outcome: 'partial', reason, usage: this.#usage, turns: this.#turns }
-        : { status: 'failed', outcome: 'failed', reason, cause, usage: this.#usage, turns: this.#turns };
-    if (this.options.signal.aborted) return failedEnd;
+  async salvage(reason: string, cause: 'guard_errors' | 'guard_no_effect' | 'cap' | 'budget'): Promise<LoopEnd> {
+    const capped = cause === 'cap' || cause === 'budget';
+    const input = this.#partialInput(reason.replace(/\.$/, ''));
+    const fallback: LoopEnd = capped
+      ? {
+          status: 'capped',
+          outcome: 'partial',
+          reason,
+          cause: 'budget',
+          summary: deterministicPartialSummary(input),
+          usage: this.#usage,
+          turns: this.#turns,
+        }
+      : {
+          status: 'failed',
+          outcome: 'failed',
+          reason,
+          cause,
+          summary: deterministicPartialSummary(input),
+          usage: this.#usage,
+          turns: this.#turns,
+        };
+    if (this.options.signal.aborted) return { ...fallback, summary: undefined };
+    // The wall clock is already spent: a synthesis model call would overrun
+    // it, so the deterministic summary is the final answer.
+    const due = this.budget.synthesisDue();
+    if (due.due && due.exhausted) return fallback;
     await this.writer.appNote(
-      `the run is stopping: ${reason} Only done is available now: call done with "partial" or "failed" and an honest summary of what was and was not done.`,
+      `the run is stopping: ${reason} No more tools are available except done. Call done now with "partial" (or "failed" if nothing was achieved) and a final answer built only from results you already observed in this run: label it partial, say what was verified and what was not, and claim nothing you did not see.`,
     );
     await this.storeHeader();
     const request = await this.prepareRequest();
     const reply = await this.#stream({ ...request, tools: [DONE_TOOL] });
-    if (reply === 'aborted' || reply.error) return failedEnd;
+    if (reply === 'aborted') return { ...fallback, summary: undefined };
+    if (reply.error) return fallback;
     const call = reply.toolCalls.find(c => c.toolName === 'done' && !c.invalid);
     for (const c of reply.toolCalls) {
       const text = c === call ? 'done: the run ends.' : 'skipped: only done was available.';
       await this.#record({ call: c, kind: 'control', text, isError: c !== call, skipped: c !== call });
     }
-    if (!call) return failedEnd;
+    if (!call) return fallback;
     const args = (call.input ?? {}) as Record<string, unknown>;
     const outcome: 'partial' | 'failed' = args.outcome === 'failed' ? 'failed' : 'partial';
-    const lost = unverifiedLines(this.#debt);
-    const summary = [String(args.summary ?? ''), ...lost.map(l => `- ${l}`)].filter(Boolean).join('\n\n');
-    if (cause === 'cap') return { ...failedEnd, summary };
+    const modelSummary = String(args.summary ?? '').trim();
+    if (!modelSummary) return fallback;
+    const summary = labelPartialSummary(modelSummary, input);
+    if (capped) return { ...fallback, summary };
     return {
       status: outcome === 'failed' ? 'failed' : 'done',
       outcome,
@@ -798,10 +989,22 @@ export class AgentLoop {
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
         await this.#deliverSteering();
+        // Budget end between turns (time spent in a long call, a hand-over,
+        // compaction): synthesize the partial answer now, with the reserve,
+        // instead of starting a turn that gets cut off answerless.
+        const due = this.budget.synthesisDue();
+        if (due.due) return this.#finish(await this.salvage(`${due.detail}.`, 'budget'));
         await this.storeHeader();
         const request = await this.prepareRequest();
         const check = await this.prepareNextTurn(request);
         if (check.stop) return this.#end({ status: 'failed', outcome: 'failed', reason: check.stop, cause: 'context' });
+        const turnGate = this.budget.consumeTurn();
+        if (!turnGate.ok) {
+          const nowDue = this.budget.synthesisDue();
+          return this.#finish(
+            await this.salvage(`${nowDue.due ? nowDue.detail : 'the run budget is spent'}.`, 'budget'),
+          );
+        }
         this.#turns++;
         emit({ type: 'turn_start', turn: this.#turns });
         const sent = check.request ?? request;
@@ -848,17 +1051,7 @@ export class AgentLoop {
         const outcomes = await this.#runBatch(reply);
         if (signal.aborted && !outcomes.some(o => o.done)) return this.#end({ status: 'stopped' });
         const end = await this.finishTurn(reply, outcomes);
-        if (end) {
-          // done's summary is the answer the user reads, written as the agent's message.
-          if (end.summary) {
-            const entry = await this.writer.message({
-              role: 'assistant',
-              parts: [{ type: 'text', text: end.summary }],
-            });
-            emit({ type: 'message_end', entry: assistantDisplay(entry) });
-          }
-          return this.#end(end);
-        }
+        if (end) return this.#finish(end);
       }
     } finally {
       emit({ type: 'agent_end', runId: this.options.runId });
@@ -867,6 +1060,18 @@ export class AgentLoop {
 
   #end(end: Partial<LoopEnd> & { status: RunStatus }): LoopEnd {
     return { usage: this.#usage, turns: this.#turns, ...end };
+  }
+
+  /** The end's summary is the answer the user reads, written as the agent's message. */
+  async #finish(end: LoopEnd): Promise<LoopEnd> {
+    if (end.summary) {
+      const entry = await this.writer.message({
+        role: 'assistant',
+        parts: [{ type: 'text', text: end.summary }],
+      });
+      this.options.emit({ type: 'message_end', entry: assistantDisplay(entry) });
+    }
+    return this.#end(end);
   }
 
   async #deliverSteering(): Promise<void> {
@@ -1083,6 +1288,18 @@ export class AgentLoop {
     emit({ type: 'tool_execution_start', messageId: this.#replyId, row: this.#row(call, 'running') });
     const refused = await this.beforeToolCall(call);
     if (refused) return this.afterToolCall(refused);
+    // The tool budget: past it, calls are not dispatched at all; the turn
+    // ends in budget synthesis from what was already observed. `done` is
+    // free — it is how the synthesis answer itself arrives.
+    if (call.toolName !== 'done' && !this.budget.consumeToolCall().ok) {
+      return this.afterToolCall({
+        call,
+        kind,
+        isError: true,
+        skipped: true,
+        text: 'skipped: the run budget is spent; this call was not run. The final partial answer follows from what was already observed.',
+      });
+    }
     // The intent record is on disk before anything is dispatched.
     await this.writer.intent(call.toolCallId, call.toolName, args);
     let outcome: CallOutcome;
@@ -1116,7 +1333,11 @@ export class AgentLoop {
     } else {
       // Mutations return their diff; the model never sets `observe`.
       const sent = kind === 'mutate' && call.toolName !== 'tabs' ? { ...args, observe: 'diff' } : args;
-      const result = await this.options.layer.call(call.toolName, sent, signal);
+      // ask_user waits on the person; that wait is not active-work budget.
+      if (call.toolName === 'ask_user') this.budget.pause();
+      const result = await this.options.layer.call(call.toolName, sent, signal).finally(() => {
+        if (call.toolName === 'ask_user') this.budget.resume();
+      });
       outcome = { call, kind, text: result.text, isError: !result.ok, result };
     }
     return this.afterToolCall(outcome);

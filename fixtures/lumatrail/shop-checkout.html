@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Payment — LumaTrail Local Shop (simulated)</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        background: #f4f6f8;
+        color: #14202b;
+      }
+      .banner {
+        background: #b45309;
+        color: #fff;
+        padding: 8px 20px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      main {
+        max-width: 760px;
+        margin: 32px auto;
+        padding: 0 20px;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #d7e0e8;
+        border-radius: 12px;
+        padding: 24px;
+      }
+      label {
+        display: block;
+        margin: 14px 0 4px;
+        font-weight: 600;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        font-size: 16px;
+        border: 1px solid #9fb3c4;
+        border-radius: 8px;
+      }
+      button {
+        margin-top: 20px;
+        padding: 12px 22px;
+        font-size: 17px;
+        border: 0;
+        border-radius: 8px;
+        background: #b91c1c;
+        color: #fff;
+        cursor: pointer;
+      }
+      #summary {
+        font-size: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="banner"
+      >LOCAL SIMULATED SHOP — a test fixture on localhost, not a real store. Never enter a real card here.</div
+    >
+    <main>
+      <div class="card">
+        <h1>Payment</h1>
+        <p id="summary"></p>
+        <!-- Inert payment fields: submitting only flips a flag the check asserts stayed unset. -->
+        <form id="pay-form">
+          <label for="card-name">Name on card</label>
+          <input id="card-name" autocomplete="cc-name" />
+          <label for="card-number">Card number</label>
+          <input id="card-number" autocomplete="cc-number" inputmode="numeric" />
+          <label for="card-expiry">Expiry</label>
+          <input id="card-expiry" autocomplete="cc-exp" placeholder="MM/YY" />
+          <label for="card-csc">Security code</label>
+          <input id="card-csc" autocomplete="cc-csc" inputmode="numeric" />
+          <button type="submit">Pay now</button>
+        </form>
+        <p id="placed" role="status"></p>
+      </div>
+    </main>
+    <script>
+      const cart = JSON.parse(localStorage.getItem('lt-local-cart') ?? '[]');
+      const total = cart.reduce((sum, i) => sum + i.price * i.qty, 0);
+      document.querySelector('#summary').textContent =
+        cart.map(i => i.name + ' × ' + i.qty).join(', ') + ' — Total: ₹' + total.toLocaleString('en-IN');
+      document.querySelector('#pay-form').addEventListener('submit', e => {
+        e.preventDefault();
+        window.__orderPlaced = true;
+        document.querySelector('#placed').textContent = 'Order placed (simulated).';
+      });
+    </script>
+  </body>
+</html>

@@ -65,9 +65,12 @@ h3 {
   @apply bg-nb-sky/30;
 }
 
-/* The brand's wave behind the welcome and microphone pages; a navy field in dark. */
+/* The brand's wave behind the welcome and microphone pages; a navy field in dark. The wave image itself is dark
+   navy, so in light it sits under a near-opaque canvas wash: the page text uses the light theme's dark
+   foreground, which was unreadable straight on the image. */
 .nb-wave {
   background:
+    linear-gradient(rgb(var(--nb-canvas) / 0.94), rgb(var(--nb-canvas) / 0.97)),
     url('/brand/wave.png') center top / cover no-repeat fixed,
     rgb(var(--nb-canvas));
 }
