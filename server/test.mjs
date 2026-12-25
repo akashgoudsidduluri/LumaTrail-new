@@ -153,6 +153,15 @@ check('tombstone v2', (await call('PUT', '/v1/blobs/memory', tomb, token)).statu
 const list = await call('GET', '/v1/blobs', null, token);
 check('list metadata', list.json.blobs?.[0]?.tombstone === true);
 check('bad login 401', (await call('POST', '/v1/login', { email: 'synthetic@example.com', password: 'wrong-password' })).status === 401);
+check('email normalized login', (await call('POST', '/v1/login',
+  { email: '  Synthetic@Example.COM ', password: 'synthetic-password' })).status === 200);
+let lastStatus = 0;
+for (let i = 0; i < 11; i++)
+  lastStatus = (await call('POST', '/v1/login', { email: 'ratelimit@example.com', password: 'wrong-password' })).status;
+check('auth rate limit 429', lastStatus === 429);
+const healthRes = await fetch(base + '/health');
+check('security headers', healthRes.headers.get('x-content-type-options') === 'nosniff'
+  && healthRes.headers.get('cache-control') === 'no-store');
 check('logout', (await call('POST', '/v1/logout', {}, token)).status === 200);
 check('logged-out token refused', (await call('GET', '/v1/blobs', null, token)).status === 401);
 

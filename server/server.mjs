@@ -47,10 +47,30 @@ let pg = null;
 if (process.env.DATABASE_URL) {
   try {
     const { default: pkg } = await import('pg');
-    pg = new pkg.Pool({ connectionString: process.env.DATABASE_URL });
-    for (const f of ['001_init.sql', '002_auth.sql']) {
+    pg = new pkg.Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: Number(process.env.PG_POOL_MAX || 10),
+      statement_timeout: 10_000,
+      idleTimeoutMillis: 30_000,
+    });
+    await pg.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    for (const f of ['001_init.sql', '002_auth.sql', '003_hardening.sql']) {
+      const done = await pg.query('SELECT 1 FROM schema_migrations WHERE name=$1', [f]);
+      if (done.rows.length) continue;
       const sql = readFileSync(new URL(`./migrations/${f}`, import.meta.url), 'utf8');
-      await pg.query(sql);
+      const client = await pg.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(sql);
+        await client.query('INSERT INTO schema_migrations(name) VALUES($1)', [f]);
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
     }
     console.log('storage: Postgres (migrations applied)');
   } catch (e) {
@@ -66,6 +86,8 @@ let fileDb = existsSync(FILE)
   : { accounts: {}, sessions: {}, blobs: {}, recovery: {}, magic: {} };
 fileDb.recovery ??= {};
 fileDb.magic ??= {};
+fileDb.audit ??= [];
+fileDb.identities ??= {};
 const saveFile = () => writeFileSync(FILE, JSON.stringify(fileDb));
 
 const accountRow = r => r && {
@@ -88,7 +110,10 @@ const store = pg
         return accountRow((await pg.query('SELECT * FROM accounts WHERE email=$1', [email])).rows[0]);
       },
       async accountByGoogleSub(sub) {
-        return accountRow((await pg.query('SELECT * FROM accounts WHERE google_sub=$1', [sub])).rows[0]);
+        const r = await pg.query(
+          `SELECT a.* FROM identities i JOIN accounts a ON a.id=i.account_id
+           WHERE i.provider='google' AND i.subject=$1`, [sub]);
+        return accountRow(r.rows[0]);
       },
       async createAccount({ email, passwordHash = null, googleSub = null, emailVerified = false }) {
         const r = await pg.query(
@@ -96,8 +121,17 @@ const store = pg
           [email, passwordHash, googleSub, emailVerified]);
         return r.rows[0].id;
       },
-      async linkGoogle(id, sub) {
+      async linkGoogle(id, sub, email) {
         await pg.query('UPDATE accounts SET google_sub=$2, email_verified=true WHERE id=$1', [id, sub]);
+        await pg.query(
+          `INSERT INTO identities(provider,subject,account_id,email,email_verified,last_login_at)
+           VALUES('google',$1,$2,$3,true,now())
+           ON CONFLICT (provider,subject) DO UPDATE SET last_login_at=now()`, [sub, id, email]);
+      },
+      async audit(event, accountId, method, ipHash, detail = {}) {
+        await pg.query(
+          'INSERT INTO audit_events(account_id,event,auth_method,ip_hash,detail) VALUES($1,$2,$3,$4,$5)',
+          [accountId, event, method, ipHash, detail]).catch(() => undefined);
       },
       async session(tokenHash) {
         const r = (await pg.query('SELECT * FROM sessions WHERE token_hash=$1', [tokenHash])).rows[0];
@@ -105,8 +139,11 @@ const store = pg
       },
       async createSession(s) {
         await pg.query(
-          'INSERT INTO sessions(token_hash,account_id,expires_at,id,device_label,created_at,last_seen_at) VALUES($1,$2,$3,$4,$5,$6,$6)',
-          [s.tokenHash, s.accountId, new Date(s.expiresAt), s.id, s.deviceLabel, new Date(s.createdAt)]);
+          `INSERT INTO sessions(token_hash,account_id,expires_at,id,device_label,created_at,last_seen_at,auth_method,ip_hash,user_agent)
+           VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)`,
+          [s.tokenHash, s.accountId, new Date(s.expiresAt), s.id, s.deviceLabel,
+           new Date(s.createdAt), s.authMethod, s.ipHash, s.userAgent]);
+        await pg.query('UPDATE accounts SET last_login_at=now(), updated_at=now() WHERE id=$1', [s.accountId]);
       },
       async touchSession(tokenHash, now) {
         await pg.query('UPDATE sessions SET last_seen_at=$2 WHERE token_hash=$1', [tokenHash, new Date(now)]);
@@ -150,12 +187,16 @@ const store = pg
         const r = (await pg.query('SELECT envelope FROM blobs WHERE account_id=$1 AND category=$2', [accountId, category])).rows[0];
         return r?.envelope ?? null;
       },
-      async putBlob(accountId, env) {
-        await pg.query(
-          `INSERT INTO blobs(account_id,category,version,device_id,envelope,tombstone,updated_at)
-           VALUES($1,$2,$3,$4,$5,$6,now()) ON CONFLICT(account_id,category)
-           DO UPDATE SET version=$3,device_id=$4,envelope=$5,tombstone=$6,updated_at=now()`,
-          [accountId, env.category, env.version, env.deviceId, env, !!env.tombstone]);
+      async putBlob(accountId, env, sessionId = null) {
+        // Atomic monotonic version: concurrent stale writers lose in SQL,
+        // not in a racy read-then-write in app code.
+        const r = await pg.query(
+          `INSERT INTO blobs(account_id,category,version,device_id,envelope,tombstone,updated_at,updated_by_session)
+           VALUES($1,$2,$3,$4,$5,$6,now(),$7) ON CONFLICT(account_id,category)
+           DO UPDATE SET version=$3,device_id=$4,envelope=$5,tombstone=$6,updated_at=now(),updated_by_session=$7
+           WHERE blobs.version < $3 RETURNING version`,
+          [accountId, env.category, env.version, env.deviceId, env, !!env.tombstone, sessionId]);
+        return r.rows.length > 0;
       },
       async listBlobs(accountId) {
         const r = await pg.query('SELECT category,version,device_id,tombstone,updated_at FROM blobs WHERE account_id=$1', [accountId]);
@@ -165,6 +206,8 @@ const store = pg
   : {
       async accountByEmail(email) { return accountRow(fileDb.accounts[email]); },
       async accountByGoogleSub(sub) {
+        const ident = fileDb.identities[`google:${sub}`];
+        if (ident) return accountRow(Object.values(fileDb.accounts).find(a => a.id === ident.accountId));
         return accountRow(Object.values(fileDb.accounts).find(a => a.googleSub === sub));
       },
       async createAccount({ email, passwordHash = null, googleSub = null, emailVerified = false }) {
@@ -173,9 +216,16 @@ const store = pg
         saveFile();
         return id;
       },
-      async linkGoogle(id, sub) {
+      async linkGoogle(id, sub, email) {
         const a = Object.values(fileDb.accounts).find(x => x.id === id);
-        if (a) { a.googleSub = sub; a.emailVerified = true; saveFile(); }
+        if (a) { a.googleSub = sub; a.emailVerified = true; }
+        fileDb.identities[`google:${sub}`] = { accountId: id, email, emailVerified: true };
+        saveFile();
+      },
+      async audit(event, accountId, method, ipHash, detail = {}) {
+        fileDb.audit.push({ event, accountId, method, ipHash, detail, at: Date.now() });
+        if (fileDb.audit.length > 1000) fileDb.audit = fileDb.audit.slice(-1000);
+        saveFile();
       },
       async session(h) { return sessionRow(h, fileDb.sessions[h]); },
       async createSession(s) { fileDb.sessions[s.tokenHash] = { ...s }; saveFile(); },
@@ -205,7 +255,11 @@ const store = pg
         m.used = true; saveFile(); return m.email;
       },
       async blob(accountId, category) { return fileDb.blobs[`${accountId}:${category}`] ?? null; },
-      async putBlob(accountId, env) { fileDb.blobs[`${accountId}:${env.category}`] = env; saveFile(); },
+      async putBlob(accountId, env) {
+        const existing = fileDb.blobs[`${accountId}:${env.category}`];
+        if (existing && env.version <= existing.version) return false;
+        fileDb.blobs[`${accountId}:${env.category}`] = env; saveFile(); return true;
+      },
       async listBlobs(accountId) {
         return Object.entries(fileDb.blobs).filter(([k]) => k.startsWith(accountId + ':'))
           .map(([, e]) => ({ category: e.category, version: e.version, deviceId: e.deviceId, tombstone: !!e.tombstone, updatedAt: e.updatedAt }));
@@ -213,23 +267,57 @@ const store = pg
     };
 
 // ---- auth helpers ------------------------------------------------------
-const hashPassword = pw => { const salt = randomBytes(16); return salt.toString('hex') + ':' + scryptSync(pw, salt, 64).toString('hex'); };
+// Versioned scrypt params so cost can rise without breaking old hashes.
+// OWASP-class: N=32768, r=8, p=1 (interactive login, ~100ms).
+const SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const hashPassword = pw => {
+  const salt = randomBytes(16);
+  return `scrypt$v1$${salt.toString('hex')}$` + scryptSync(pw, salt, 64, SCRYPT).toString('hex');
+};
 const checkPassword = (pw, stored) => {
   if (!stored) return false;
-  const [salt, hash] = stored.split(':');
-  const got = scryptSync(pw, Buffer.from(salt, 'hex'), 64);
-  return timingSafeEqual(got, Buffer.from(hash, 'hex'));
+  const parts = stored.split('$');
+  // Legacy format salt:hash (default scrypt params) still verifies.
+  const [saltHex, hashHex, params] = parts.length === 4
+    ? [parts[2], parts[3], SCRYPT] : [...stored.split(':'), undefined];
+  const got = scryptSync(pw, Buffer.from(saltHex, 'hex'), 64, params);
+  return timingSafeEqual(got, Buffer.from(hashHex, 'hex'));
 };
+// Timing equalization: unknown accounts pay the same scrypt cost, so
+// login latency does not enumerate registered emails.
+const DUMMY_HASH = hashPassword(randomBytes(24).toString('hex'));
 const tokenHash = t => createHash('sha256').update(t).digest('hex');
 const deviceLabel = v => (typeof v === 'string' ? v.slice(0, 80) : '');
+const normalizeEmail = v => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 254;
+const ipHashOf = req => createHash('sha256')
+  .update(String(req.socket?.remoteAddress ?? '')).digest('hex').slice(0, 32);
 
-async function issueSession(accountId, label) {
+// Auth rate limiting: token bucket per IP+route+email. In-memory is
+// correct for one instance; multi-instance deploys move this to Redis
+// (documented in docs/SCHEMA.md). 429 + Retry-After, never silent.
+const buckets = new Map();
+function rateLimited(key, limit = 10, windowMs = 15 * 60_000) {
+  const now = Date.now();
+  const b = buckets.get(key) ?? { count: 0, resetAt: now + windowMs };
+  if (now > b.resetAt) { b.count = 0; b.resetAt = now + windowMs; }
+  b.count++;
+  buckets.set(key, b);
+  if (buckets.size > 10_000) buckets.clear(); // bound memory under attack
+  return b.count > limit ? Math.ceil((b.resetAt - now) / 1000) : 0;
+}
+const audit = (event, accountId, method, req, detail) =>
+  store.audit(event, accountId, method, ipHashOf(req), detail).catch(() => undefined);
+
+async function issueSession(accountId, label, method = 'password', req = null) {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
   const s = {
     tokenHash: tokenHash(token), id: randomBytes(12).toString('hex'), accountId,
     deviceLabel: deviceLabel(label), createdAt: now, lastSeenAt: now,
     expiresAt: now + SESSION_DAYS * 24 * 3600_000, revoked: false,
+    authMethod: method, ipHash: req ? ipHashOf(req) : null,
+    userAgent: String(req?.headers?.['user-agent'] ?? '').slice(0, 200),
   };
   await store.createSession(s);
   return { token, sessionId: s.id, expiresInDays: SESSION_DAYS };
@@ -327,13 +415,25 @@ function validRecoveryWrap(w) {
     w.ciphertext.length < 8192;
 }
 
-const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+const json = (res, status, body, headers = {}) => {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    ...headers,
+  });
+  res.end(JSON.stringify(body));
+};
+const tooMany = (res, retryAfter) =>
+  json(res, 429, { error: 'too many attempts, try again later' }, { 'retry-after': String(retryAfter) });
 
 export const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     let raw = '';
     for await (const chunk of req) { raw += chunk; if (raw.length > MAX_BODY) return json(res, 413, { error: 'too large' }); }
+    if (raw && !String(req.headers['content-type'] ?? '').includes('application/json'))
+      return json(res, 415, { error: 'application/json required' });
     const body = raw ? JSON.parse(raw) : {};
 
     if (req.method === 'GET' && url.pathname === '/health')
@@ -350,19 +450,28 @@ export const server = createServer(async (req, res) => {
 
     // Email + password (scrypt). Auth only; cannot decrypt sync blobs.
     if (req.method === 'POST' && (url.pathname === '/v1/register' || url.pathname === '/v1/login')) {
-      const { email, password } = body;
-      if (typeof email !== 'string' || !email.includes('@') || typeof password !== 'string' || password.length < 10)
+      const email = normalizeEmail(body.email);
+      const { password } = body;
+      const retry = rateLimited(`${url.pathname}:${ipHashOf(req)}:${email}`);
+      if (retry) return tooMany(res, retry);
+      if (!validEmail(email) || typeof password !== 'string' || password.length < 10 || password.length > 256)
         return json(res, 400, { error: 'email + password (10+ chars) required' });
       let accountId;
       if (url.pathname === '/v1/register') {
         if (await store.accountByEmail(email)) return json(res, 409, { error: 'account exists' });
         accountId = await store.createAccount({ email, passwordHash: hashPassword(password) });
+        await audit('register', accountId, 'password', req);
       } else {
         const a = await store.accountByEmail(email);
-        if (!a || !checkPassword(password, a.passwordHash)) return json(res, 401, { error: 'bad credentials' });
+        const ok = checkPassword(password, a?.passwordHash ?? DUMMY_HASH);
+        if (!a || !ok) {
+          await audit('login-failed', a?.id ?? null, 'password', req);
+          return json(res, 401, { error: 'bad credentials' });
+        }
         accountId = a.id;
+        await audit('login', accountId, 'password', req);
       }
-      return json(res, 200, await issueSession(accountId, body.deviceLabel));
+      return json(res, 200, await issueSession(accountId, body.deviceLabel, 'password', req));
     }
 
     // Google sign-in: extension does PKCE, server exchanges the code and
@@ -370,6 +479,8 @@ export const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/v1/auth/google') {
       if (!GOOGLE_CLIENT_ID)
         return json(res, 501, { error: 'google-not-configured', reason: 'GOOGLE_CLIENT_ID not set on this server' });
+      const retryG = rateLimited(`/v1/auth/google:${ipHashOf(req)}`, 20);
+      if (retryG) return tooMany(res, retryG);
       const { code, codeVerifier, redirectUri, clientId } = body;
       if (!code || !codeVerifier || !redirectUri)
         return json(res, 400, { error: 'code, codeVerifier, redirectUri required' });
@@ -394,20 +505,21 @@ export const server = createServer(async (req, res) => {
       }
       if (claims.email_verified !== true && claims.email_verified !== 'true')
         return json(res, 401, { error: 'Google email is not verified' });
+      const email = normalizeEmail(claims.email);
       let account = await store.accountByGoogleSub(claims.sub);
       if (!account) {
-        const byEmail = await store.accountByEmail(claims.email);
+        const byEmail = await store.accountByEmail(email);
         if (byEmail) {
-          await store.linkGoogle(byEmail.id, claims.sub);
+          await store.linkGoogle(byEmail.id, claims.sub, email);
           account = byEmail;
         } else {
-          const id = await store.createAccount({
-            email: claims.email, googleSub: claims.sub, emailVerified: true,
-          });
+          const id = await store.createAccount({ email, googleSub: claims.sub, emailVerified: true });
+          await store.linkGoogle(id, claims.sub, email);
           account = { id };
         }
       }
-      return json(res, 200, { ...(await issueSession(account.id, body.deviceLabel)), email: claims.email });
+      await audit('login', account.id, 'google', req);
+      return json(res, 200, { ...(await issueSession(account.id, body.deviceLabel, 'google', req)), email });
     }
 
     // Magic link: disabled honestly until SMTP is configured.
@@ -417,8 +529,10 @@ export const server = createServer(async (req, res) => {
           error: 'magic-link-not-configured',
           reason: 'SMTP not configured on this server (SMTP_HOST unset); magic link disabled, nothing sent',
         });
-      const { email } = body;
-      if (typeof email !== 'string' || !email.includes('@'))
+      const email = normalizeEmail(body.email);
+      const retryM = rateLimited(`/v1/auth/magic-link:${ipHashOf(req)}:${email}`, 5);
+      if (retryM) return tooMany(res, retryM);
+      if (!validEmail(email))
         return json(res, 400, { error: 'email required' });
       const token = randomBytes(32).toString('base64url');
       await store.putMagic(tokenHash(token), email, Date.now() + 15 * 60_000);
@@ -430,9 +544,11 @@ export const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/v1/auth/magic-link/consume') {
       const email = body.token ? await store.consumeMagic(tokenHash(String(body.token))) : null;
       if (!email) return json(res, 401, { error: 'magic link invalid, expired or already used' });
-      let account = await store.accountByEmail(email);
-      const accountId = account?.id ?? await store.createAccount({ email, emailVerified: true });
-      return json(res, 200, { ...(await issueSession(accountId, body.deviceLabel)), email });
+      const normalized = normalizeEmail(email);
+      let account = await store.accountByEmail(normalized);
+      const accountId = account?.id ?? await store.createAccount({ email: normalized, emailVerified: true });
+      await audit('login', accountId, 'magic-link', req);
+      return json(res, 200, { ...(await issueSession(accountId, body.deviceLabel, 'magic-link', req)), email: normalized });
     }
 
     const session = await auth(req);
@@ -453,6 +569,7 @@ export const server = createServer(async (req, res) => {
     const revokeMatch = /^\/v1\/sessions\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
     if (req.method === 'DELETE' && revokeMatch) {
       const ok = await store.revokeSession(accountId, revokeMatch[1]);
+      if (ok) await audit('session-revoked', accountId, null, req);
       return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: 'session not found' });
     }
     if (req.method === 'POST' && url.pathname === '/v1/sessions/revoke-others') {
@@ -468,6 +585,7 @@ export const server = createServer(async (req, res) => {
       if (req.method === 'PUT') {
         if (!validRecoveryWrap(body)) return json(res, 400, { error: 'invalid recovery wrap envelope' });
         await store.putRecovery(accountId, body);
+        await audit('recovery-wrap-updated', accountId, null, req);
         return json(res, 200, { ok: true });
       }
       if (req.method === 'GET') {
@@ -494,7 +612,11 @@ export const server = createServer(async (req, res) => {
           return json(res, 409, { error: 'version conflict', currentVersion: existing.version });
         if (existing && Number.isFinite(ifMatch) && ifMatch !== existing.version)
           return json(res, 409, { error: 'version conflict', currentVersion: existing.version });
-        await store.putBlob(accountId, body);
+        const written = await store.putBlob(accountId, body, session.sessionId);
+        if (!written) {
+          const current = await store.blob(accountId, category);
+          return json(res, 409, { error: 'version conflict', currentVersion: current?.version });
+        }
         return json(res, 200, { ok: true, category, version: body.version, tombstone: !!body.tombstone });
       }
     }
