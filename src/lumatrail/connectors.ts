@@ -14,7 +14,7 @@
  */
 import { CALENDAR_SCOPES } from './calendar';
 
-export type ConnectorId = 'calendar' | 'gmail' | 'drive';
+export type ConnectorId = 'calendar' | 'gmail' | 'drive' | 'github';
 export type ConnectorState = 'disabled-roadmap' | 'disabled-no-oauth-client' | 'available';
 
 export interface ConnectorDescriptor {
@@ -45,20 +45,29 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDescriptor[] = [
   {
     id: 'gmail',
     name: 'Gmail',
-    purpose: 'Roadmap: read-only search of your mail when you ask, under its own consent.',
-    scopes: ['gmail.readonly'],
+    purpose: 'Metadata-only mail search (subject/from/date/snippet, no bodies), under its own consent.',
+    scopes: ['https://www.googleapis.com/auth/gmail.metadata'],
     never: ['send mail without a separate approval', 'delete or modify mail', 'read mail in the background'],
-    state: 'disabled-roadmap',
-    disabledReason: 'Roadmap — not implemented. No Gmail access exists in this build.',
+    state: 'available',
+    disabledReason: 'Bring your own Google OAuth client ID (free, PKCE); tokens vault-encrypted.',
   },
   {
     id: 'drive',
     name: 'Google Drive',
-    purpose: 'Roadmap: read files you pick, under its own consent.',
-    scopes: ['drive.file.readonly'],
-    never: ['browse all files', 'modify or delete files', 'share files'],
-    state: 'disabled-roadmap',
-    disabledReason: 'Roadmap — not implemented. No Drive access exists in this build.',
+    purpose: 'Search file metadata and read a selected file, under its own consent.',
+    scopes: ['https://www.googleapis.com/auth/drive.metadata.readonly','https://www.googleapis.com/auth/drive.readonly'],
+    never: ['modify or delete files', 'share files', 'read files without drive consent box'],
+    state: 'available',
+    disabledReason: 'Bring your own Google OAuth client ID (free, PKCE); tokens vault-encrypted.',
+  },
+  {
+    id: 'github',
+    name: 'GitHub (read-only)',
+    purpose: 'Repository metadata and README, via device-flow sign-in.',
+    scopes: ['read:user'],
+    never: ['push, merge or modify repositories', 'read private repos beyond token access'],
+    state: 'available',
+    disabledReason: 'Bring your own GitHub OAuth client ID with Device Flow enabled (free, no secret); token vault-encrypted.',
   },
 ];
 
@@ -72,8 +81,7 @@ export function connectorById(id: string): ConnectorDescriptor | null {
  * OAuth flow itself is a later phase, so state stays disabled here.
  */
 export function connectorState(descriptor: ConnectorDescriptor, oauthClientConfigured: boolean): ConnectorState {
-  if (descriptor.id === 'calendar') return oauthClientConfigured ? 'available' : 'disabled-no-oauth-client';
-  return descriptor.state;
+  return oauthClientConfigured ? 'available' : 'disabled-no-oauth-client';
 }
 
 export interface ConnectorGrant {

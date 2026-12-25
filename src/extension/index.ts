@@ -11,6 +11,8 @@ import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
 import { CONNECTOR_REQUEST, DATA_REQUEST, SYNC_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
 import { connectGoogleCalendar, disconnectGoogleCalendar } from './google-calendar';
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
+import { connectGoogleConnector, disconnectConnector, githubDevicePoll, githubDeviceStart } from './connectors';
+import { connectorConnected, getConnectorClientId } from '@src/store/connectors';
 import {
   exportBackup, importBackup, syncAuth, syncAuthMethods, syncCreateRecovery, syncDeleteCategory,
   syncDeleteAccount, syncGoogleAuth, syncLogout, syncMagicConsume, syncMagicLink, syncPull, syncPush,
@@ -44,13 +46,20 @@ chrome.runtime.onInstalled.addListener(details => {
 // Connectors: Google Calendar connect/disconnect/status in the worker
 // (identity flow + vault tokens); options page only sends the client ID.
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
-  const m = message as { type?: string; op?: string; clientId?: string };
+  const m = message as { type?: string; op?: string; clientId?: string; kind?: 'gmail'|'drive'|'github'; deviceCode?: string };
   if (m?.type !== CONNECTOR_REQUEST || sender.id !== chrome.runtime.id) return;
   const done = (async () => {
+    let extra: Record<string, unknown> = {};
     if (m.op === 'calendar-connect') await connectGoogleCalendar(m.clientId ?? '');
     else if (m.op === 'calendar-disconnect') await disconnectGoogleCalendar();
-    else if (m.op !== 'calendar-status') throw new Error('unknown connector request');
-    return { ok: true, clientId: await getCalendarClientId(), connected: await calendarConnected(), redirectUri: chrome.identity?.getRedirectURL() ?? '' };
+    else if (m.op === 'connect' && (m.kind === 'gmail' || m.kind === 'drive')) await connectGoogleConnector(m.kind, m.clientId ?? '');
+    else if (m.op === 'disconnect' && m.kind) await disconnectConnector(m.kind);
+    else if (m.op === 'github-start') extra = await githubDeviceStart(m.clientId ?? '');
+    else if (m.op === 'github-poll') extra = await githubDevicePoll(m.deviceCode ?? '');
+    else if (m.op !== 'calendar-status' && m.op !== 'status') throw new Error('unknown connector request');
+    const statuses: Record<string, unknown> = {};
+    for (const k of ['gmail','drive','github'] as const) statuses[k] = { clientId: await getConnectorClientId(k), connected: await connectorConnected(k) };
+    return { ok: true, clientId: await getCalendarClientId(), connected: await calendarConnected(), redirectUri: chrome.identity?.getRedirectURL() ?? '', statuses, ...extra };
   })();
   done.then(r => reply(r), error => reply({ ok: false, error: String(error instanceof Error ? error.message : error) }));
   return true;

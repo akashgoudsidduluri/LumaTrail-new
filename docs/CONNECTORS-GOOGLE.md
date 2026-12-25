@@ -28,3 +28,21 @@ vault-encrypted on this device.
 
 Limits: primary calendar only, 31-day window cap, vault must be unlocked,
 Chrome must be running. Gmail/Drive are not implemented.
+
+## Gmail + Drive (same free Google client, separate consent)
+Enable Gmail API and/or Drive API in the same project, add scopes
+`gmail.metadata` (subject/from/date/snippet only, no bodies) and/or
+`drive.metadata.readonly` + `drive.readonly` (search metadata, read a
+selected file). Paste the same client ID into Gmail/Drive rows, connect
+each separately, and check its own consent-card box per run. Disconnect
+revokes at Google and deletes vault tokens. Note: Gmail metadata scope
+is a restricted scope — personal/testing use with your own client works;
+public distribution needs Google verification.
+
+## GitHub (free OAuth app, device flow, no secret)
+github.com → Settings → Developer settings → OAuth Apps → New: enable
+**Device Flow**, copy Client ID (no secret needed/accepted). Paste into
+GitHub row → Connect → open verification URL, enter code → Finish.
+Scope `read:user` only; repo metadata/README read. Disconnect deletes
+local vault token; also revoke at github.com/settings/applications
+(GitHub token revocation API needs the app secret, which we never hold).

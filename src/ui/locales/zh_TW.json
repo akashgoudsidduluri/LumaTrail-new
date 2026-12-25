@@ -520,5 +520,8 @@
   "card.vaultLogout.title": "退出登录？",
   "card.vaultLogout.body": "LumaTrail 将在 {origin} 点击退出并确认已退出。",
   "card.vaultLogout.approve": "退出登录",
-  "card.vaultLogout.decline": "保持登录"
+  "card.vaultLogout.decline": "保持登录",
+  "card.consent.cat.gmail": "Gmail 中繼資料搜尋結果（無郵件內文）",
+  "card.consent.cat.drive": "Google Drive 中繼資料 / 所選檔案文字",
+  "card.consent.cat.github": "GitHub 儲存庫中繼資料 / README"
 }

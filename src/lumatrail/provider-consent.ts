@@ -38,13 +38,16 @@ export type DataClass =
   | 'screenshots'
   | 'profile'
   | 'memory'
-  | 'calendar';
+  | 'calendar'
+  | 'gmail'
+  | 'drive'
+  | 'github';
 
 /** The minimum categories a run cannot work without; shown locked on the card. */
 export const REQUIRED_CATEGORIES: readonly DataClass[] = ['goal', 'messages', 'observations', 'tool-errors'];
 
 /** Categories that need an explicit opt-in on the consent card, off by default. */
-export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile', 'memory', 'calendar'];
+export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile', 'memory', 'calendar', 'gmail', 'drive', 'github'];
 
 /** Default grant lifetime: one run, at most thirty minutes. */
 export const CONSENT_DURATION_MS = 30 * 60_000;

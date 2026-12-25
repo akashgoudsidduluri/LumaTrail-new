@@ -99,6 +99,8 @@ import { vaultSession } from '@src/store/vault';
 import { fillVaultLogin, vaultLogout } from './vault-login';
 import { queryFreeBusy } from './google-calendar';
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
+import { driveRead, driveSearch, githubRepo, gmailSearch } from './connectors';
+import { connectorConnected, getConnectorClientId } from '@src/store/connectors';
 import { trustedOrigin } from '@src/lumatrail/signin';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
@@ -1234,6 +1236,19 @@ export class RunManager {
         return { text: `error CALENDAR\n${e instanceof Error ? e.message : String(e)}`, isError: true };
       }
     }
+    if (['gmail_search','drive_search','drive_read','github_repo'].includes(call.toolName)) {
+      const cat = call.toolName.startsWith('gmail') ? 'gmail' : call.toolName.startsWith('drive') ? 'drive' : 'github';
+      const grant = this.#consents.get(conversationId)?.grant;
+      if (!grant?.dataClasses.includes(cat as never))
+        return { text: `error CONNECTOR_CONSENT\nThe consent card ${cat} box was not checked, so no ${cat} data was requested.`, isError: true };
+      try {
+        const text = call.toolName === 'gmail_search' ? await gmailSearch(String(args.query ?? ''))
+          : call.toolName === 'drive_search' ? await driveSearch(String(args.query ?? ''))
+          : call.toolName === 'drive_read' ? await driveRead(String(args.fileId ?? ''))
+          : await githubRepo(String(args.owner ?? ''), String(args.repo ?? ''));
+        return { text, isError: false };
+      } catch (e) { return { text: `error CONNECTOR\n${e instanceof Error ? e.message : String(e)}`, isError: true }; }
+    }
     if (call.toolName === 'vault_login' || call.toolName === 'vault_logout') {
       const tabs = await this.scope.tabsOf(conversationId);
       const tabId = typeof args.tabId === 'number' && tabs.includes(args.tabId) ? args.tabId : tabs[0];
@@ -1679,6 +1694,8 @@ export class RunManager {
         if (memoryFacts.length && !present.includes('memory')) present.push('memory');
         if ((await getCalendarClientId().catch(() => '')) && (await calendarConnected().catch(() => false)) && !present.includes('calendar'))
           present.push('calendar');
+        for (const k of ['gmail','drive','github'] as const)
+          if ((await getConnectorClientId(k).catch(() => '')) && (await connectorConnected(k).catch(() => false)) && !present.includes(k)) present.push(k);
         const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {

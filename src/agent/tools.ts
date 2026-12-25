@@ -9,6 +9,7 @@ import { SAVE_PDF_TOOL } from './pdf-tool';
 import { PROPOSE_MEMORY_TOOL } from './memory-tool';
 import { VAULT_LOGIN_TOOL, VAULT_LOGOUT_TOOL } from './vault-login-tool';
 import { CALENDAR_FREEBUSY_TOOL } from './calendar-tool';
+import { CONNECTOR_TOOLS } from './connector-tools';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
 
@@ -127,6 +128,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
     VAULT_LOGIN_TOOL,
     VAULT_LOGOUT_TOOL,
     CALENDAR_FREEBUSY_TOOL,
+    ...CONNECTOR_TOOLS,
     ...agentTools,
   ];
 }
@@ -157,7 +159,8 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
     tool === 'propose_memory' ||
     tool === 'vault_login' ||
     tool === 'vault_logout' ||
-    tool === 'calendar_freebusy'
+    tool === 'calendar_freebusy' ||
+    tool === 'gmail_search' || tool === 'drive_search' || tool === 'drive_read' || tool === 'github_repo'
   )
     return 'state';
   if (tool === 'read_attachment') return 'read';

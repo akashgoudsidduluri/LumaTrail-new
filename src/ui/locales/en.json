@@ -520,5 +520,8 @@
   "card.vaultLogout.title": "Sign out?",
   "card.vaultLogout.body": "LumaTrail will click Sign out on {origin} and check you are signed out.",
   "card.vaultLogout.approve": "Sign out",
-  "card.vaultLogout.decline": "Stay signed in"
+  "card.vaultLogout.decline": "Stay signed in",
+  "card.consent.cat.gmail": "Gmail metadata search results (no message bodies)",
+  "card.consent.cat.drive": "Google Drive metadata / selected file text",
+  "card.consent.cat.github": "GitHub repository metadata / README"
 }

@@ -118,7 +118,7 @@ describe('proposal: least privilege by default', () => {
   it('required categories only; attachments/prior history/screenshots are opt-ins', () => {
     const proposal = proposalFor('https://a.example.com/v1');
     expect(proposal.required).toEqual(['goal', 'messages', 'observations', 'tool-errors']);
-    expect(proposal.optional).toEqual(['prior-history', 'attachments', 'screenshots']);
+    expect(proposal.optional).toEqual(['prior-history', 'attachments', 'screenshots', 'gmail', 'drive', 'github']);
     expect(proposal.present).toEqual(['prior-history', 'attachments']);
     expect(proposal.destination.locality).toBe('remote');
   });
