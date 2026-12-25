@@ -71,4 +71,5 @@ import './stage4';
 import './stage5';
 import './stage6';
 import './stage7-calendar';
+import './stage8-sync';
 import './vault-login';

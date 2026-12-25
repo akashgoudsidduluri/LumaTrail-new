@@ -1,0 +1,30 @@
+# Sync & database architecture
+
+Cross-device without trusting the server: **end-to-end encrypted blobs**.
+
+- Extension encrypts per category (vault/memory/settings/history opt-in;
+  history off by default) with a sync passphrase: PBKDF2-HMAC-SHA-256
+  600k → AES-GCM-256, AAD binds category+version.
+- Server (`server/server.mjs`, zero deps) stores ciphertext envelopes
+  only. Account password (scrypt) is auth only and cannot decrypt.
+  Sync passphrase never leaves the device.
+- Versioning: monotonic per category; stale push = 409, pull first.
+  Deletes are tombstone versions. No plaintext merge — last writer wins
+  per category, conflict is explicit.
+- Encrypted backup export/import uses the same envelopes, no server.
+
+## Database
+Postgres schema in `server/migrations/001_init.sql` (accounts, sessions,
+blobs). Set `DATABASE_URL` and install `pg` next to the server; without
+it the server uses a local JSON file labelled DEV FALLBACK.
+
+## Deploy free tiers
+- Server: any Node host (Render/Railway/Fly free, or your Azure VM):
+  `PORT=8793 DATABASE_URL=postgres://… node server/server.mjs` behind HTTPS.
+- Postgres free: Neon / Supabase / Render Postgres free tier.
+- Then Settings → Data → Sync: server URL, register, same sync
+  passphrase on each device, Push on one, Pull on the other.
+
+Limits: prototype, unaudited; no password reset (account) or passphrase
+recovery (by design); history category syncs conversation storage keys
+only; vault sync replaces the vault record on pull.

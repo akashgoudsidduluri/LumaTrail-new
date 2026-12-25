@@ -5,6 +5,7 @@ import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { PrivacyCard } from './PrivacyCard';
 import { ConnectorsCard } from './ConnectorsCard';
+import { SyncCard } from './SyncCard';
 import { WatchesCard } from './WatchesCard';
 import { RelayCard } from './RelayCard';
 import { t } from '@src/ui/i18n';
@@ -87,6 +88,7 @@ export function DataSection() {
       <PreviousCard onDeleted={measure} />
       <PrivacyCard />
       <ConnectorsCard />
+      <SyncCard />
       <WatchesCard />
       <RelayCard />
       <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">

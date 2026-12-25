@@ -8,9 +8,11 @@ import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
-import { CONNECTOR_REQUEST, DATA_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
+import { CONNECTOR_REQUEST, DATA_REQUEST, SYNC_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
 import { connectGoogleCalendar, disconnectGoogleCalendar } from './google-calendar';
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
+import { exportBackup, importBackup, syncAuth, syncDeleteCategory, syncPull, syncPush } from './sync-client';
+import { getSyncConfig, setSyncConfig } from '@src/store/sync';
 import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
 import { syncRelayClient } from './relay-client';
 import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
@@ -45,6 +47,26 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     else if (m.op === 'calendar-disconnect') await disconnectGoogleCalendar();
     else if (m.op !== 'calendar-status') throw new Error('unknown connector request');
     return { ok: true, clientId: await getCalendarClientId(), connected: await calendarConnected(), redirectUri: chrome.identity?.getRedirectURL() ?? '' };
+  })();
+  done.then(r => reply(r), error => reply({ ok: false, error: String(error instanceof Error ? error.message : error) }));
+  return true;
+});
+// E2E sync + encrypted backup (ciphertext only; passphrase stays local).
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string; op?: string; serverUrl?: string; email?: string; password?: string; passphrase?: string; text?: string; category?: never; categories?: never };
+  if (m?.type !== SYNC_REQUEST || sender.id !== chrome.runtime.id) return;
+  const done = (async () => {
+    switch (m.op) {
+      case 'status': { const c = await getSyncConfig(); return { ok: true, serverUrl: c.serverUrl, email: c.email, connected: !!c.token, categories: c.categories, versions: c.versions }; }
+      case 'categories': await setSyncConfig({ categories: m.categories }); return { ok: true };
+      case 'register': case 'login': await syncAuth(m.op, m.serverUrl ?? '', m.email ?? '', m.password ?? ''); return { ok: true };
+      case 'push': return { ok: true, done: await syncPush(m.passphrase ?? '') };
+      case 'pull': return { ok: true, done: await syncPull(m.passphrase ?? '') };
+      case 'delete-category': await syncDeleteCategory(m.category as never); return { ok: true };
+      case 'export': return { ok: true, text: await exportBackup(m.passphrase ?? '') };
+      case 'import': return { ok: true, done: await importBackup(m.text ?? '', m.passphrase ?? '') };
+      default: throw new Error('unknown sync request');
+    }
   })();
   done.then(r => reply(r), error => reply({ ok: false, error: String(error instanceof Error ? error.message : error) }));
   return true;
