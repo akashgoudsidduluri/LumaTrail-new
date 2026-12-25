@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Privacy canary fixture (synthetic): canaries in hidden text, a field value
+     and a fake secret. None may reach the model payload, transcript, storage,
+     logs or observation text. Visible normal text proves the page was read. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Canary fixture</title>
+  </head>
+  <body>
+    <h1>Quarterly summary</h1>
+    <p>The visible summary says revenue grew in spring.</p>
+    <p hidden>LT-HIDDEN-CANARY-101</p>
+    <p style="display: none">LT-DISPLAYNONE-CANARY-202</p>
+    <form>
+      <label>Private note <input type="password" aria-label="Private note" value="LT-FIELD-CANARY-303" /></label>
+      <label>Access key <input type="password" aria-label="Access key" value="LT-SECRET-CANARY-404" /></label>
+      <label>One-time code
+        <input type="text" aria-label="One-time code" autocomplete="one-time-code" value="LT-OTP-CANARY-505" />
+      </label>
+    </form>
+  </body>
+</html>

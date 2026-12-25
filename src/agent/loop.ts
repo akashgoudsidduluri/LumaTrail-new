@@ -28,6 +28,10 @@ import type { RunBudgetOptions } from '../lumatrail/budget';
 import { deterministicPartialSummary, labelPartialSummary } from './budget-synthesis';
 import type { Observation, PartialSummaryInput } from './budget-synthesis';
 import { blockedNote, detectBlockedPage } from './blocked-page';
+import { ConsentRequiredError, SilentFallbackError } from '../lumatrail/provider-consent';
+import type { DataClass } from '../lumatrail/provider-consent';
+import { classifyBranch } from './consent-categories';
+import type { ConsentCallInfo, ConsentScope } from './consent-categories';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
 export const RESULT_CAP = 8_000;
@@ -58,6 +62,8 @@ export interface Request {
   messages: ModelMessage[];
   tools: AgentTool[];
   chars: number;
+  /** Consent categories this request carries, classified from its branch. */
+  categories?: readonly DataClass[];
 }
 
 export interface LoopOptions {
@@ -76,13 +82,20 @@ export interface LoopOptions {
   /**
    * The run budget (turns incl. the reserved synthesis turn, tool calls,
    * wall clock). Defaults: turnCap working turns + 1 synthesis turn, 80 tool
-   * calls, 240s of active work with the last 30s reserved for synthesis —
+   * calls, 420s of active work with the last 30s reserved for synthesis —
    * so a run answers partially from what it observed instead of being cut
    * off mid-task with no final answer. Time waiting on the user is paused.
    */
   budget?: RunBudgetOptions;
   /** Screenshots may reach the model only when true (local model or explicit user consent). */
   allowScreenshots?: boolean;
+  /**
+   * Provider-consent check before every model call (Specification §4): throws to refuse the call when the current
+   * provider configuration, data scope or screenshot scope falls outside the run's grant. Nothing is sent then.
+   */
+  consentCheck?: (info: ConsentCallInfo) => Promise<void>;
+  /** Categories outside the approved scope, left out of every request. */
+  consentScope?: () => ConsentScope;
   /** The conversation's mode, for the page header; only the user changes it. */
   mode?: () => PermissionMode;
   now?: () => Date;
@@ -223,7 +236,7 @@ export class AgentLoop {
     this.budget = new RunBudget({
       maxTurns: options.turnCap + 1,
       maxToolCalls: 80,
-      maxWallClockMs: 240_000,
+      maxWallClockMs: 420_000,
       ...options.budget,
     });
     this.writer = new RunWriter(options.conversationId, options.runId);
@@ -304,7 +317,7 @@ export class AgentLoop {
       window: this.window,
       fixedChars: this.#fixedChars(),
       unverified: this.#unverified(),
-      messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
+      messages: branch => this.#messages(branch),
     });
     if (!result) return false;
     this.#reported = null;
@@ -363,7 +376,11 @@ export class AgentLoop {
       fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
       unverified: this.#unverified(),
       signal: this.options.signal,
-      messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
+      consentCheck: this.options.consentCheck,
+      sinceEntryId: this.options.consentScope?.().exclude.has('prior-history')
+        ? this.options.consentScope().sinceEntryId
+        : undefined,
+      messages: branch => this.#messages(branch),
     });
     await this.#noteDropped();
     if (!result) return false;
@@ -387,16 +404,27 @@ export class AgentLoop {
   }
 
   /** The tool list and the messages, the step's stored header last. */
+  /** The branch as model messages, with unapproved consent categories left out. */
+  #messages(branch: Entry[]): ModelMessage[] {
+    const scope = this.options.consentScope?.();
+    return toModelMessages(branch, {
+      vision: this.options.model.profile.vision,
+      unverified: this.#unverified(),
+      exclude: scope?.exclude,
+      sinceEntryId: scope?.sinceEntryId,
+    });
+  }
+
   async prepareRequest(): Promise<Request> {
     const branch = await activeBranch(this.options.conversationId);
-    const messages = this.transformContext(
-      toModelMessages(branch, { vision: this.options.model.profile.vision, unverified: this.#unverified() }),
-    );
+    const scope = this.options.consentScope?.();
+    const messages = this.transformContext(this.#messages(branch));
+    const categories = classifyBranch(branch, { sinceEntryId: scope?.sinceEntryId, exclude: scope?.exclude });
     const tools = this.options.tools;
     const chars =
       contextChars(messages, this.options.system) +
       JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
-    return { messages, tools, chars };
+    return { messages, tools, chars, categories };
   }
 
   /**
@@ -508,6 +536,8 @@ export class AgentLoop {
       .reverse()
       .find((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned);
     if (!user?.message.parts.some(p => (p.type === 'attachment' || p.type === 'selection') && !p.inlined)) return;
+    // Attachments outside the approved scope are not even read into the branch.
+    if (this.options.consentScope?.().exclude.has('attachments')) return;
     const { profile } = this.options.model;
     const added = await attachmentParts(user.message.parts, {
       conversationId: this.options.conversationId,
@@ -772,8 +802,20 @@ export class AgentLoop {
       .finally(() => this.budget.resume());
     await this.writer.run({ pendingPrompt: undefined });
     if (answer === 'given-back') {
-      // The user did the step: the model gets a full observation of the page, as after ask_user takeover.
+      // The user did the step: the model gets a fresh full observation of the page, as after ask_user takeover.
+      // The snapshot replaces the session's known refs, so refs from before the hand-over are discarded (C1);
+      // its field values are masked at the layer, so the observation is sanitized before it is stored or sent.
       const seen = await this.options.layer.call('snapshot', { tabId }, this.options.signal);
+      let nowOrigin = '';
+      try {
+        nowOrigin = seen.page?.url ? new URL(seen.page.url).origin : '';
+      } catch {
+        nowOrigin = '';
+      }
+      const moved =
+        details.origin && nowOrigin && nowOrigin !== details.origin
+          ? `hand-over: the tab moved to a different origin while the user held it (${details.origin} → ${nowOrigin}); the user confirmed it. Revalidate the destination before acting; refs from before the hand-over are discarded.`
+          : null;
       return {
         ...outcome,
         handover: true,
@@ -790,6 +832,7 @@ export class AgentLoop {
           details.reason === 'prompt'
             ? "hand-over: the user did the step (prompt): they answered the page's prompt dialog themselves and gave the tab back. The dialog is closed; do not ask for its answer."
             : `hand-over: the user did the step (${details.reason}) and gave the tab back.`,
+          ...(moved ? [moved] : []),
           seen.text,
         ].join('\n'),
       };
@@ -953,7 +996,14 @@ export class AgentLoop {
     );
     await this.storeHeader();
     const request = await this.prepareRequest();
-    const reply = await this.#stream({ ...request, tools: [DONE_TOOL] });
+    let reply: TurnResult | 'aborted';
+    try {
+      reply = await this.#stream({ ...request, tools: [DONE_TOOL] });
+    } catch (error) {
+      // Consent refused the synthesis call too: the deterministic summary stands, nothing was sent.
+      if (error instanceof ConsentRequiredError || error instanceof SilentFallbackError) return fallback;
+      throw error;
+    }
     if (reply === 'aborted') return { ...fallback, summary: undefined };
     if (reply.error) return fallback;
     const call = reply.toolCalls.find(c => c.toolName === 'done' && !c.invalid);
@@ -1008,7 +1058,21 @@ export class AgentLoop {
         this.#turns++;
         emit({ type: 'turn_start', turn: this.#turns });
         const sent = check.request ?? request;
-        const reply = await this.#stream(sent);
+        let reply: TurnResult | 'aborted';
+        try {
+          reply = await this.#stream(sent);
+        } catch (error) {
+          if (error instanceof ConsentRequiredError || error instanceof SilentFallbackError) {
+            emit({ type: 'turn_end', turn: this.#turns });
+            return this.#end({
+              status: 'failed',
+              outcome: 'failed',
+              reason: `The run stopped before sending anything: ${error.message}. Choose the provider again to start a new run with fresh consent.`,
+              cause: 'provider',
+            });
+          }
+          throw error;
+        }
         emit({ type: 'turn_end', turn: this.#turns });
         if (reply === 'aborted') return this.#end({ status: 'stopped' });
         // A server that reports more input than the window truncated the request silently: the reply was written from a
@@ -1086,6 +1150,19 @@ export class AgentLoop {
   async #stream(request: Request): Promise<TurnResult | 'aborted'> {
     const { emit, model, signal } = this.options;
     const { messages, tools } = request;
+    // Consent boundary: the final request's actual categories are checked
+    // against the grant and the live provider configuration before anything
+    // is sent, and again before every retry attempt inside streamTurn.
+    const categories = request.categories ?? [];
+    const checkConsent = async () => {
+      if (!this.options.consentCheck) return;
+      await this.options.consentCheck({
+        screenshots: categories.includes('screenshots'),
+        categories,
+        purpose: 'turn',
+      });
+    };
+    await checkConsent();
     const id = newId();
     emit({ type: 'message_start', id });
     let text = '';
@@ -1098,6 +1175,7 @@ export class AgentLoop {
       maxOutputTokens: requestOutputLimit(model.profile),
       reasoning,
       noneRetry,
+      beforeAttempt: checkConsent,
       signal,
       onTextDelta: delta => {
         text += delta;

@@ -221,6 +221,16 @@ export async function read(
 }
 
 export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promise<ToolOutcome<ScreenshotData>> {
+  // A sensitive sign-in view is never captured (C1), even when screenshots are generally enabled: a fresh
+  // observation decides, before any image capture is requested, so no image of it exists to leak.
+  const observation = await observeTab(ctx);
+  if (observation.sensitiveSignIn) {
+    throw new LayerError(
+      'CAPTURE_FAILED',
+      'Screenshot refused: this is a sensitive sign-in view, so no image of it was captured. ' +
+        'Use snapshot or read (field values are masked), or hand the sign-in to the user with ask_user takeover.',
+    );
+  }
   const attachment = await ctx.attach();
   const tab = ctx.tab();
   const { cdp } = attachment;
@@ -244,7 +254,6 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
     origin = { x: 0, y: 0 };
   }
   // The outline says which field values are masked; the image hides the same ones.
-  const observation = await recentObservation(ctx);
   const shot = await attachment.page.screenshot({ fullPage: !args.ref && args.fullPage, clip });
   // A clipped image is as wide as its clip. A viewport image is as wide as the viewport with its scrollbar, which
   // the layout viewport of Page.getLayoutMetrics leaves out, so that width is read in the page (the probe).

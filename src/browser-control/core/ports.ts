@@ -163,6 +163,57 @@ export interface WriteDecision {
 
 export type ConfirmAnswer = 'approve' | 'approve-remember' | 'decline';
 
+/**
+ * One-use approval ledger, hosted outside the core (Specification §2–§3): the gate issues a token bound to the exact
+ * action, target, content digest, recipient and expiry before asking, and consumes it exactly once after approval and
+ * revalidation. A changed binding burns the token; denial, expiry and cancellation have zero effects. The core holds
+ * no ledger itself — the host implements this port; absent, the gate behaves as before (test panel).
+ */
+export interface ApprovalBinding {
+  action: string;
+  targetRef: string;
+  contentDigest: string;
+  recipient?: string;
+}
+
+export interface ApprovalPort {
+  /** SHA-256 hex digest of the canonical approval content. */
+  digest(content: string): Promise<string>;
+  /** Issues a token for the binding; `expiresAt` is epoch milliseconds. Returns the token id. */
+  issue(binding: ApprovalBinding, expiresAt: number): string;
+  /** Consumes the token for the presented binding, once. A mismatch burns it. */
+  consume(tokenId: string, presented: ApprovalBinding): { ok: true } | { ok: false; reason: string };
+  /** Records a denial: zero effects, the token can never be consumed. */
+  deny(tokenId: string): void;
+  /** Invalidates an unused token (timeout, cancellation, Stop). */
+  invalidate(tokenId: string): void;
+  /**
+   * Run-scope origin tracking: 'new' when this run has not seen the origin at start or approved a write on it.
+   * A write on a new origin must be prompted even when a site rule or Auto would run it.
+   */
+  originStatus?(origin: string): 'known' | 'new';
+  /** Marks an origin as approved for writes in this run (after the user approved one there). */
+  markOriginApproved?(origin: string): void;
+}
+
+/**
+ * Outcome journal, hosted outside the core: the gate persists a minimal
+ * pending record BEFORE a consequential dispatch (idempotency key = the
+ * consumed approval token), and the controller settles it from the tool
+ * result. A duplicate key or a storage failure dispatches nothing.
+ */
+export interface OutcomeBegin {
+  idempotencyKey: string;
+  category: string;
+  action: string;
+  origin: string;
+  contentDigest: string;
+}
+export interface OutcomePort {
+  begin(input: OutcomeBegin): Promise<{ writeId: string; duplicate: boolean }>;
+  finish(writeId: string, outcome: 'reacted' | 'expected' | 'failed' | 'uncertain'): Promise<void>;
+}
+
 /** A step handed to the user. */
 export interface AskRequest {
   id: string;

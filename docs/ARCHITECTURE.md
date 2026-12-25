@@ -47,16 +47,94 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
   hard-off, no silent model fallback (panel + run path), screenshots to
   remote models off by default, visible recipient origin, prompt rules for
   look-alike controls / bounded sliders / dispatched≠verified.
+- **Approval ledger in the gate** (2026-12-24): the confirmation gate issues a
+  one-use token bound to action+target+content digest+recipient+expiry+nonce
+  before the card opens and consumes it once after approval and re-judging;
+  a changed binding burns it and re-asks, deny/timeout/cancel record zero
+  effects, and site-rule/Auto/remembered writes consume a token too. Writes
+  on origins outside the run scope prompt even under site rules. The core
+  reaches the ledger only through a host port (`ApprovalPort`); ledger errors
+  fail closed. Journal is in-memory per run.
+- **Provider consent + run scope in the model-call path** (2026-12-24): run
+  scope (task, provider/model, recipient origin, data classes, screenshot
+  scope, budget, expiry, initial site origins) is recorded at launch; before
+  every model call (turns, synthesis, compaction summary) the live provider
+  configuration is re-checked against the grant — changed endpoint, removed
+  provider/model, widened data scope, screenshot-scope change or expiry
+  refuses before anything is sent. (Superseded 2026-12-25 by explicit
+  consent, below.)
+- **Explicit model consent** (2026-12-25, Next-Step §C2): no implicit
+  grant. `ConsentGate` (`src/lumatrail/provider-consent.ts`) starts
+  undecided; the run-manager shows a proposal card (provider, model,
+  resolved destination with loopback = first hop only, required vs opt-in
+  categories, 30-minute run duration, revoke control) before the session
+  opens. The grant binds provider+model+endpoint fingerprint (kind+origin+
+  path)+categories+expiry. The loop classifies the final request's actual
+  categories from its branch (`src/agent/consent-categories.ts`), leaves
+  unapproved categories out of the built request, and re-checks before
+  every dispatch and every retry attempt (`streamTurn.beforeAttempt`);
+  compaction summaries and the final synthesis go through the same check.
+  A mismatch blocks and offers a fresh card on the current configuration;
+  denial/revocation block without re-asking. Provider fetches refuse
+  redirects. A restored run asks again — the serialized decision in the run
+  record is an audit record, never restored as a grant. Evidence: two
+  controlled endpoints with independent logs (unit HTTP A/B + autorun
+  `model-consent`); see EVIDENCE.md.
+
+- **Cited brief in the agent** (2026-12-25, Next-Step §A): `create_brief`
+  (`src/agent/document-tool.ts`) wires `src/lumatrail/document.ts` into the
+  loop; the generated Markdown is previewed on the Save card and saved only
+  after approval, in Ask and Auto alike. Tracking parameters are stripped;
+  unresolved claims are labelled Unverified. A citation shows linkage to a
+  supplied source, not source support — support is checked independently.
+- **Sign-in observation privacy** (2026-12-25, Next-Step §C1): on a detected
+  sensitive sign-in view, prefilled identity values (email/username) and
+  password/OTP values are masked in the initial outline, snapshots, reads,
+  find results, diffs and the tool-error result filter, while labels and
+  ordinary visible text survive. Screenshot capture of such a view is
+  refused before capture. Takeover shows the verified browser origin in
+  trusted panel UI, suspends observation/model calls, and revalidates the
+  origin on Done (other-origin navigation warns first); stale refs are
+  discarded and a fresh sanitized observation is taken before resuming.
+
+## Evidence levels (isolated vs simulated vs production)
+- **Isolated (unit)**: pure policy/document/masking/consent logic and the
+  two-endpoint consent gate against real local HTTP servers with
+  independent request logs. Proves logic and request counts, not browser
+  behaviour.
+- **Simulated / fixture (installed extension)**: autorun checks in Chrome
+  for Testing with a scripted fixture model and localhost fixtures
+  (panel-brief, model-consent, signin-privacy, recovery-privacy,
+  restart-restore, local-flow) and Reader fixture/invalidation checks.
+  Worker restart in signin-privacy/recovery-privacy is simulated at the
+  stored-record/journal level. OutcomeJournal restart is proven separately
+  by scripts/verify-outcome-restart.mjs: the real service-worker target is
+  terminated via CDP and a fresh worker (new target + boot id) reconciles
+  from chrome.storage.local with effect count exactly 1.
+  local-flow shop/booking are localhost simulations, not real sites.
+- **Production build**: `dist/` (Agent, test extension stubbed out,
+  test panel stripped at packaging) and `dist-reader/` (Reader) load
+  unpacked; Reader permissions are exactly
+  activeTab+scripting+sidePanel+storage, no host_permissions, CSP
+  `connect-src 'none'`, no network APIs in the bundle.
+- **Live (real model, public sites)**: Phase A brief and Phase B frozen
+  evaluation only (docs/eval-b-2026-12-25/). Live results do not prove
+  personal-account safety; sign-in/side effects stayed in fixtures.
 
 ## Working vs simulated vs roadmap (honest)
 - Working + tested here: everything above marked wired; reader answer logic;
   policy modules (unit level).
 - Simulated/disabled: scheduler and calendar connector are pure state
   machines with `ENABLED=false`; no OAuth, no real calendar, no scheduling.
-- Not yet wired: approval ledger / budget / redaction modules are not yet the
-  enforcement path inside the loop (the inherited gate/guards/masking are).
-  Blanket redaction of user text is deliberately not applied — it would break
-  user-directed typing; sensitive-field masking is the enforced layer.
+- OutcomeJournal is loop-wired: the gate persists a minimal pending record
+  (category/action/origin/digest, approval token as idempotency key) in
+  chrome.storage.local before consequential dispatch; the controller settles
+  reacted/expected/failed/uncertain; expected is never verified without an
+  independent receipt read; uncertain is never auto-repeated.
+- Not yet wired: blanket redaction of user text is deliberately not applied
+  — it would break user-directed typing; sensitive-field masking is the
+  enforced layer. Approval journal and run scope are in-memory per run, not
+  persisted authorization history.
 - Roadmap (disabled): device-protected storage/credential vault, sign-in
   handoff surface beyond inherited takeover, connector broker, isolated
   executor/native companion, long-term memory. No password storage.

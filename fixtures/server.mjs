@@ -38,6 +38,7 @@
 //   GET  /__live/keys             provider keys from this process's environment, only when NB_LIVE=1 (for the
 //                                 live provider check; keys are never written to a file)
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -61,7 +62,15 @@ const counters = new Map();
 const posts = [];
 const autorunJobs = [];
 /** The fake model: replies to give, in order, and the requests it received. */
-const llm = { replies: [], requests: [], transcriptions: [], rejectReasoning: false, maxTokens: 0, contextLimit: 0 };
+const llm = {
+  replies: [],
+  requests: [],
+  log: [],
+  transcriptions: [],
+  rejectReasoning: false,
+  maxTokens: 0,
+  contextLimit: 0,
+};
 /** The fake PostHog: the events it received, and how many more to refuse. */
 const posthog = { events: [], fail: 0 };
 export const autorunEvents = new EventEmitter();
@@ -138,7 +147,7 @@ async function handle(req, res) {
       autorunEvents.emit(path.slice('/__autorun/'.length), body);
       return send(res, 200, { ok: true });
     }
-    if (path.startsWith('/__llm/')) return handleLlm(req, res, path);
+    if (path.startsWith('/__llm/') || path.startsWith('/__llm-redirect/')) return handleLlm(req, res, path);
     if (path === '/__posthog/i/v0/e/' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}');
       if (posthog.fail > 0) {
@@ -214,6 +223,7 @@ async function handleLlm(req, res, path) {
   if (path === '/__llm/reset' && req.method === 'POST') {
     llm.replies = [];
     llm.requests = [];
+    llm.log = [];
     llm.transcriptions = [];
     llm.rejectReasoning = false;
     llm.maxTokens = 0;
@@ -276,6 +286,17 @@ async function handleLlm(req, res, path) {
     return send(res, 200, { text: 'Book a table for two at seven.' });
   }
   if (path === '/__llm/requests') return send(res, 200, llm.requests);
+  // Independent per-host request log for consent checks: endpoint A
+  // (localhost) and endpoint B (127.0.0.1) are told apart by Host.
+  if (path === '/__llm/log') return send(res, 200, llm.log);
+  // A redirecting model endpoint: 307 toward endpoint B. Consent-bound
+  // dispatch must refuse it before B receives anything.
+  if (path === '/__llm-redirect/v1/chat/completions' && req.method === 'POST') {
+    await readBody(req);
+    llm.log.push({ host: req.headers.host ?? '', path, model: null, redirect: true });
+    res.writeHead(307, { location: 'http://127.0.0.1:8787/__llm/v1/chat/completions' });
+    return res.end();
+  }
   if (path === '/__llm/api/ps') return send(res, 200, { models: [{ name: 'fixture-model', context_length: 12288 }] });
   if (path === '/__llm/v1/models' && req.headers.authorization === 'Bearer wrong-key')
     return send(res, 401, { error: { message: 'Incorrect API key provided' } });
@@ -298,6 +319,7 @@ async function handleLlm(req, res, path) {
     return send(res, 404, { error: 'unknown endpoint' });
   const body = JSON.parse((await readBody(req)) || '{}');
   llm.requests.push(body);
+  llm.log.push({ host: req.headers.host ?? '', path, model: body.model ?? null });
   const lastUser = [...(body.messages ?? [])].reverse().find(m => m.role === 'user');
   const userText = Array.isArray(lastUser?.content)
     ? lastUser.content.map(p => p.text ?? '').join(' ')
@@ -392,6 +414,23 @@ export function startServer(port = PORT) {
   return new Promise((resolveServer, reject) => {
     server.once('error', reject);
     // '::' with dual-stack answers on localhost, 127.0.0.1 and [::1].
+    server.listen({ port, host: '::', ipv6Only: false }, () => resolveServer(server));
+  });
+}
+
+/**
+ * The same handler over HTTPS (C1 sign-in checks: a verified origin). The caller supplies an ephemeral test
+ * certificate and key generated for the run; nothing is read from or written to the repository.
+ */
+export function startHttpsServer(port, { key, cert }) {
+  const server = createHttpsServer({ key, cert }, (req, res) => {
+    handle(req, res).catch(error => {
+      console.error(error);
+      if (!res.headersSent) send(res, 500, String(error));
+    });
+  });
+  return new Promise((resolveServer, reject) => {
+    server.once('error', reject);
     server.listen({ port, host: '::', ipv6Only: false }, () => resolveServer(server));
   });
 }

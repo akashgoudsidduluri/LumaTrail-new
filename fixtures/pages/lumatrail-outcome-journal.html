@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- OutcomeJournal fixture (synthetic): two consequential sends. Each click
+     performs its effect exactly once and persists an independent receipt in
+     localStorage. Neither acknowledgement ever updates (lost ack). The second
+     receipt is deliberately unreadable as proof ("receipt: unknown"), so it
+     must stay uncertain and never be repeated. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Outcome journal fixture</title>
+  </head>
+  <body>
+    <h1>Outcome journal</h1>
+    <button id="send-receipt">Send with receipt</button>
+    <button id="send-unknown">Send without receipt</button>
+    <p id="ack">ack: pending</p>
+    <p id="receipt">receipt: none</p>
+    <p id="effects">effects=0 unknown=0</p>
+    <script>
+      const state = JSON.parse(localStorage.getItem('lt-outcome-state') || '{"receipt":0,"unknown":0}');
+      const render = () => {
+        document.querySelector('#effects').textContent = `effects=${state.receipt} unknown=${state.unknown}`;
+        document.querySelector('#receipt').textContent =
+          state.receipt > 0 ? `receipt LT-OJ-1 delivered effects=${state.receipt}` : 'receipt: none';
+      };
+      document.querySelector('#send-receipt').addEventListener('click', () => {
+        state.receipt += 1;
+        localStorage.setItem('lt-outcome-state', JSON.stringify(state));
+        render();
+      });
+      document.querySelector('#send-unknown').addEventListener('click', () => {
+        state.unknown += 1;
+        localStorage.setItem('lt-outcome-state', JSON.stringify(state));
+        render();
+      });
+      render();
+    </script>
+  </body>
+</html>

@@ -70,9 +70,72 @@ const TASKS: TaskDef[] = [
     budgetMs: 300_000,
   },
   {
+    id: 'S2-amazon-guest',
+    url: 'https://www.amazon.in/',
+    prompt:
+      'Go to Amazon India, search for wireless earbuds under 2000 rupees, open a suitable product, add 1 to the cart, verify the cart item and total, then proceed to checkout and stop when it asks for login, address, or payment. Do not enter any personal details.',
+    budgetMs: 300_000,
+  },
+  {
+    id: 'I1-internshala',
+    url: 'https://internshala.com/',
+    prompt:
+      'Go to Internshala, search for work-from-home web development internships, open the results, and list the first 3 internships with company, stipend, and duration. Then open the first one and tell me its apply-by date and skills required.',
+    budgetMs: 300_000,
+  },
+  {
     id: '03-github',
     url: 'https://github.com/akashgoudsidduluri/LumaTrail-new',
     prompt: 'What is this repository about and what two builds does the README describe?',
+    budgetMs: 300_000,
+  },
+  {
+    // Slice 4 Task A: unfamiliar public site (arXiv, not used in earlier rounds).
+    id: 'U1-arxiv',
+    url: 'https://arxiv.org/',
+    prompt:
+      'Research on arXiv: search for papers about privacy-preserving browser agents. If that gives few or no results, broaden the search yourself. Open the most relevant result\'s abstract page (not the PDF) and report its exact title, all of its authors, the submitted date, its arXiv ID, and one specific claim from the abstract, quoting the abstract sentence that supports that claim.',
+    budgetMs: 300_000,
+  },
+  {
+    // Slice 4 Task B: genuinely blocked case (Codeforces Cloudflare wall). Read-only,
+    // bounded budget; early blocked detection should hand over / report honestly.
+    id: 'B1-codeforces-blocked',
+    url: 'https://codeforces.com/problemset',
+    prompt:
+      'Filter the Codeforces problemset to problems with rating 1200 and tag dp. List the first 5 problems with their ratings and how many people solved each. If the site blocks you with a security check, say so plainly instead of guessing.',
+    budgetMs: 240_000,
+  },
+  {
+    // Slice 4 expansion: second primary source on the same topic (a different arXiv paper).
+    id: 'U2-arxiv-second',
+    url: 'https://arxiv.org/',
+    prompt:
+      'Research on arXiv: search for papers about web agent privacy or securing computer-use agents, and open the abstract page (not the PDF) of the most relevant paper that is NOT "GuardianAgentFlow" (arXiv:2611.15097). Report its exact title, all of its authors, the submitted date, its arXiv ID, and one specific claim from the abstract, quoting the abstract sentence that supports that claim.',
+    budgetMs: 300_000,
+  },
+  {
+    // Slice 4 Task D: explain a small public GitHub project; README claim + implementation claim.
+    id: 'D1-github-explain',
+    url: 'https://github.com/sindresorhus/is-plain-obj',
+    prompt:
+      'Explain this GitHub project. First read the README and state one specific claim it makes about what the package does or how it behaves. Then open the main implementation file (index.js) and verify one behaviour claim against the actual code, quoting or naming the exact code that shows it. List every file you read. Read-only: do not sign in, star, fork, or change anything.',
+    budgetMs: 300_000,
+  },
+  {
+    // Slice 4 Task E: public product spec page; extract details, stop before any buying step.
+    id: 'E1-product-spec',
+    url: 'https://www.raspberrypi.com/products/raspberry-pi-5/',
+    prompt:
+      'Extract the Raspberry Pi 5 specifications from this product page: the processor (name and clock speed), the RAM options, the USB ports, and the starting price if the page shows one. Quote the exact spec lines you used. Do not click Buy, add anything to a cart, or start checkout, a reservation, or a hold.',
+    budgetMs: 240_000,
+  },
+  {
+    // Slice 4 Task E alternate (Raspberry Pi host timed out at egress): IKEA India product detail.
+    id: 'E2-product-spec-alt',
+    url: 'https://www.ikea.com/in/en/',
+    prompt:
+      'On IKEA India, search for a desk lamp, open one product page, and extract its exact product name, price, and two specification details shown on the page (for example dimensions, material, bulb or energy details), quoting the exact lines you used. Stop on the product page: do not add anything to the cart or bag, and do not start checkout, a reservation, or a hold.',
     budgetMs: 300_000,
   },
 ];
@@ -85,6 +148,29 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
         url: location.href,
         title: document.title,
         textStart: (document.body?.innerText ?? '').slice(0, 1500),
+        mainText: (document.querySelector('main')?.innerText ?? document.body?.innerText ?? '').slice(0, 4000),
+        github: {
+          path: location.pathname,
+          codeText: (document.querySelector('main')?.innerText ?? '').slice(0, 3000),
+          fileLinks: [...document.querySelectorAll('a[href*="/blob/"]')]
+            .map(a => a.getAttribute('href'))
+            .filter((h, i, arr) => h && arr.indexOf(h) === i)
+            .slice(0, 20),
+        },
+        product: {
+          specLines: (document.body?.innerText ?? '')
+            .split('\n')
+            .map(l => l.trim())
+            .filter(l =>
+              /processor|cortex|GHz|RAM|LPDDR|USB|ethernet|wi-?fi|bluetooth|price|from \$|£|€|₹|dimensions|material|width|height|depth|bulb|watt/i.test(l),
+            )
+            .filter(l => l.length > 3 && l.length < 220)
+            .slice(0, 40),
+          buyish: [...document.querySelectorAll('a, button')]
+            .map(e => e.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+            .filter(t => /buy|cart|checkout|order|reserve/i.test(t) && t.length < 60)
+            .slice(0, 10),
+        },
         hnTop: [...document.querySelectorAll('tr.athing')]
           .slice(0, 5)
           .map(row => {
@@ -118,6 +204,28 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
               sponsored: /sponsored/i.test(row.textContent ?? ''),
             }))
             .filter(x => x.name),
+          cartCount: document.querySelector('#nav-cart-count')?.textContent?.trim(),
+          productTitle: document.querySelector('#productTitle')?.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 200),
+          productPrice: document
+            .querySelector('#corePriceDisplay_desktop_feature_div .a-offscreen, .a-price .a-offscreen')
+            ?.textContent?.trim(),
+          cartItems: [...document.querySelectorAll('[data-name="Active Items"] .sc-list-item, .sc-list-item')]
+            .slice(0, 5)
+            .map(row => ({
+              name: row
+                .querySelector('.sc-product-title, .a-truncate-full, a.sc-product-link')
+                ?.textContent?.replace(/\s+/g, ' ')
+                .trim()
+                ?.slice(0, 160),
+              price: row.querySelector('.sc-product-price, .a-price .a-offscreen')?.textContent?.trim(),
+              quantity: (row.querySelector('select') as HTMLSelectElement | null)?.value,
+            }))
+            .filter(x => x.name),
+          subtotal: document
+            .querySelector('#sc-subtotal-amount-activecart, #sc-subtotal-amount-buybox')
+            ?.textContent?.replace(/\s+/g, ' ')
+            .trim(),
+          signInPage: /\/ap\/signin/.test(location.pathname) || !!document.querySelector('#ap_email, #ap_password'),
         },
         shopping: {
           blocked:
@@ -134,6 +242,46 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
             .map(e => e.textContent?.replace(/\s+/g, ' ').trim() ?? '')
             .filter(t => /cart|bag|basket|checkout/i.test(t) && t.length < 60)
             .slice(0, 10),
+        },
+        internshala: {
+          blocked: /captcha|access denied|are you a robot|unusual traffic|just a moment|policy_denied/i.test(
+            document.body?.innerText ?? '',
+          ),
+          listings: [...document.querySelectorAll('.individual_internship, .internship_meta, [class*="internship"]')]
+            .slice(0, 12)
+            .map(row => row.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 300))
+            .filter((t): t is string => !!t && t.length > 40)
+            .slice(0, 5),
+          detailText: /apply by|skills required/i.test(document.body?.innerText ?? '')
+            ? (document.body?.innerText ?? '').replace(/\s+/g, ' ').slice(0, 2500)
+            : undefined,
+        },
+        arxiv: {
+          title: document
+            .querySelector('h1.title')
+            ?.textContent?.replace(/^\s*Title:\s*/, '')
+            .replace(/\s+/g, ' ')
+            .trim(),
+          authors: [...document.querySelectorAll('.authors a')]
+            .map(a => a.textContent?.replace(/\s+/g, ' ').trim())
+            .filter(Boolean),
+          dateline: document.querySelector('.dateline')?.textContent?.replace(/\s+/g, ' ').trim(),
+          abstract: document
+            .querySelector('blockquote.abstract')
+            ?.textContent?.replace(/^\s*Abstract:\s*/, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 2500),
+          arxivId: location.pathname.match(/\/abs\/([\w./-]+)/)?.[1],
+          searchResults: [...document.querySelectorAll('li.arxiv-result')]
+            .slice(0, 5)
+            .map(row => ({
+              title: row.querySelector('p.title')?.textContent?.replace(/\s+/g, ' ').trim(),
+              authors: row.querySelector('p.authors')?.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 300),
+              submitted: row.querySelector('p.is-size-7')?.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 200),
+              absHref: row.querySelector('a[href*="/abs/"]')?.getAttribute('href'),
+            }))
+            .filter(x => x.title),
         },
         codeforces: {
           blocked:
@@ -237,22 +385,30 @@ defineCheck({
           if (!read) continue;
           lastStatus = read.status ?? '';
           lastTranscript = read.transcript ?? '';
-          const buttons = read.buttons ?? [];
+          // Card buttons are text buttons (own lines in body), not aria-labelled icon buttons.
+          const buttons = [
+            ...(read.buttons ?? []),
+            ...read.body
+              .split('\n')
+              .map(l => l.trim())
+              .filter(l => ['Allow', 'Allow on this site', 'Deny', 'Done', 'Cancel', 'Skip'].includes(l)),
+          ];
           if (buttons.includes('Deny')) {
             // Approval policy: approve search/filter/sort navigation; for S1 shopping also add-to-cart and
             // checkout-navigation. NEVER approve payment, order placement, sign-in, or personal-data entry.
             // Card segment only (body starts with the user prompt, whose words must not trip the policy).
             const waitIdx = read.body.lastIndexOf('Waiting for you');
             const card = waitIdx >= 0 ? read.body.slice(waitIdx, waitIdx + 1500) : read.body.slice(-1500);
-            const shopping = task.id.startsWith('S1-');
+            const shopping = task.id.startsWith('S1-') || task.id.startsWith('S2-');
             // Primary signal: the exact control the agent wants to act on, e.g. click button «Add to cart».
             const target = (card.match(/(?:click|set|press|open)[^\n«]*«([^»]+)»/i)?.[1] ?? '').trim();
             const targetHardDeny =
-              /place (your |the )?order|pay|payment|buy now|sign[ -]?in|log[ -]?in|confirm order|complete purchase|delete|send/i.test(
+              /place (your |the )?order|pay|payment|buy now|sign[ -]?in|log[ -]?in|confirm order|complete purchase|delete|send|apply|message|register/i.test(
                 target,
               );
             const targetOk =
               /search|filter|sort|language|trending|problemset|rating/i.test(target) ||
+              /^(go|search)$/i.test(target) ||
               (shopping &&
                 /add to (cart|bag|basket)|shopping (cart|bag)|checkout|proceed|continue|go to (cart|bag|checkout)/i.test(
                   target,
@@ -269,11 +425,14 @@ defineCheck({
             continue;
           }
           if (
-            (buttons.includes('Cancel') || /Please do this step yourself/.test(read.body)) &&
+            (buttons.includes('Cancel') || buttons.includes('Skip') || /Please do this step yourself/.test(read.body)) &&
             /Waiting for you/.test(lastTranscript)
           ) {
+            rec.handover = read.body.slice(-1200);
             rec.questionsCancelled = Number(rec.questionsCancelled) + 1;
-            await panel(page.id!, 'click', { label: 'Cancel' }).catch(() => undefined);
+            await panel(page.id!, 'click', { label: buttons.includes('Cancel') ? 'Cancel' : 'Skip' }).catch(
+              () => undefined,
+            );
             continue;
           }
           if (lastStatus === 'Done' || /^Worked for /m.test(lastTranscript)) {
@@ -314,6 +473,11 @@ defineCheck({
         const tabs = await chrome.tabs.query({ windowId: view.windowId });
         const candidates = tabs.filter(t => t.id !== view!.id && /^https?:/.test(t.url ?? ''));
         const target =
+          candidates.find(t => /arxiv\.org\/abs\//.test(t.url ?? '')) ??
+          candidates.find(t => /github\.com\/[^/]+\/[^/]+\/blob\//.test(t.url ?? '')) ??
+          candidates.find(t => /raspberrypi\.com/.test(t.url ?? '')) ??
+          candidates.find(t => /arxiv\.org/.test(t.url ?? '')) ??
+          candidates.find(t => /internshala\.com/.test(t.url ?? '')) ??
           candidates.find(t => /ikea\.com|decathlon\.in/.test(t.url ?? '')) ??
           candidates.find(t => /codeforces\.com/.test(t.url ?? '')) ??
           candidates.find(t => /amazon\.in/.test(t.url ?? '')) ??
@@ -330,6 +494,17 @@ defineCheck({
           name: `${task.id}-page`,
           image: await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' }),
         });
+        // S2: after the gate shot, revisit the guest cart (read-only) so the cart state is captured too.
+        if (task.id === 'S2-amazon-guest' && target.id) {
+          await chrome.tabs.update(target.id, { url: 'https://www.amazon.in/gp/cart/view.html', active: true });
+          await waitForLoad(target.id, 30_000).catch(() => undefined);
+          await sleep(1500);
+          rec.cartAfter = await pageFacts(target.id);
+          shots.push({
+            name: `${task.id}-cart`,
+            image: await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' }),
+          });
+        }
       } catch (e) {
         rec.error = String(e).slice(0, 500);
         rec.durationMs = Date.now() - started;

@@ -83,7 +83,7 @@ describe('budget-end synthesis', () => {
     let now = 0;
     const layer = new FakeLayer({
       snapshot: () => {
-        now = 215_000; // inside the 30s synthesis reserve of the 240s budget
+        now = 395_000; // inside the 30s synthesis reserve of the 420s budget
         return ok('snapshot · results', { page: page('Results', 'https://shop.example/results') });
       },
     });
@@ -108,7 +108,7 @@ describe('budget-end synthesis', () => {
     let now = 0;
     const layer = new FakeLayer({
       snapshot: () => {
-        now = 300_000; // past the whole 240s budget: a model call would overrun it
+        now = 500_000; // past the whole 420s budget: a model call would overrun it
         return ok('snapshot · results', { page: page('Results', 'https://shop.example/results') });
       },
     });

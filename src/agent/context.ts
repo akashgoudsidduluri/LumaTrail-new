@@ -6,6 +6,7 @@ import type { Entry, EntryOf, MessagePart, StoredMessage } from '@src/store/type
 import { MAX_FILES } from '@src/store/attachments';
 import { applyCompaction, latestCompaction } from './compaction';
 import { NOTE_LABEL } from './records';
+import type { DataClass } from '../lumatrail/provider-consent';
 
 type UserPart = { type: 'text'; text: string } | { type: 'image'; image: string; mediaType: string };
 type AssistantPart =
@@ -21,6 +22,14 @@ type ToolPart = {
 export interface ContextOptions {
   /** Images are removed for models without vision. */
   vision: boolean;
+  /**
+   * Consent categories the user did not approve for this run: they are left
+   * out of the request entirely (attachments stubbed without their names,
+   * screenshots dropped, prior history cut at `sinceEntryId`).
+   */
+  exclude?: ReadonlySet<DataClass>;
+  /** The entry this run started from; prior history is everything before it. */
+  sinceEntryId?: string;
   /** Actions still unverified: the ledger marks their lines. */
   unverified?: ReadonlySet<string>;
 }
@@ -59,14 +68,24 @@ function elide(message: StoredMessage, stub: string): StoredMessage {
 const isFile = (p: MessagePart) =>
   p.type === 'image' || (p.type === 'text' && p.attached?.kind === 'file' && !p.text.startsWith(NOTE_LABEL));
 
-function userParts(parts: MessagePart[], sent: { keep: Set<MessagePart>; drop?: Set<MessagePart> }): UserPart[] {
+function userParts(
+  parts: MessagePart[],
+  sent: { keep: Set<MessagePart>; drop?: Set<MessagePart> },
+  exclude?: ReadonlySet<DataClass>,
+): UserPart[] {
   const out: UserPart[] = [];
   for (const p of parts) {
     if (p.type === 'text') {
+      // A file the consent scope excludes keeps a nameless stub: neither its
+      // content nor its name was approved for release.
+      if (exclude?.has('attachments') && (p.attached?.kind === 'file' || p.attached?.kind === 'selection')) {
+        out.push({ type: 'text', text: '[attached content left out: not in the approved scope]' });
+        continue;
+      }
       // A file left out by the cap keeps a stub; the note that lists the files still has its name and id.
       const left = p.attached && sent.drop?.has(p);
       out.push({ type: 'text', text: left ? `[file ${p.attached!.label}: content left out]` : p.text });
-    } else if (p.type === 'image' && sent.keep.has(p)) {
+    } else if (p.type === 'image' && sent.keep.has(p) && !exclude?.has('attachments')) {
       out.push({ type: 'text', text: p.note });
       out.push({ type: 'image', image: p.data, mediaType: p.mediaType });
     }
@@ -112,8 +131,17 @@ export const KEEP_SCREENSHOTS = 3;
 
 /** Converts a branch to the AI SDK's messages. */
 export function toModelMessages(branch: Entry[], options: ContextOptions): ModelMessage[] {
+  const exclude = options.exclude;
+  // Prior history outside the approved scope: the request starts at this
+  // run's first entry, and no compaction summary stands in for what came
+  // before it.
+  if (exclude?.has('prior-history') && options.sinceEntryId) {
+    const at = branch.findIndex(e => e.id === options.sinceEntryId);
+    if (at > 0) branch = branch.slice(at);
+    branch = branch.filter(e => e.type !== 'compaction');
+  }
   let entries = groupResults(messageEntries(branch));
-  const compaction = latestCompaction(branch);
+  const compaction = exclude?.has('prior-history') ? undefined : latestCompaction(branch);
   if (compaction) entries = applyCompaction(entries, compaction, options.unverified ?? new Set());
   // Files and screenshots to send: every file the user attached and the newest screenshots, at most MAX_FILES of them
   // together, the newest; no image for a model without vision. A screenshot belongs to a tool result. A text file
@@ -121,7 +149,13 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
   const elided = new Set(branch.flatMap(e => (e.type === 'context_edit' ? [e.targetId] : [])));
   const found = entries.flatMap(e =>
     e.message.parts
-      .filter(p => isFile(p) && (p.type === 'image' ? options.vision : !elided.has(e.id)))
+      .filter(
+        p =>
+          isFile(p) &&
+          (p.type === 'image' ? options.vision : !elided.has(e.id)) &&
+          !(exclude?.has('screenshots') && e.message.role === 'tool' && p.type === 'image') &&
+          !(exclude?.has('attachments') && e.message.role !== 'tool'),
+      )
       .map(p => ({ p, screenshot: e.message.role === 'tool' })),
   );
   const shots = new Set(found.filter(i => i.screenshot).slice(-KEEP_SCREENSHOTS));
@@ -153,7 +187,7 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
     const m = e.message;
     if (m.role !== 'tool') flushImages();
     if (m.role === 'user') {
-      const content = userParts(m.parts, { keep, drop });
+      const content = userParts(m.parts, { keep, drop }, exclude);
       if (content.length) push({ role: 'user', content } as ModelMessage);
     } else if (m.role === 'assistant') {
       const content: AssistantPart[] = [];
@@ -185,6 +219,7 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
         ...userParts(
           m.parts.filter(p => p.type === 'image'),
           { keep },
+          exclude?.has('screenshots') ? new Set<DataClass>(['attachments']) : undefined,
         ),
       );
     }

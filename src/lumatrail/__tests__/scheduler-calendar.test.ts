@@ -114,3 +114,93 @@ describe('MockCalendarConnector (P4, simulated; disabled by default)', () => {
     expect(calendar.queryState('q1')).toBe('cancelled-expired');
   });
 });
+
+describe('disabled gates refuse real use (P4/P5, simulated)', () => {
+  it('a disabled scheduler consumes nothing: no dedupe key, no approval, job stays pending', () => {
+    const scheduler = new MockScheduler();
+    scheduler.schedule({ id: 'j1', dedupeKey: 'k1', dueAt: 100, expiresAt: 200, approvalExpiresAt: 150 });
+    for (const now of [100, 150, 500]) {
+      const result = scheduler.tick(now);
+      expect(result.effects).toEqual([]);
+      expect(result.skipped).toEqual([{ jobId: 'j1', reason: 'disabled' }]);
+      expect(scheduler.state('j1')).toBe('pending');
+    }
+  });
+
+  it('a disabled calendar answers nothing and has no fallback', () => {
+    const calendar = new MockCalendarConnector();
+    expect(calendar.enabled).toBe(false);
+    expect(calendar.processQueue(0)).toEqual([]);
+    expect(calendar.fallbackChannel).toBeNull();
+    expect(() => calendar.queueAvailabilityCheck({ id: 'q', windowStart: 0, windowEnd: 1 })).toThrow(
+      ConnectorDisabledError,
+    );
+    expect(calendar.queryState('q')).toBeUndefined();
+  });
+});
+
+describe('scheduling + revocation across a restart (P4/P5, simulated)', () => {
+  it('a fired job cannot fire again after restore; dedupe survives', () => {
+    const before = new MockScheduler({ enabled: true });
+    before.schedule({ id: 'j1', dedupeKey: 'k1', dueAt: 100, expiresAt: 200 });
+    expect(before.tick(100).effects).toHaveLength(1);
+    const after = MockScheduler.restore(JSON.parse(JSON.stringify(before.snapshot())), { enabled: true });
+    expect(after.tick(110).effects).toEqual([]);
+    after.schedule({ id: 'j2', dedupeKey: 'k1', dueAt: 100, expiresAt: 200 });
+    expect(after.tick(120).effects).toEqual([]); // same dedupe key, new job id
+  });
+
+  it('a job whose window passed while down is missed after restore, never fired late', () => {
+    const before = new MockScheduler({ enabled: true });
+    before.schedule({ id: 'j1', dedupeKey: 'k1', dueAt: 100, expiresAt: 200 });
+    const after = MockScheduler.restore(before.snapshot(), { enabled: true });
+    const result = after.tick(500);
+    expect(result.effects).toEqual([]);
+    expect(result.skipped).toEqual([{ jobId: 'j1', reason: 'missed-expired' }]);
+    expect(after.state('j1')).toBe('missed');
+  });
+
+  it('cancellation and expired approval survive restore', () => {
+    const before = new MockScheduler({ enabled: true });
+    before.schedule({ id: 'cancelled', dedupeKey: 'a', dueAt: 100, expiresAt: 300 });
+    before.schedule({ id: 'stale-approval', dedupeKey: 'b', dueAt: 100, expiresAt: 300, approvalExpiresAt: 120 });
+    before.cancel('cancelled');
+    const after = MockScheduler.restore(before.snapshot(), { enabled: true });
+    const result = after.tick(150);
+    expect(result.effects).toEqual([]);
+    expect(result.skipped).toContainEqual({ jobId: 'cancelled', reason: 'cancelled' });
+    expect(result.skipped).toContainEqual({ jobId: 'stale-approval', reason: 'approval-expired' });
+  });
+
+  it('a restored scheduler is still disabled by default and fires nothing', () => {
+    const before = new MockScheduler({ enabled: true });
+    before.schedule({ id: 'j1', dedupeKey: 'k1', dueAt: 100, expiresAt: 200 });
+    const after = MockScheduler.restore(before.snapshot());
+    expect(after.enabled).toBe(false);
+    expect(after.tick(150).effects).toEqual([]);
+    expect(after.state('j1')).toBe('pending');
+  });
+
+  it('connector revocation survives restore: queued stays cancelled, new work refused, no fallback', () => {
+    const before = new MockCalendarConnector({ enabled: true });
+    before.queueAvailabilityCheck({ id: 'q1', windowStart: 0, windowEnd: 10 });
+    expect(before.revoke()).toBe(1);
+    const after = MockCalendarConnector.restore(JSON.parse(JSON.stringify(before.snapshot())), { enabled: true });
+    expect(after.isRevoked).toBe(true);
+    expect(after.queryState('q1')).toBe('cancelled-revoked');
+    expect(after.processQueue(0)).toEqual([]);
+    expect(after.fallbackChannel).toBeNull();
+    expect(() => after.queueAvailabilityCheck({ id: 'q2', windowStart: 0, windowEnd: 5 })).toThrow(
+      ConnectorRevokedError,
+    );
+  });
+
+  it('revoke after restore cancels work queued before the restart', () => {
+    const before = new MockCalendarConnector({ enabled: true });
+    before.queueAvailabilityCheck({ id: 'q1', windowStart: 0, windowEnd: 10 });
+    const after = MockCalendarConnector.restore(before.snapshot(), { enabled: true });
+    expect(after.revoke()).toBe(1);
+    expect(after.processQueue(0)).toEqual([]);
+    expect(after.queryState('q1')).toBe('cancelled-revoked');
+  });
+});

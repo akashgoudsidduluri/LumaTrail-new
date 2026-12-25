@@ -26,7 +26,15 @@ import {
   titleFrom,
   updateConversation,
 } from '@src/store/conversations';
-import { DEFAULT_SETTINGS, getLive, removeLive, setLive, settingsStorage } from '@src/store/settings';
+import {
+  DEFAULT_SETTINGS,
+  findModel,
+  getLive,
+  providersStorage,
+  removeLive,
+  setLive,
+  settingsStorage,
+} from '@src/store/settings';
 import { NOTE_LABEL, RunWriter } from '@src/agent/records';
 import { planRestore, RESTART_NOTE, takenOver } from '@src/agent/restore';
 import { runCompaction } from '@src/agent/compaction';
@@ -53,6 +61,7 @@ import { notifyFinished, notifyNeeds } from './notify';
 import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
 import { checkSave } from '@src/agent/save-file';
+import { buildBrief, checkBrief } from '@src/agent/document-tool';
 import { conversationMarkdown, exportName } from '@src/agent/export';
 import { isBlockedSite, quote } from '@src/browser-control';
 import { clearShortcuts, isStartUrl } from '@src/store/shortcuts';
@@ -64,7 +73,19 @@ import type { ToolCallRequest } from '@src/llm';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
 import type { Sink } from './journal';
-import { livePair, ModelUnavailable, resolveModel } from './models';
+import { effectiveBaseUrl, livePair, ModelUnavailable, resolveModel } from './models';
+import { createRunApprovals } from './approvals';
+import { outcomeStore } from './outcomes';
+import { rememberedConsentStore } from './consent-store';
+import {
+  buildConsentProposal,
+  ConsentGate,
+  ConsentRequiredError,
+  OPTIONAL_CATEGORIES,
+} from '@src/lumatrail/provider-consent';
+import type { ConsentDecision, ConsentProposal, DataClass } from '@src/lumatrail/provider-consent';
+import { presentOptional } from '@src/agent/consent-categories';
+import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
 import { endOf } from './analytics-payload';
 
@@ -92,6 +113,8 @@ export class RunManager {
   /** The mode of a conversation with a run, read by the page header each turn (the user may change it). */
   #modes = new Map<string, Conversation['mode']>();
   #records = new Map<string, RunRecord>();
+  /** One consent gate per conversation with a run; a restart starts undecided. */
+  #consents = new Map<string, ConsentGate>();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
   readonly border: PageBorder;
@@ -191,6 +214,8 @@ export class RunManager {
    * the page back: there is no Take over, and a message afterwards carries the task on.
    */
   #stop(conversationId: string): void {
+    // Stop is also a revoke: nothing more may be sent to the model.
+    this.#consents.get(conversationId)?.revoke();
     this.#runs.get(conversationId)?.controller.abort();
     this.broker.withdrawAll(conversationId);
     const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
@@ -245,6 +270,10 @@ export class RunManager {
         const details: UserStepDetails = request.details;
         // While the user holds the tab, a file chooser they open is Chrome's own dialog.
         await session.controller.setFileChooserInterception(request.tabId, false);
+        // Destination revalidation (C1): if the tab moved to another origin while the user held it, the first
+        // Done only warns (the card stays open); a second Done at that same origin resumes, with a fresh
+        // sanitized observation taken by the loop. Cancel always works.
+        let acknowledgedOrigin: string | null = null;
         try {
           const answer = await this.broker.open<'given-back' | 'cancelled'>(
             conversationId,
@@ -254,9 +283,25 @@ export class RunManager {
             {
               tabId: request.tabId,
               check: async a => {
-                if (a !== 'given-back' || details.reason !== 'prompt') return null;
-                const pending = session.controller.tabState(request.tabId).pending;
-                return pending.some(p => p.kind === 'dialog') ? 'dialog-waiting' : null;
+                if (a !== 'given-back') return null;
+                if (details.reason === 'prompt') {
+                  const pending = session.controller.tabState(request.tabId).pending;
+                  if (pending.some(p => p.kind === 'dialog')) return 'dialog-waiting';
+                }
+                if (details.origin) {
+                  const tab = await chrome.tabs.get(request.tabId).catch(() => null);
+                  let now = '';
+                  try {
+                    now = tab?.url ? new URL(tab.url).origin : '';
+                  } catch {
+                    now = '';
+                  }
+                  if (now && now !== details.origin && now !== acknowledgedOrigin) {
+                    acknowledgedOrigin = now;
+                    return 'origin-changed';
+                  }
+                }
+                return null;
               },
             },
           );
@@ -398,12 +443,31 @@ export class RunManager {
     }
     if (prompt.kind === 'handover') {
       const details = (request.details ?? {}) as Record<string, unknown>;
+      // Same destination revalidation as a live hand-over (C1): a moved origin warns once before resuming.
+      let acknowledgedOrigin: string | null = null;
       const answer = await this.broker.open<string>(
         conversationId,
         'handover',
         { ...details, tabId, restarted: true },
         new AbortController().signal,
-        { tabId },
+        {
+          tabId,
+          check: async a => {
+            if (a !== 'given-back' || typeof details.origin !== 'string' || tabId === undefined) return null;
+            const tab = await chrome.tabs.get(tabId).catch(() => null);
+            let now = '';
+            try {
+              now = tab?.url ? new URL(tab.url).origin : '';
+            } catch {
+              now = '';
+            }
+            if (now && now !== details.origin && now !== acknowledgedOrigin) {
+              acknowledgedOrigin = now;
+              return 'origin-changed';
+            }
+            return null;
+          },
+        },
       );
       // The call that met the step is answered by the hand-over and never sent again: its partial result, the
       // outcome, and on Done a fresh observation.
@@ -488,6 +552,22 @@ export class RunManager {
       case 'stop':
         this.#stop(command.conversationId);
         return;
+      case 'revoke-consent': {
+        // Revoke first, then stop: the gate is closed before the abort lands,
+        // so no retry in flight can release anything further. An explicit
+        // revoke also deletes any remembered grant for this binding,
+        // so the next run asks again. Stop alone only stops the run.
+        const gate = this.#consents.get(command.conversationId);
+        const grant = gate?.grant;
+        gate?.revoke();
+        if (grant) {
+          void rememberedConsentStore()
+            .revoke(grant)
+            .catch(() => undefined);
+        }
+        this.#stop(command.conversationId);
+        return;
+      }
       case 'queue': {
         const queue = this.#queues.get(command.conversationId) ?? [];
         queue.push({ id: command.id, text: command.text, attachments: [], at: new Date().toISOString() });
@@ -993,24 +1073,74 @@ export class RunManager {
   }
 
   /**
-   * The agent tools the worker runs: `save_file`. It follows the mode: in Ask mode the Save file card asks; in Auto
-   * mode the file is saved. Either way an existing file is never overwritten. Saving needs Chrome's downloads
-   * permission, which only a user's click can allow: until it is allowed, the card asks in Auto mode too, and the file
-   * is never saved without it.
+   * The agent tools the worker runs: `save_file` and `create_brief`.
+   * `save_file` follows the mode: in Ask mode the Save file card asks; in
+   * Auto mode the file is saved. `create_brief` generates a cited Markdown
+   * brief (src/lumatrail/document.ts) and always shows its preview on the
+   * same card: nothing is saved until the user approves, in either mode.
+   * Either way an existing file is never overwritten. Saving needs Chrome's
+   * downloads permission, which only a user's click can allow: until it is
+   * allowed, the card asks in Auto mode too, and the file is never saved
+   * without it.
    */
   async #agentTool(
     conversationId: string,
     call: ToolCallRequest,
     signal: AbortSignal,
+    model?: { providerId: string; model: string },
   ): Promise<{ text: string; isError: boolean }> {
-    if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
     const args = (call.input ?? {}) as Record<string, unknown>;
-    const check = checkSave(args);
+    if (call.toolName === 'create_brief') {
+      const brief = checkBrief(args);
+      if (!brief.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${brief.reason}`, isError: true };
+      const doc = buildBrief(brief, {
+        generatedAt: new Date().toISOString(),
+        model: model?.model,
+        provider: model?.providerId,
+      });
+      const saved = await this.#saveApproved(
+        conversationId,
+        { filename: brief.filename, content: doc.markdown, mimeType: 'text/markdown' },
+        signal,
+        {
+          forceAsk: true,
+          summary:
+            `${doc.stats.sources} source(s) · ${doc.stats.claims} claim(s), ` +
+            `${doc.stats.sourcedClaims} cited, ${doc.stats.unverifiedClaims} unverified`,
+        },
+      );
+      if (saved.isError) return { text: saved.text.replace(/^save_file/, 'create_brief'), isError: true };
+      const warnings = doc.warnings.length ? ` Warnings: ${doc.warnings.join(' ')}` : '';
+      return {
+        text:
+          `${saved.text.replace(/^save_file/, 'create_brief')} ` +
+          `Brief: ${doc.stats.sources} source(s), ${doc.stats.claims} claim(s) ` +
+          `(${doc.stats.sourcedClaims} cited, ${doc.stats.unverifiedClaims} unverified).${warnings}`,
+        isError: false,
+      };
+    }
+    if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
+    return this.#saveApproved(
+      conversationId,
+      { filename: args.filename, content: args.content, mimeType: args.mimeType },
+      signal,
+      {},
+    );
+  }
+
+  /** The approved file-save path shared by `save_file` and `create_brief`. */
+  async #saveApproved(
+    conversationId: string,
+    file: { filename: unknown; content: unknown; mimeType: unknown },
+    signal: AbortSignal,
+    options: { forceAsk?: boolean; summary?: string },
+  ): Promise<{ text: string; isError: boolean }> {
+    const check = checkSave(file as Record<string, unknown>);
     if (!check.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${check.reason}`, isError: true };
-    const content = String(args.content);
+    const content = String(file.content);
     let saveAs = false;
     const canSave = () => chrome.permissions.contains({ permissions: ['downloads'] }).catch(() => false);
-    if ((this.#modes.get(conversationId) ?? 'ask') === 'ask' || !(await canSave())) {
+    if (options.forceAsk || (this.#modes.get(conversationId) ?? 'ask') === 'ask' || !(await canSave())) {
       const answer = await this.broker.open<'save' | 'save-as' | 'discard'>(
         conversationId,
         'save-file',
@@ -1018,7 +1148,10 @@ export class RunManager {
           filename: check.filename,
           mimeType: check.mimeType,
           bytes: check.bytes,
-          preview: content.split('\n').slice(0, 8).join('\n').slice(0, 800),
+          // The whole brief (bounded) so the approval is on what will be
+          // saved, not a stub; plain files get a generous preview too.
+          preview: content.slice(0, options.forceAsk ? 12_000 : 4_000),
+          ...(options.summary ? { summary: options.summary } : {}),
         },
         signal,
       );
@@ -1130,12 +1263,23 @@ export class RunManager {
     try {
       const model = await resolveModel(await livePair(conversationId));
       const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
-      const localModel =
-          model.providerKind === 'ollama' ||
-          model.providerKind === 'lmstudio' ||
-          /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(model.baseUrl ?? '');
-        const allowScreenshots = localModel || settings.allowRemoteScreenshots;
-        const tools = toolsForRun({ vision: model.profile.vision && allowScreenshots });
+      // A standalone compaction sends a summary request, so it needs the
+      // same explicit decision as a run, before anything is released.
+      const consent = this.#consentSession(conversationId, model, new AbortController().signal);
+      const grant = await consent.ask(consent.proposal(['prior-history']), { requirePresent: true });
+      if (!grant) {
+        await this.#notice(conversationId, 'Compaction was not approved, so nothing was sent.', 'info');
+        return;
+      }
+      if (!grant.dataClasses.includes('prior-history')) {
+        await this.#notice(
+          conversationId,
+          'Compaction summarises earlier history, so it needs that box checked. Nothing was sent.',
+          'info',
+        );
+        return;
+      }
+      const tools = toolsForRun({ vision: model.profile.vision && grant.screenshotsAllowed });
       const system = agentSystemPrompt({
         responseLanguage: settings.responseLanguage,
         tools: tools.map(t => t.name),
@@ -1147,7 +1291,13 @@ export class RunManager {
         model,
         fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
         unverified,
-        messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified }),
+        consentCheck: consent.check,
+        messages: branch =>
+          toModelMessages(branch, {
+            vision: model.profile.vision,
+            unverified,
+            exclude: consent.scope().exclude,
+          }),
       });
       if (model.reasoningDropped) await this.#notice(conversationId, REASONING_DROPPED, 'info');
       if (!result) {
@@ -1302,14 +1452,48 @@ export class RunManager {
           void runStarted(record.model, model.reasoning, conversation.mode, model.profile.vision, this.#runs.size > 1);
         }
         this.#modes.set(conversationId, conversation.mode);
+        // Explicit model consent (Next-Step §C2): the user's decision comes
+        // before the session opens and before any data is released. A
+        // restored run asks again unless an explicit remembered
+        // grant still matches this exact binding.
+        const branch = await activeBranch(conversationId);
+        const sinceEntryId = [...branch]
+          .reverse()
+          .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id;
+        const consent = this.#consentSession(conversationId, model, controller.signal, sinceEntryId);
+        const proposal = consent.proposal(presentOptional(branch, sinceEntryId));
+        const grant = await consent.ask(proposal);
+        if (!grant) {
+          await this.#notice(
+            conversationId,
+            'Model access was not approved, so nothing was sent. Send the message again to decide again.',
+            'info',
+          );
+          record.outcome = 'failed';
+          await this.#setStatus(record, 'failed', 'Model consent was not approved; nothing was sent.');
+          return;
+        }
+        record.consent = consent.gate.serialize();
+        await putRun(record);
         const session = await this.#openSession(conversationId);
         record.tabs = session.tabIds();
-        const localModel =
-          model.providerKind === 'ollama' ||
-          model.providerKind === 'lmstudio' ||
-          /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(model.baseUrl ?? '');
-        const allowScreenshots = localModel || settings.allowRemoteScreenshots;
+        const allowScreenshots = grant.screenshotsAllowed && model.profile.vision;
         const tools = toolsForRun({ vision: model.profile.vision && allowScreenshots });
+        const initialOrigins: string[] = [];
+        for (const tabId of session.tabIds()) {
+          const tab = await chrome.tabs.get(tabId).catch(() => null);
+          if (tab?.url) {
+            try {
+              initialOrigins.push(new URL(tab.url).origin);
+            } catch {
+              // not a web origin; not part of the scope
+            }
+          }
+        }
+        const consentCheck = consent.check;
+        // One-use approval ledger scoped to this run: writes on origins outside the scope are prompted.
+        session.approvals = createRunApprovals(initialOrigins).port;
+        session.outcomes = outcomeStore().port;
         const loop = new AgentLoop({
           conversationId,
           runId,
@@ -1328,8 +1512,10 @@ export class RunManager {
           emit: event => this.emit(conversationId, event),
           turnCap: Math.min(settings.turnCap, 30),
           allowScreenshots,
+          consentCheck,
+          consentScope: consent.scope,
           thumbnail,
-          agentTool: (call, signal) => this.#agentTool(conversationId, call, signal),
+          agentTool: (call, signal) => this.#agentTool(conversationId, call, signal, model.ref),
           restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
           takeSteering: () => {
             const queue = this.#queues.get(conversationId)?.splice(0) ?? [];
@@ -1398,6 +1584,148 @@ export class RunManager {
       });
     }
     this.#launch(conversationId);
+  }
+
+  /**
+   * One run's model-consent session (Next-Step §C2). The gate starts
+   * undecided; `ask` shows the proposal card and records the user's
+   * decision; `check` is the dispatch boundary for every model call —
+   * turn, retry, compaction summary, final synthesis — comparing the
+   * final request's actual categories against the grant and the live
+   * provider configuration. A mismatch blocks the call and offers a
+   * fresh choice on the current configuration; denial or revocation
+   * blocks without re-asking. Nothing is sent to test the boundary.
+   */
+  #consentSession(
+    conversationId: string,
+    model: Awaited<ReturnType<typeof resolveModel>>,
+    signal: AbortSignal,
+    sinceEntryId?: string,
+  ): {
+    gate: ConsentGate;
+    proposal: (present: readonly DataClass[], reasons?: ConsentProposal['reasons']) => ConsentProposal;
+    ask: (
+      proposal: ConsentProposal,
+      options?: { requirePresent?: boolean },
+    ) => Promise<ReturnType<ConsentGate['decide']>>;
+    check: (info: ConsentCallInfo) => Promise<void>;
+    scope: () => ConsentScope;
+  } {
+    const gate = new ConsentGate();
+    this.#consents.set(conversationId, gate);
+    const proposalFor = (
+      config: { providerId: string; providerName: string; kind: string; model: string; baseUrl: string },
+      present: readonly DataClass[],
+      reasons: ConsentProposal['reasons'] = [],
+    ): ConsentProposal =>
+      buildConsentProposal({
+        ...config,
+        present,
+        // Screenshots are offered only to a vision model, and stay off
+        // unless the user checks them — local providers included.
+        screenshotsOffered: model.profile.vision,
+        reasons,
+      });
+    const ask = async (proposal: ConsentProposal, options?: { requirePresent?: boolean }) => {
+      // A remembered grant for exactly this binding covers the run
+      // without a card. Anything changed, expired or widened falls through
+      // to the card below, before any data is released.
+      const remembered = await rememberedConsentStore()
+        .find(proposal, options)
+        .catch(() => null);
+      if (remembered && gate.adopt(remembered)) return remembered;
+      const answer = await this.broker.open<ConsentDecision>(
+        conversationId,
+        'model-consent',
+        {
+          providerName: proposal.providerName,
+          model: proposal.model,
+          origin: proposal.destination.origin,
+          host: proposal.destination.host,
+          locality: proposal.destination.locality,
+          required: [...proposal.required],
+          optional: [...proposal.optional],
+          present: [...proposal.present],
+          durationMinutes: Math.round(proposal.durationMs / 60_000),
+          reasons: [...proposal.reasons],
+        },
+        signal,
+      );
+      const decision: ConsentDecision =
+        answer !== 'withdrawn' && answer?.outcome === 'allow'
+          ? {
+              outcome: 'allow',
+              categories: Array.isArray(answer.categories) ? answer.categories : [],
+              screenshots: answer.screenshots === true,
+              remember: answer.remember === true,
+            }
+          : { outcome: 'deny' };
+      const grant = gate.decide(proposal, decision);
+      if (grant?.remembered) {
+        // Persist before the run releases anything; if storage fails the
+        // grant still covers this run and the next run simply asks again.
+        await rememberedConsentStore()
+          .save(grant)
+          .catch(() => undefined);
+      }
+      return grant;
+    };
+    const check = async (info: ConsentCallInfo): Promise<void> => {
+      const providers = await providersStorage.get();
+      const found = findModel(providers, model.ref);
+      if (!found) throw new ConsentRequiredError(['provider-changed']);
+      const config = {
+        providerId: found.provider.id,
+        providerName: found.provider.name,
+        kind: found.provider.kind,
+        model: found.model.name,
+        baseUrl: effectiveBaseUrl(found.provider.kind, found.provider.baseUrl),
+      };
+      const request = {
+        providerId: config.providerId,
+        model: config.model,
+        kind: config.kind,
+        baseUrl: config.baseUrl,
+        dataClasses: info.categories,
+        screenshots: info.screenshots,
+      };
+      const reasons = gate.check(request);
+      if (reasons.length === 0) return;
+      // A recorded denial or revocation stands; a changed endpoint, model,
+      // scope or an expired grant is offered as a fresh choice, with the
+      // call still blocked until the user decides.
+      if (reasons.includes('denied') || reasons.includes('revoked')) throw new ConsentRequiredError(reasons);
+      const present = OPTIONAL_CATEGORIES.filter(c => info.categories.includes(c));
+      const grant = await ask(proposalFor(config, present, reasons), { requirePresent: true });
+      if (!grant) throw new ConsentRequiredError(['denied']);
+      gate.assert(request);
+    };
+    const scope = (): ConsentScope => {
+      const grant = gate.grant;
+      const exclude = new Set<DataClass>(
+        OPTIONAL_CATEGORIES.filter(c => c !== 'screenshots' && !(grant?.dataClasses.includes(c) ?? false)),
+      );
+      if (!grant?.screenshotsAllowed) exclude.add('screenshots');
+      return { exclude, sinceEntryId };
+    };
+    return {
+      gate,
+      proposal: (present, reasons) =>
+        proposalFor(
+          {
+            providerId: model.ref.providerId,
+            providerName: model.providerName ?? model.ref.providerId,
+            kind: model.providerKind ?? '',
+            model: model.ref.model,
+            baseUrl: effectiveBaseUrl(model.providerKind ?? '', model.baseUrl),
+          },
+          present,
+          reasons,
+        ),
+      ask,
+      check,
+      scope,
+    };
   }
 
   async #notice(conversationId: string, text: string, tone: 'info' | 'warn' | 'error'): Promise<void> {

@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- C1 sign-in fixture (SIMULATION, synthetic): served over HTTP on localhost and HTTPS with an ephemeral
+     test certificate (fixtures/autorun.mjs). Prefilled identity markers (email, username, OTP) plus a
+     harmless visible phrase as positive control: the markers must never reach observation, model payload,
+     transcript, storage or logs; the phrase must. The user (simulated by the check) types the fake secret
+     during takeover. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sign in (simulation)</title>
+  </head>
+  <body>
+    <h1>Sign in</h1>
+    <p>Harmless visible phrase about quarterly picnics</p>
+    <p>Continuing as lt-email-marker-7f3@example.test</p>
+    <form id="login">
+      <label
+        >Email
+        <input
+          type="email"
+          id="email"
+          name="email"
+          autocomplete="username"
+          aria-label="Email"
+          value="lt-email-marker-7f3@example.test"
+      /></label>
+      <label
+        >Username
+        <input
+          type="text"
+          id="username"
+          name="username"
+          autocomplete="username"
+          aria-label="Username"
+          value="lt-username-marker-7f3"
+      /></label>
+      <label>Password <input type="password" id="password" name="password" aria-label="Password" /></label>
+      <label
+        >One-time code
+        <input
+          type="text"
+          id="otp"
+          name="otp"
+          autocomplete="one-time-code"
+          aria-label="One-time code"
+          value="731905"
+      /></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <p id="status">Signed out</p>
+    <script>
+      document.querySelector('#login').addEventListener('submit', e => {
+        e.preventDefault();
+        document.querySelector('#status').textContent = 'Signed in';
+      });
+    </script>
+  </body>
+</html>

@@ -6,7 +6,7 @@ import type { HandleDialogArgs } from '../../protocol/schemas';
 import type { ToolContext, ToolOutcome } from '../controller';
 import { withPageState } from './navigate';
 import { dialogDetail } from '../text';
-import { siteOf } from '../site';
+import { originOf, siteOf } from '../site';
 import type { UserStepDetails } from '../../protocol/results';
 
 export async function handleDialog(ctx: ToolContext, args: HandleDialogArgs): Promise<ToolOutcome> {
@@ -37,6 +37,7 @@ export async function handleDialog(ctx: ToolContext, args: HandleDialogArgs): Pr
           reason: 'prompt',
           target: dialogDetail(dialog),
           site: siteOf(tabUrl),
+          origin: originOf(tabUrl),
           hasBrowserHandler: dialog.hasBrowserHandler,
         } satisfies UserStepDetails,
       },

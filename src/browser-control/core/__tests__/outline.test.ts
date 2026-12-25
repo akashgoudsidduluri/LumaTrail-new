@@ -16,7 +16,8 @@ describe('outline of the form fixture', () => {
 
   it('prints roles, names, states and values', () => {
     expect(lines).toContain('[e3] textbox "Full name" (required) = "Ada Lovelace"');
-    expect(lines).toContain('[e4] textbox "Email" (readonly) = "ada@example.test"');
+    // C1: an identity field's value is masked; the label and state stay.
+    expect(lines).toContain('[e4] textbox "Email" (readonly) = "••••••" (masked)');
     expect(lines).toContain('[e9] combobox "Status" (collapsed) = "Overdue"');
     expect(lines).toContain('[e10] checkbox "Overdue only" (checked)');
     expect(lines).toContain('[e11] checkbox "Include archived" (unchecked)');

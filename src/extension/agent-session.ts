@@ -3,6 +3,8 @@
 // blocked sites and tab placement passed in.
 import type { Controller, Session, SessionConfig, TabsData } from '@src/browser-control';
 import type { LayerPort } from '@src/agent/ports';
+import { createRunApprovals } from './approvals';
+import { outcomeStore } from './outcomes';
 import type { PageBorder } from './border';
 
 /** The extension's labels, defused wherever page text holds them. */
@@ -20,6 +22,9 @@ export function createAgentSession(controller: Controller, config: SessionConfig
     confirmTimeoutMs: Infinity,
     askTimeoutMs: ASK_TIMEOUT_MS,
     boundary: { labels: AGENT_LABELS },
+    // One-use approval ledger on every agent session; a run swaps in its scoped port (origin tracking) at launch.
+    approvals: createRunApprovals([], { trackOrigins: false }).port,
+    outcomes: outcomeStore().port,
     ...config,
   });
 }

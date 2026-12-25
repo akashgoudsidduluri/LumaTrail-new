@@ -5,14 +5,14 @@ import { LayerError } from '../../protocol/errors';
 import type { SensitiveCategory, UserStepDetails } from '../../protocol/results';
 import type { FormFacts, ProbeState } from '../../probe';
 import type { ToolContext } from '../controller';
-import type { ConfirmAnswer, ConfirmRequest, FrameRecord } from '../ports';
+import type { ApprovalBinding, ConfirmAnswer, ConfirmRequest, FrameRecord } from '../ports';
 import { classify } from './classify';
 import type { Classification } from './classify';
 import { resolveRecord } from './resolve';
 import type { ResolvedTarget } from './resolve';
 import { maskSecrets } from '../redact';
 import { isSecretField, MASK } from '../perception/masking';
-import { siteOf } from '../site';
+import { originOf, siteOf } from '../site';
 import { quote } from '../text';
 
 export type ConfirmPolicy = 'sensitive' | 'always' | 'never';
@@ -47,6 +47,8 @@ export interface GateResult {
   basis?: string;
   /** Under a host write policy: how the write was allowed. */
   allowedBy?: 'user' | 'site-rule' | 'auto';
+  /** Outcome-journal write begun (persisted pending) before dispatch. */
+  outcomeWriteId?: string;
 }
 
 /** A classification with what it rests on: the category, its reason (names, amount) and, for a submission, where. */
@@ -160,6 +162,123 @@ export function afterInput(error: unknown, delivered: boolean, sent: string): un
   });
 }
 
+/**
+ * The approval binding for a classified action (Specification §3.6): the action, the target as described in its
+ * frame, a digest of what was judged (category, basis, intent, origin, destination) and the recipient. Only the
+ * digest is kept by the ledger, never the content.
+ */
+async function bindingFor(
+  ctx: ToolContext,
+  input: GateInput,
+  judged: { category: SensitiveCategory | undefined; reason: string; basis?: string },
+  origin: string,
+  destinationHost: string,
+): Promise<ApprovalBinding | null> {
+  const port = ctx.session.approvals;
+  if (!port) return null;
+  const frameHost = input.frame.url ? siteOf(input.frame.url) : '';
+  const canonical = [
+    judged.category ?? 'action',
+    input.action,
+    input.description,
+    judged.basis ?? judged.reason,
+    input.intent ?? '',
+    origin,
+    destinationHost,
+  ].join('\n');
+  let contentDigest: string;
+  try {
+    contentDigest = await port.digest(canonical);
+  } catch {
+    throw new LayerError(
+      'NEEDS_USER',
+      `The approval ledger could not digest ${input.description}; nothing was dispatched.`,
+    );
+  }
+  return {
+    action: `${judged.category ?? 'action'}:${input.action}`,
+    targetRef: `${origin}|${frameHost}|${input.description}`,
+    contentDigest,
+    recipient: destinationHost || origin,
+  };
+}
+
+/** Issues a one-use token for the binding. Ledger failure fails closed: nothing is dispatched. */
+function issueToken(ctx: ToolContext, binding: ApprovalBinding | null): string | null {
+  const port = ctx.session.approvals;
+  if (!port || !binding) return null;
+  const timeoutMs = ctx.session.config.confirmTimeoutMs;
+  const expiresAt = Date.now() + (Number.isFinite(timeoutMs) ? timeoutMs + 60_000 : 15 * 60_000);
+  try {
+    return port.issue(binding, expiresAt);
+  } catch {
+    throw new LayerError('NEEDS_USER', 'The approval ledger refused to issue a token; nothing was dispatched.');
+  }
+}
+
+/**
+ * Consumes the token for the presented binding, exactly once. A changed target/content/recipient burns the token
+ * and the action must be asked about again; expiry likewise. Any failure dispatches nothing.
+ */
+function consumeToken(ctx: ToolContext, tokenId: string | null, presented: ApprovalBinding | null, what: string): void {
+  const port = ctx.session.approvals;
+  if (!port || !tokenId || !presented) return;
+  let result: { ok: true } | { ok: false; reason: string };
+  try {
+    result = port.consume(tokenId, presented);
+  } catch {
+    throw new LayerError('NEEDS_USER', `The approval ledger failed for ${what}; nothing was dispatched.`);
+  }
+  if (!result.ok) {
+    throw new LayerError(
+      'TARGET_CHANGED',
+      `The approval for ${what} no longer matches what would run (${result.reason}); it was burned and must be asked about again. Nothing was dispatched.`,
+    );
+  }
+}
+
+/** Issue + immediately consume, for writes allowed without a prompt (site rule, Auto, remembered, policy off). */
+function consumeUnprompted(ctx: ToolContext, binding: ApprovalBinding | null, what: string): string | null {
+  const tokenId = issueToken(ctx, binding);
+  consumeToken(ctx, tokenId, binding, what);
+  return tokenId;
+}
+
+/**
+ * Persist the minimal pending outcome record BEFORE dispatch. The consumed
+ * approval token is the idempotency key, so the same approval can never
+ * produce two effects, even across a worker restart. Duplicate or storage
+ * failure fails closed: nothing is dispatched.
+ */
+async function beginOutcome(
+  ctx: ToolContext,
+  input: GateInput,
+  category: SensitiveCategory | undefined,
+  origin: string,
+  binding: ApprovalBinding | null,
+  tokenId: string | null,
+): Promise<string | undefined> {
+  const port = ctx.session.outcomes;
+  if (!port || (category !== 'submit' && category !== 'delete' && category !== 'upload')) return undefined;
+  let begun: { writeId: string; duplicate: boolean };
+  try {
+    begun = await port.begin({
+      idempotencyKey: tokenId ?? `unapproved-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      category,
+      action: input.action,
+      origin,
+      contentDigest: binding?.contentDigest ?? '',
+    });
+  } catch {
+    throw new LayerError('NEEDS_USER', `The outcome journal could not persist ${input.description}; nothing was dispatched.`);
+  }
+  if (begun.duplicate) {
+    throw new LayerError('NEEDS_USER', `This approved action was already recorded (${begun.writeId}); it will not be repeated. Nothing was dispatched.`);
+  }
+  ctx.outcomeWriteIds.push(begun.writeId);
+  return begun.writeId;
+}
+
 export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<GateResult> {
   const session = ctx.session;
   const policy = session.confirmPolicy;
@@ -183,7 +302,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
       throw new LayerError(
         'USER_STEP',
         `${input.description} is a secret field (a password, a card number, a security code or a one-time code). Typing into it is the user's step: nothing was sent.`,
-        { details: { reason: 'secret', target: input.description, site: siteOf(url) } satisfies UserStepDetails },
+        { details: { reason: 'secret', target: input.description, site: siteOf(url), origin: originOf(url) } satisfies UserStepDetails },
       );
     }
   }
@@ -192,38 +311,65 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     throw new LayerError(
       'USER_STEP',
       `${input.description} is ${category === 'pay' ? 'a payment' : 'an access grant'} (${reason}). It is the user's step: nothing was dispatched.`,
-      { details: { reason: category, target: input.description, site: siteOf(payUrl) } satisfies UserStepDetails },
+      { details: { reason: category, target: input.description, site: siteOf(payUrl), origin: originOf(payUrl) } satisfies UserStepDetails },
     );
   }
   const tabUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
   const site = siteOf(tabUrl);
-  // A host write policy decides classified writes; otherwise the session's fixed confirmation policy does, as in the
-  // test panel.
-  let canRemember = category === 'submit';
-  if (session.decideWrite && (category === 'submit' || category === 'delete' || category === 'upload')) {
-    const decision = await session.decideWrite({ category, site, tabId: ctx.tab().tabId });
-    if (decision.decision === 'run') {
-      return { category, confirmedByUser: false, prompted: false, reason, basis, allowedBy: decision.by ?? 'auto' };
-    }
-    canRemember = decision.canRemember;
-  } else {
-    const needed = policy === 'always' || (policy === 'sensitive' && category !== undefined);
-    if (!needed) return { category, confirmedByUser: false, prompted: false, reason, basis };
-  }
-
   let origin = tabUrl;
   try {
     origin = new URL(tabUrl).origin;
   } catch {
     // keep the raw URL
   }
-  if (!session.decideWrite && category === 'submit' && session.rememberedSubmitOrigins.has(origin)) {
+  // The destination host, when the action sends the page somewhere: part of the approval binding and the card.
+  const destination =
+    input.mode !== 'none' && (category !== undefined || policy === 'always')
+      ? await ctx
+          .tab()
+          .probe!.call<{ url: string } | null>(input.frame, input.objectId, 'navigationTarget', input.mode)
+          .catch(() => null)
+      : null;
+  const destinationHost = destination ? siteOf(destination.url) : '';
+  const binding = category !== undefined || policy === 'always'
+    ? await bindingFor(ctx, input, { category, reason, basis }, origin, destinationHost)
+    : null;
+  // Run scope: a write on an origin this run neither started on nor had a write approved on is prompted even when
+  // a site rule or Auto would run it — out-of-scope navigation surfaces instead of proceeding silently.
+  const newOrigin =
+    (category === 'submit' || category === 'delete' || category === 'upload') &&
+    session.approvals?.originStatus?.(origin) === 'new';
+  // A host write policy decides classified writes; otherwise the session's fixed confirmation policy does, as in the
+  // test panel.
+  let canRemember = category === 'submit';
+  if (session.decideWrite && (category === 'submit' || category === 'delete' || category === 'upload')) {
+    const decision = await session.decideWrite({ category, site, tabId: ctx.tab().tabId });
+    if (decision.decision === 'run' && !newOrigin) {
+      const tokenId = consumeUnprompted(ctx, binding, input.description);
+      const outcomeWriteId = await beginOutcome(ctx, input, category, origin, binding, tokenId);
+      return { category, confirmedByUser: false, prompted: false, reason, basis, allowedBy: decision.by ?? 'auto', outcomeWriteId };
+    }
+    canRemember = decision.canRemember;
+  } else {
+    const needed = policy === 'always' || (policy === 'sensitive' && category !== undefined);
+    if (!needed && !newOrigin) {
+      // A classified write under a policy that does not prompt still consumes its one-use token.
+      const tokenId = category !== undefined ? consumeUnprompted(ctx, binding, input.description) : null;
+      const outcomeWriteId = await beginOutcome(ctx, input, category, origin, binding, tokenId);
+      return { category, confirmedByUser: false, prompted: false, reason, basis, outcomeWriteId };
+    }
+  }
+
+  if (!newOrigin && !session.decideWrite && category === 'submit' && session.rememberedSubmitOrigins.has(origin)) {
+    const tokenId = consumeUnprompted(ctx, binding, input.description);
+    const outcomeWriteId = await beginOutcome(ctx, input, category, origin, binding, tokenId);
     return {
       category,
       confirmedByUser: true,
       prompted: false,
       reason: `${reason}; approved earlier for ${origin}`,
       basis,
+      outcomeWriteId,
     };
   }
   const prompt = ctx.controller.host.prompt;
@@ -236,14 +382,8 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   // The card names the frame's host and the destination's host when they differ from the site, so the user sees an
   // action in an embedded frame, or one that sends data to another site, for what it is.
   const frameHost = input.frame.url ? siteOf(input.frame.url) : '';
-  const destination =
-    input.mode !== 'none'
-      ? await ctx
-          .tab()
-          .probe!.call<{ url: string } | null>(input.frame, input.objectId, 'navigationTarget', input.mode)
-          .catch(() => null)
-      : null;
-  const destinationHost = destination ? siteOf(destination.url) : '';
+  // The one-use token is issued before the card opens, bound to exactly what the card shows.
+  const tokenId = issueToken(ctx, binding);
   const request: ConfirmRequest = maskSecrets<ConfirmRequest>(
     {
       id: `c${nextPrompt++}`,
@@ -308,32 +448,69 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     ms: Math.round(performance.now() - start),
   });
   if (answer === 'timeout') {
+    if (tokenId) session.approvals?.invalidate(tokenId);
     throw new LayerError(
       'CONFIRMATION_TIMEOUT',
       `The user did not answer within ${Math.round(timeoutMs / 1000)} s. ${input.description} was not activated.`,
     );
   }
-  if (answer === 'cancelled')
+  if (answer === 'cancelled') {
+    if (tokenId) session.approvals?.invalidate(tokenId);
     throw new LayerError('CANCELLED', 'The call was cancelled while the user was being asked.');
+  }
   // Only an approval approves: any other answer, one the host should never give included, is a decline.
-  if (answer !== 'approve' && answer !== 'approve-remember')
+  // A denial is recorded in the ledger with zero effects; the token can never be consumed afterwards.
+  if (answer !== 'approve' && answer !== 'approve-remember') {
+    if (tokenId) session.approvals?.deny(tokenId);
     throw new LayerError(
       'USER_DECLINED',
       `The user declined: ${input.action} ${input.description}. Nothing was dispatched.`,
     );
-  // The approval was for this site: the tab must still be on it.
-  const now = siteOf((await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '');
+  }
+  // The approval was for this site: the tab must still be on it. Leaving burns the token via a binding mismatch.
+  const nowUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
+  const now = siteOf(nowUrl);
   if (now !== site) {
+    let nowOrigin = nowUrl;
+    try {
+      nowOrigin = new URL(nowUrl).origin;
+    } catch {
+      // keep the raw URL
+    }
+    if (binding) consumeToken(ctx, tokenId, { ...binding, recipient: nowOrigin }, input.description);
     throw new LayerError(
       'TARGET_CHANGED',
       `The tab left ${quote(site)} while the user decided (it is on ${quote(now)} now). Nothing was dispatched.`,
     );
   }
+  // Re-judge before consuming: what the user approved must still be what would run. A changed classification or
+  // basis presents a different binding, which burns the token and re-asks instead of dispatching.
+  let presented = binding;
+  if (input.mode !== 'none' && binding) {
+    const rejudged = await classifyOn(ctx, { ...input, mode: input.mode }).catch(() => null);
+    if (!rejudged) {
+      session.approvals?.invalidate(tokenId!);
+      throw new LayerError(
+        'TARGET_CHANGED',
+        `${input.description} could not be re-judged after approval. Nothing was dispatched.`,
+      );
+    }
+    presented = await bindingFor(
+      ctx,
+      input,
+      { category: rejudged.category ?? undefined, reason: rejudged.reason, basis: rejudged.basis },
+      origin,
+      destinationHost,
+    );
+  }
+  consumeToken(ctx, tokenId, presented, input.description);
+  const outcomeWriteId = await beginOutcome(ctx, input, category, origin, presented, tokenId);
+  session.approvals?.markOriginApproved?.(origin);
   // Under a host policy the host stores the site rule from the answer it gave; the session remembers nothing.
   if (!session.decideWrite && answer === 'approve-remember' && category === 'submit') {
     session.rememberedSubmitOrigins.add(origin);
   }
-  return { category, confirmedByUser: true, prompted: true, reason, basis, allowedBy: 'user' };
+  return { category, confirmedByUser: true, prompted: true, reason, basis, allowedBy: 'user', outcomeWriteId };
 }
 
 /**

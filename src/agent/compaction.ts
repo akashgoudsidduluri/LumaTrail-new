@@ -12,6 +12,9 @@ import { NOTE_LABEL, note } from './records';
 import { CONTRACT } from './prompt';
 import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
+import { SUMMARY_CATEGORIES } from './consent-categories';
+import type { DataClass } from '../lumatrail/provider-consent';
+import type { ConsentCallInfo } from './consent-categories';
 
 type MessageEntry = EntryOf<'message'>;
 
@@ -151,7 +154,7 @@ export function ledgerLines(groups: Unit[], turns: Map<string, number>): LedgerL
           kind: 'blocked',
           text: `${tab}${p.toolName} ${quote(String(args.url ?? ''), 120)}: not allowed`,
         });
-      } else if (p.toolName === 'save_file' || p.toolName === 'upload') {
+      } else if (p.toolName === 'save_file' || p.toolName === 'create_brief' || p.toolName === 'upload') {
         lines.push({
           ...base,
           kind: 'file',
@@ -403,7 +406,16 @@ export async function summarise(
   units: Unit[],
   previous: string | null,
   signal?: AbortSignal,
+  consentCheck?: (info: ConsentCallInfo) => Promise<void>,
+  categories: readonly DataClass[] = SUMMARY_CATEGORIES,
 ): Promise<string | null> {
+  // Same consent boundary as every model call, checked with the summary's
+  // actual categories and again before every retry: a refusal means no
+  // summary call is sent.
+  const checkConsent = async () => {
+    if (consentCheck) await consentCheck({ screenshots: false, categories, purpose: 'compaction' });
+  };
+  await checkConsent();
   const parts = [
     previous ? `Your earlier summary:\n<agent-notes>\n${previous}\n</agent-notes>` : '',
     `The earlier steps to summarise:\n${transcript(units)}`,
@@ -417,6 +429,7 @@ export async function summarise(
     messages,
     // Within a limit the model was found to take.
     maxOutputTokens: Math.min(2_000, Math.floor(model.profile.contextWindow / 8), model.profile.maxOutput),
+    beforeAttempt: checkConsent,
     ...turnEffort(model, 'none'),
     signal,
   });
@@ -453,12 +466,24 @@ export async function runCompaction(options: {
   messages: (branch: Entry[]) => ModelMessage[];
   /** The window in force: lowered for the rest of a run after a refused request. */
   window?: number;
+  consentCheck?: (info: ConsentCallInfo) => Promise<void>;
+  /**
+   * Prior history is outside the approved scope: only entries from this
+   * run's first entry may be summarised or sent, and no earlier summary
+   * stands in. The summary then carries no prior-history category.
+   */
+  sinceEntryId?: string;
 }): Promise<CompactionResult | null> {
   const { conversationId, model, unverified } = options;
   const window = options.window ?? model.profile.contextWindow;
-  const branch = await activeBranch(conversationId);
+  let branch = await activeBranch(conversationId);
+  if (options.sinceEntryId) {
+    const at = branch.findIndex(e => e.id === options.sinceEntryId);
+    if (at > 0) branch = branch.slice(at);
+    branch = branch.filter(e => e.type !== 'compaction');
+  }
   const entries = groupResults(messageEntries(branch));
-  const previous = latestCompaction(branch);
+  const previous = options.sinceEntryId ? undefined : latestCompaction(branch);
   const plan = planCompaction(entries, window * 4 * 0.3, previous);
   if (!plan) return null;
   const tokensBefore = (options.fixedChars + contextChars(options.messages(branch))) / 4;
@@ -470,7 +495,14 @@ export async function runCompaction(options: {
     ),
   ];
   const ledger = mergeLedger(lines, window * 4 * 0.1, unverified);
-  const written = await summarise(model, plan.old, previous?.summary ?? null, options.signal).catch(() => null);
+  const written = await summarise(
+    model,
+    plan.old,
+    previous?.summary ?? null,
+    options.signal,
+    options.consentCheck,
+    options.sinceEntryId ? SUMMARY_CATEGORIES.filter(c => c !== 'prior-history') : SUMMARY_CATEGORIES,
+  ).catch(() => null);
   const entry = await appendEntry(conversationId, {
     type: 'compaction',
     ledger,

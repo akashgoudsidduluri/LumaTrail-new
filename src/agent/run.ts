@@ -14,6 +14,8 @@ export interface ResolvedModel {
   ref: ModelRef;
   /** Provider kind and configured base URL, for destination/screenshot policy. */
   providerKind?: string;
+  /** The provider's display name, for the consent card; a label, not locality. */
+  providerName?: string;
   baseUrl?: string;
   chat: ChatModel;
   profile: ModelProfile;

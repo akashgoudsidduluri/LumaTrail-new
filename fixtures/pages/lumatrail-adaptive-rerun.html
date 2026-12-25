@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Adaptive rerun fixture (synthetic): similar search fields + a price slider.
+     ?v=1: support first, labels "Support search" / "Search products" / "Maximum price".
+     ?v=2: order reversed AND labels changed to "Help search" / "Find items" / "Price ceiling".
+     Same goal both runs; correct controls must come from live evidence, not position or old labels. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Adaptive rerun fixture</title>
+  </head>
+  <body>
+    <h1>Shop</h1>
+    <div id="controls"></div>
+    <p id="shown">price shown: 100</p>
+    <script>
+      const v = new URLSearchParams(location.search).get('v') ?? '1';
+      const support = `<label>${v === '2' ? 'Help search' : 'Support search'}
+        <input type="search" id="support" aria-label="${v === '2' ? 'Help search' : 'Support search'}"></label>`;
+      const products = `<label>${v === '2' ? 'Find items' : 'Search products'}
+        <input type="search" id="products" aria-label="${v === '2' ? 'Find items' : 'Search products'}"></label>`;
+      const slider = `<label>${v === '2' ? 'Price ceiling' : 'Maximum price'}
+        <input type="range" id="price" min="0" max="100" value="100"
+          aria-label="${v === '2' ? 'Price ceiling' : 'Maximum price'}"></label>`;
+      document.querySelector('#controls').innerHTML =
+        v === '2' ? slider + products + support : support + products + slider;
+      document.querySelector('#price').addEventListener('input', e => {
+        document.querySelector('#shown').textContent = 'price shown: ' + e.target.value;
+      });
+    </script>
+  </body>
+</html>

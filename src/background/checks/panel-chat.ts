@@ -65,10 +65,32 @@ export async function reopenPanel(tabId: number): Promise<void> {
   await sleep(600);
 }
 
-export async function waitForText(tabId: number, text: string, timeoutMs = 10_000): Promise<PanelRead> {
+/**
+ * The harness's recorded user decision on the model-consent card (§C2):
+ * clicks "Allow once" with the least-privilege scope (no optional
+ * boxes checked), exactly as a user would. There is no auto-approve
+ * setting in the product; a check that wants denial polls without this.
+ * Returns true when a card was approved.
+ */
+export async function approveConsentIfShown(tabId: number, options: { check?: string[] } = {}): Promise<boolean> {
+  const read = await panel(tabId, 'read').catch(() => undefined);
+  if (!read?.body.includes('Send to this model?')) return false;
+  for (const label of options.check ?? []) await panel(tabId, 'click', { label });
+  const clicked = await panel(tabId, 'click', { label: 'Allow once' });
+  return !!clicked?.ok;
+}
+
+export async function waitForText(
+  tabId: number,
+  text: string,
+  timeoutMs = 10_000,
+  options: { approveConsent?: boolean; consentCheck?: string[] } = {},
+): Promise<PanelRead> {
   const end = Date.now() + timeoutMs;
   let last: PanelRead | undefined;
   while (Date.now() < end) {
+    if (options.approveConsent !== false)
+      await approveConsentIfShown(tabId, { check: options.consentCheck }).catch(() => false);
     last = await panel(tabId, 'read');
     if (last?.transcript.includes(text)) return last;
     await sleep(150);

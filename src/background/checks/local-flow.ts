@@ -7,7 +7,7 @@
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 interface Shot {
   name: string;
@@ -163,6 +163,7 @@ defineCheck({
       const end = Date.now() + 90_000;
       let approved = false;
       while (Date.now() < end) {
+        await approveConsentIfShown(shop.pageId).catch(() => false);
         const [read, state] = await Promise.all([panel(shop.pageId, 'read'), pageState(shop.pageId)]);
         if (state?.url.endsWith('/lumatrail/shop.html') && state.resultCount === '1 product(s) found')
           shopStages.searchFilteredToLamp = true;
@@ -270,6 +271,7 @@ defineCheck({
       });
       const end = Date.now() + 90_000;
       while (Date.now() < end) {
+        await approveConsentIfShown(booking.pageId).catch(() => false);
         const [read, state] = await Promise.all([panel(booking.pageId, 'read'), pageState(booking.pageId)]);
         if (read.body.includes('Send this?') || read.body.includes('Allow this action?'))
           bookingStages.approvalCardSeen = true;

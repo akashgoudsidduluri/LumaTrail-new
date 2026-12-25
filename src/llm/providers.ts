@@ -152,9 +152,19 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
   return url;
 }
 
+/**
+ * A fetch that refuses redirects: consent binds to the resolved endpoint,
+ * so a 3xx to another origin must fail before any content is released to
+ * it, never be followed silently (Next-Step §C2).
+ */
+export function noRedirectFetch(base?: typeof fetch): typeof fetch {
+  const send: typeof fetch = base ?? ((input, init) => globalThis.fetch(input, init));
+  return (input, init) => send(input, { ...init, redirect: 'error' });
+}
+
 export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const { kind, modelName, apiKey } = spec;
-  const fetch = options.fetch;
+  const fetch = noRedirectFetch(options.fetch);
   switch (kind) {
     case 'anthropic': {
       const anthropic = createAnthropic({
@@ -214,12 +224,17 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
     }
     default: {
       // Ollama, LM Studio, OpenRouter and any other OpenAI-compatible server: chat completions at the base URL.
-      const accounting = kind === 'openrouter' ? usageAccounting(fetch ?? globalThis.fetch) : null;
+      const accounting = kind === 'openrouter' ? usageAccounting(fetch) : null;
       const openai = createOpenAI({
         apiKey: apiKey || kind,
         baseURL: openAICompatibleBaseUrl(kind, spec.baseUrl),
         ...(kind === 'openrouter'
-          ? { headers: { 'HTTP-Referer': 'https://github.com/akashgoudsidduluri/LumaTrail-new', 'X-Title': 'LumaTrail' } }
+          ? {
+              headers: {
+                'HTTP-Referer': 'https://github.com/akashgoudsidduluri/LumaTrail-new',
+                'X-Title': 'LumaTrail',
+              },
+            }
           : {}),
         // OpenRouter reports a request's cost in its usage when asked.
         fetch: accounting?.fetch ?? fetch,

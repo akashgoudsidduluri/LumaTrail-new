@@ -21,7 +21,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { autorunEvents, PORT, queueAutorunJob, startServer } from './server.mjs';
+import { autorunEvents, PORT, queueAutorunJob, startHttpsServer, startServer } from './server.mjs';
 import { findChrome } from './find-chrome.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -62,6 +62,46 @@ const argsOf = name =>
 queueAutorunJob({ checks: names.map(name => ({ name, args: argsOf(name) })) });
 
 const profile = mkdtempSync(join(tmpdir(), 'nb3-autorun-'));
+// C1: an ephemeral test certificate for the HTTPS fixture origin (https://localhost:8788), generated into the
+// disposable profile and deleted with it; Chrome trusts exactly this certificate by SPKI pin, nothing broader.
+// The private key never enters the repository or any artifact.
+let httpsServer = null;
+let fixtureSpki = null;
+try {
+  const keyPath = join(profile, 'fixture-key.pem');
+  const certPath = join(profile, 'fixture-cert.pem');
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+      '-days',
+      '1',
+      '-nodes',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:localhost,IP:127.0.0.1',
+    ],
+    { stdio: 'ignore' },
+  );
+  const pubkey = execFileSync('openssl', ['x509', '-in', certPath, '-pubkey', '-noout']);
+  const der = execFileSync('openssl', ['pkey', '-pubin', '-outform', 'der'], { input: pubkey });
+  const { createHash } = await import('node:crypto');
+  fixtureSpki = createHash('sha256').update(der).digest('base64');
+  httpsServer = await startHttpsServer(PORT + 1, {
+    key: readFileSync(keyPath),
+    cert: readFileSync(certPath),
+  });
+} catch (error) {
+  console.error(`HTTPS fixture unavailable (openssl): ${error.message}`);
+}
 const chromeArgs = [
   `--user-data-dir=${profile}`,
   `--load-extension=${outDir}`,
@@ -98,7 +138,9 @@ const chromeArgs = [
     : []),
   // The VM egress proxy re-signs TLS with its own CA (trusted by curl/node, not by Chrome's root store).
   // LT_CHROME_SPKI pins trust to that one CA's SPKI hash instead of ignoring certificate errors broadly.
-  ...(process.env.LT_CHROME_SPKI ? [`--ignore-certificate-errors-spki-list=${process.env.LT_CHROME_SPKI}`] : []),
+  ...([process.env.LT_CHROME_SPKI, fixtureSpki].filter(Boolean).length
+    ? [`--ignore-certificate-errors-spki-list=${[process.env.LT_CHROME_SPKI, fixtureSpki].filter(Boolean).join(',')}`]
+    : []),
   'about:blank',
 ];
 const chrome = spawn(findChrome(), chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -135,6 +177,7 @@ const exited = new Promise(r => (chrome.exitCode !== null ? r() : chrome.once('e
 chrome.kill();
 await exited;
 server.close();
+httpsServer?.close();
 try {
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 } catch {

@@ -9,6 +9,8 @@ import type { Capture } from './capture';
 import type { FrameOwner, ONode, RenderedLine } from './outline';
 import { applyBudget, assignRefs, interactiveOnly, MAX_TREE_DEPTH, renderLines, stitchFrames } from './outline';
 import { applyWindow, budgetByDistance, nodeSpans, windowSpan } from './window';
+import { canvasNotice, dedupeOmissions, unlabeledNotice, virtualNotice } from './coverage';
+import { MASK, scrubEmails } from './masking';
 import type { WindowMode } from './window';
 
 /** The default budget: 30,000 characters. */
@@ -59,6 +61,8 @@ export interface Observation {
   unplaced: FrameOwner[];
   /** The values this observation masks; never printed. The controller keeps them for the result filter. */
   secrets: string[];
+  /** A captured frame is a sensitive sign-in view (C1): field values masked, screenshots refused. */
+  sensitiveSignIn: boolean;
   status: 'complete' | 'partial';
   frames: { captured: number; skipped: number; failed: number };
   captureMs: number;
@@ -74,7 +78,8 @@ function findScope(nodes: ONode[], scope: { frameId: string; backendNodeId: numb
 }
 
 export function buildObservation(capture: Capture, registry: RefRegistry, options: ObserveOptions): Observation {
-  const { roots, orphans, unplaced, layout, docs, deepCut, unknownMasked, secrets } = stitchFrames(capture);
+  const { roots, orphans, unplaced, layout, docs, deepCut, unknownMasked, canvas, virtual, secrets, sensitiveSignIn } =
+    stitchFrames(capture);
   // The record context: the enclosing row, list item, article or tree item, and a fingerprint of its content computed
   // from the layout snapshot. Without layout for the frame, no context is stored.
   let contextMissing = false;
@@ -211,6 +216,13 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
     notices.push(
       `… ${unknownMasked} field value${unknownMasked > 1 ? 's are' : ' is'} masked because the field's attributes could not be read.`,
     );
+  // Adaptive-control coverage: what the outline cannot show is stated, so the model chooses its next step
+  // (bounded scroll, permitted screenshot, ask_user) from evidence instead of guessing.
+  const virtualOmissions = dedupeOmissions(virtual);
+  for (const omission of virtualOmissions) notices.push(virtualNotice(omission));
+  if (canvas) notices.push(canvasNotice(canvas));
+  const unlabeled = lines.filter(l => l.ref && !l.node.name).length;
+  if (unlabeled) notices.push(unlabeledNotice(unlabeled));
   if (!capture.layout) {
     notices.push(
       `Layout was not captured${capture.layoutError ? ` (${capture.layoutError})` : ''}: the outline is built from the accessibility tree alone, the whole page is printed, and elements without an accessibility role are not listed.`,
@@ -221,9 +233,22 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
     );
   }
 
+  if (sensitiveSignIn)
+    notices.push(
+      'This is a sensitive sign-in view: field values are masked and screenshots of it are refused. ' +
+        'Signing in is the user’s step (ask_user takeover).',
+    );
+  // In a sign-in view the title and address can carry the account too ("…?user=…", "Sign in as …"): scrub the
+  // masked values and email addresses from what is printed. The raw url/title stay for the layer's own checks.
+  const scrubPrinted = (text: string): string => {
+    if (!sensitiveSignIn) return text;
+    let out = scrubEmails(text);
+    for (const secret of secrets) if (secret.length >= 3 && out.includes(secret)) out = out.split(secret).join(MASK);
+    return out;
+  };
   const header = [
-    capture.title || '(untitled)',
-    capture.url,
+    scrubPrinted(capture.title || '(untitled)'),
+    scrubPrinted(capture.url),
     v
       ? `viewport ${Math.round(v.scrollY)}–${Math.round(v.scrollY + v.height)} of ${Math.round(v.contentHeight)} px`
       : '',
@@ -244,7 +269,8 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
     tree: roots,
     unplaced,
     secrets,
-    status: counts.failed || counts.skipped || cutLines || lost ? 'partial' : 'complete',
+    sensitiveSignIn,
+    status: counts.failed || counts.skipped || cutLines || lost || virtualOmissions.length ? 'partial' : 'complete',
     frames: counts,
     captureMs: capture.ms,
   };

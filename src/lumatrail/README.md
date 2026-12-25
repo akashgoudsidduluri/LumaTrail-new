@@ -15,6 +15,8 @@ yet; the coordinator integrates these at the controller/provider boundary.
 | `redaction.ts` | On-device `redactText`/`redactMessages`: email, international + Indian mobile, labelled OTP, password assignments, Luhn-valid cards, `sk-…`/`Bearer`/api-key tokens. Prices, dates and unlabelled numbers are left alone. For history resend after compaction/provider switch. | §3.3, §4 | P1, B10 | Working (unit-tested) |
 | `outcome.ts` | Outcome journal: dispatched / reacted / expected recorded separately; lost ack → `uncertain`; `canReplay` always false for uncertain or consequential writes; `reconcile()` against a receipt; duplicate dispatch refused by idempotency key. | §3.7 | B7, P6 | Working (unit-tested) |
 | `scheduler.ts` | `MockScheduler` state machine: dedupe key, missed/duplicate tick, expired one-time approval and cancellation cause no extra effects. Produces effect descriptors only; runs nothing. | §6 | P5 | Simulated, `SCHEDULER_ENABLED = false` |
+| `signin.ts` | Trusted origin facts (HTTPS only counts as verified; HTTP/localhost shown unverified), masked account, takeover state machine with observation suspended until Done/Cancel. Origin is wired from the tab's real URL into handover/takeover cards. | §5 | P3 | Working (unit + autorun fixture, simulation) |
+| `protected-storage.ts` | Protected-storage / long-term-memory gate: refuses every put/get; stores nothing. | §6 | P2 | Simulated, `PROTECTED_STORAGE_ENABLED = false`, `LONG_TERM_MEMORY_ENABLED = false` |
 | `calendar.ts` | `MockCalendarConnector`: availability-only (no create/update/delete-event or send method exists), read-only scope, revoke-while-queued cancels the queue, `fallbackChannel = null`, grant rechecked at dispatch. | §6 | P4 | Simulated, `CALENDAR_CONNECTOR_ENABLED = false` |
 
 ## Working vs simulated
@@ -29,7 +31,7 @@ yet; the coordinator integrates these at the controller/provider boundary.
 
 ## Not covered here
 
-Protected storage/history/memory (P2), sign-in handoff (P3), the local
+Device-protected storage/history/memory (P2, gate only — no vault), the local
 reader, and live provider transport are separate slices. Redaction is a
 safety net, not a guarantee: stop when masking is uncertain (§4) remains the
 controller's job.

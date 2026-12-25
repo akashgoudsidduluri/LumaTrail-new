@@ -9,7 +9,17 @@ import { resolveTarget } from './interaction/resolve';
 import { waitForActionable } from './interaction/actionability';
 import type { ActionReceipt, PageState, PendingModal, Result } from '../protocol/results';
 import { TabLocks } from './lock';
-import type { Attacher, EpochStore, TabAttachment, TabHost, UserPrompt, WriteDecision, WriteQuestion } from './ports';
+import type {
+  ApprovalPort,
+  OutcomePort,
+  Attacher,
+  EpochStore,
+  TabAttachment,
+  TabHost,
+  UserPrompt,
+  WriteDecision,
+  WriteQuestion,
+} from './ports';
 import type { ConfirmPolicy } from './interaction/gate';
 import { KnownSet, RefRegistry, reserveEpoch } from './refs';
 import type { Epoch } from './refs';
@@ -64,6 +74,14 @@ export interface SessionConfig {
    * rule. Set by the extension from the conversation's mode and the site rules.
    */
   decideWrite?: (question: WriteQuestion) => WriteDecision | Promise<WriteDecision>;
+  /**
+   * The host's one-use approval ledger (Specification §2–§3): when set, every classified write the gate lets through
+   * — prompted, site-rule, Auto or remembered — consumes exactly one token bound to action, target, content digest,
+   * recipient and expiry; a changed binding burns it and nothing is dispatched. Absent in the test panel.
+   */
+  approvals?: ApprovalPort;
+  /** Durable outcome journal: pending record persisted before consequential dispatch. */
+  outcomes?: OutcomePort;
   /**
    * Whether a tab the session switches to or opens becomes the visible tab of its window. The host decides: the
    * extension shows it only while the user is on one of the conversation's tabs. Null is a tab about to be opened.
@@ -157,6 +175,8 @@ export interface ToolContext {
   attach(): Promise<TabAttachment>;
   /** Cancels the call: checked between pipeline stages. */
   signal?: AbortSignal;
+  /** Outcome-journal writes begun by the gate during this call, settled by the controller. */
+  outcomeWriteIds: string[];
 }
 
 /** Throws CANCELLED when the call was cancelled; call between stages, never after dispatch. */
@@ -464,11 +484,23 @@ export class Session {
   readonly config: Required<
     Omit<
       SessionConfig,
-      'capabilities' | 'urlPolicy' | 'confirm' | 'boundary' | 'handover' | 'decideWrite' | 'reveal' | 'onTabJoined'
+      | 'capabilities'
+      | 'urlPolicy'
+      | 'confirm'
+      | 'boundary'
+      | 'handover'
+      | 'decideWrite'
+      | 'approvals'
+      | 'outcomes'
+      | 'reveal'
+      | 'onTabJoined'
     >
   >;
   readonly hooks: Pick<SessionConfig, 'reveal' | 'onTabJoined'>;
   readonly decideWrite: SessionConfig['decideWrite'];
+  /** The host's one-use approval ledger for the current run; the host swaps it per run. */
+  approvals: ApprovalPort | undefined;
+  outcomes: OutcomePort | undefined;
   /** Fixed when the session is made: a session never gains or loses its hand-over policy. */
   readonly handover: boolean;
   #boundary: DefuseOptions;
@@ -486,6 +518,8 @@ export class Session {
   ) {
     this.handover = config.handover ?? false;
     this.decideWrite = config.decideWrite;
+    this.approvals = config.approvals;
+    this.outcomes = config.outcomes;
     this.hooks = { reveal: config.reveal, onTabJoined: config.onTabJoined };
     this.capabilities = new Set(this.#allowed(config.capabilities ?? []));
     this.config = {
@@ -629,6 +663,7 @@ export class Session {
       tabId,
       tab: () => this.controller.tabState(tabId),
       attach: () => this.controller.attach(tabId),
+      outcomeWriteIds: [],
     };
     return this.controller.locks.run(tabId, async () => {
       try {
@@ -690,6 +725,7 @@ export class Session {
     let tabId: number | null = null;
     const readOnly = spec ? isReadOnly(spec, args) : true;
     let result: Result;
+    const outcomeWriteIds: string[] = [];
     try {
       if (!spec || !spec.available) throw new LayerError('INVALID_ARGUMENT', `Unknown tool ${tool}`);
       if (this.handover && (spec.capability === 'eval' || spec.capability === 'devtools')) {
@@ -730,14 +766,29 @@ export class Session {
         tab: () => this.controller.tabState(tabId!),
         attach: () => this.controller.attach(tabId!),
         signal: options.signal,
+        outcomeWriteIds,
       };
       const run = () => {
         checkCancelled(ctx);
         return handler(ctx, args);
       };
       const outcome = tabId === null ? await run() : await this.controller.locks.run(tabId, run);
+      // Settle journal writes from the receipt: page reaction is expected,
+      // never verified — verification needs an independent receipt read.
+      for (const writeId of ctx.outcomeWriteIds) {
+        await this.outcomes?.finish(writeId, outcome.receipt ? 'expected' : 'reacted').catch(() => undefined);
+      }
       result = this.#render(tool, outcome, tabId);
+      if (ctx.outcomeWriteIds.length) {
+        result = { ...result, text: `${result.text}\noutcome-journal: ${ctx.outcomeWriteIds.join(',')} expected (not independently verified)` };
+      }
     } catch (error) {
+      // Known-not-delivered settles failed; anything else after the pending
+      // record is uncertain and must never be automatically repeated.
+      const delivered = isLayerError(error) ? error.delivered : 'unknown';
+      for (const writeId of outcomeWriteIds) {
+        await this.outcomes?.finish(writeId, delivered === false ? 'failed' : 'uncertain').catch(() => undefined);
+      }
       const protocolError = toProtocolError(error, readOnly);
       const pending = tabId !== null ? this.controller.tabState(tabId).pending : [];
       const partial = isLayerError(error) ? error.partial : undefined;

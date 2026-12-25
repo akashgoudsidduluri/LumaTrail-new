@@ -34,14 +34,18 @@ defineCheck({
       }
       await scriptReplies([{ text: '## Progress\nAnswered three questions about flats.\n## Data gathered\nNone.' }]);
       await panel(id, 'type-send', { text: '/compact' });
-      const after = await waitForText(id, 'Earlier steps were compacted');
+      const after = await waitForText(id, 'Earlier steps were compacted', 10_000, {
+        consentCheck: ['Earlier conversation history (present in this conversation)'],
+      });
       const requests = (await (await fetch('http://localhost:8787/__llm/requests')).json()) as Array<{
         tools?: unknown[];
       }>;
       const summaryRequest = requests.at(-1)!;
       await scriptReplies([{ text: 'Still with you.' }]);
       await panel(id, 'type-send', { text: 'Question 4' });
-      await waitForText(id, 'Still with you.');
+      await waitForText(id, 'Still with you.', 10_000, {
+        consentCheck: ['Earlier conversation history (present in this conversation)'],
+      });
       const next = JSON.stringify(
         ((await (await fetch('http://localhost:8787/__llm/requests')).json()) as unknown[]).at(-1),
       );

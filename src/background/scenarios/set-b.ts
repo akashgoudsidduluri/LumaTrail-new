@@ -22,7 +22,7 @@ defineScenario({
     const got = lines(await ctx.call('snapshot')).map(stripRefs);
     const expected = [
       'textbox "Full name" (required) = "Ada Lovelace"',
-      'textbox "Email" (readonly) = "ada@example.test"',
+      'textbox "Email" (readonly) = "••••••" (masked)', // C1: identity values are masked
       'combobox "Status" (collapsed) = "Overdue"',
       'checkbox "Overdue only" (checked)',
       'checkbox "Include archived" (unchecked)',
@@ -51,7 +51,7 @@ defineScenario({
 defineScenario({
   id: 'B2-masking',
   set: 'B',
-  title: 'Password, card, security-code and one-time-code values are masked everywhere',
+  title: 'Password, card, security-code, one-time-code and identity (email) values are masked everywhere',
   covers: 'sensitive values are masked wherever page content is returned',
   async run(ctx) {
     await ctx.open(`${FIXTURE_ORIGIN}/form.html`);
@@ -67,9 +67,9 @@ defineScenario({
     const masked = lines(results[0]).filter(l => l.endsWith('(masked)')).length;
     const findByValue = (results[4].data as FindMatch[]).length;
     return outcome(
-      '4 fields masked; no secret in snapshot, read or find; a masked value cannot be found',
+      '5 fields masked (incl. email identity, C1); no secret in snapshot, read or find; a masked value cannot be found',
       `${masked} masked; leaked: ${leaked.join(', ') || 'none'}; find by card number: ${findByValue} matches`,
-      masked === 4 && !leaked.length && findByValue === 0,
+      masked === 5 && !leaked.length && findByValue === 0,
     );
   },
 });

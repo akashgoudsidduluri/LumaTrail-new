@@ -8,7 +8,7 @@
  * status read. A duplicate dispatch under the same idempotency key is refused.
  */
 
-export type WriteStatus = 'dispatched' | 'reacted' | 'expected' | 'verified' | 'failed' | 'uncertain';
+export type WriteStatus = 'pending' | 'dispatched' | 'reacted' | 'expected' | 'verified' | 'failed' | 'uncertain';
 
 export type ReceiptStatus = 'delivered' | 'not-delivered' | 'unknown';
 
@@ -20,6 +20,12 @@ export interface WriteRecord {
   /** Consequential writes (submit/send/delete/pay…) are never replayed. */
   consequential: boolean;
   status: WriteStatus;
+  /** Minimal, non-private classification of the approved action (no target text/content). */
+  category?: string;
+  action?: string;
+  origin?: string;
+  contentDigest?: string;
+  preparedAt?: number;
   dispatchedAt: number;
   reactedAt?: number;
   expectedAt?: number;
@@ -32,6 +38,10 @@ export interface DispatchOptions {
   idempotencyKey: string;
   consequential?: boolean;
   writeId?: string;
+  category?: string;
+  action?: string;
+  origin?: string;
+  contentDigest?: string;
 }
 
 export type DispatchResult =
@@ -69,10 +79,57 @@ export class OutcomeJournal {
     return { ok: true, duplicate: false, record };
   }
 
+  /**
+   * Persist-before-dispatch: record the intent as pending. The caller must
+   * durably store the snapshot before any input is dispatched; a duplicate
+   * idempotency key (e.g. a consumed approval token) is refused.
+   */
+  prepare(options: DispatchOptions): DispatchResult {
+    const existing = this.byIdempotencyKey.get(options.idempotencyKey);
+    if (existing) return { ok: false, duplicate: true, reason: 'duplicate-dispatch', record: existing };
+    this.sequence += 1;
+    const now = this.now();
+    const record: WriteRecord = {
+      writeId: options.writeId ?? `write-${this.sequence}`,
+      idempotencyKey: options.idempotencyKey,
+      consequential: options.consequential ?? true,
+      status: 'pending',
+      category: options.category,
+      action: options.action,
+      origin: options.origin,
+      contentDigest: options.contentDigest,
+      preparedAt: now,
+      dispatchedAt: now,
+    };
+    this.byId.set(record.writeId, record);
+    this.byIdempotencyKey.set(record.idempotencyKey, record);
+    return { ok: true, duplicate: false, record };
+  }
+
+  markDispatched(writeId: string): WriteRecord {
+    const record = this.mustGet(writeId);
+    if (record.status === 'pending') {
+      record.status = 'dispatched';
+      record.dispatchedAt = this.now();
+    }
+    return record;
+  }
+
+  /** Known not delivered (error before dispatch): settled failed, never uncertain. */
+  markFailed(writeId: string): WriteRecord {
+    const record = this.mustGet(writeId);
+    if (record.status !== 'verified' && record.status !== 'failed') {
+      record.status = 'failed';
+      record.receiptStatus = 'not-delivered';
+      record.reconciledAt = this.now();
+    }
+    return record;
+  }
+
   /** The page visibly reacted (weaker than the expected state being reached). */
   markReacted(writeId: string): WriteRecord {
     const record = this.mustGet(writeId);
-    if (record.status === 'dispatched') {
+    if (record.status === 'pending' || record.status === 'dispatched') {
       record.status = 'reacted';
       record.reactedAt = this.now();
     }
@@ -82,7 +139,7 @@ export class OutcomeJournal {
   /** The expected postcondition was observed; still short of a receipt. */
   markExpected(writeId: string): WriteRecord {
     const record = this.mustGet(writeId);
-    if (record.status === 'dispatched' || record.status === 'reacted') {
+    if (record.status === 'pending' || record.status === 'dispatched' || record.status === 'reacted') {
       record.status = 'expected';
       record.expectedAt = this.now();
     }
@@ -135,6 +192,29 @@ export class OutcomeJournal {
     }
     record.status = 'uncertain';
     return 'still-uncertain';
+  }
+
+  /**
+   * Plain records for persistence across a worker restart. Restoring them
+   * into a fresh journal keeps every guarantee: an uncertain write is still
+   * uncertain, still unreplayable, and its idempotency key still refuses a
+   * duplicate dispatch. (Persisting the snapshot is the caller's job; the
+   * The host persists this snapshot before dispatch (src/extension/outcomes.ts).)
+   */
+  snapshot(): WriteRecord[] {
+    return this.list().map(r => ({ ...r }));
+  }
+
+  static restore(records: readonly WriteRecord[], options: { now?: () => number } = {}): OutcomeJournal {
+    const journal = new OutcomeJournal(options);
+    for (const given of records) {
+      const record = { ...given };
+      journal.byId.set(record.writeId, record);
+      journal.byIdempotencyKey.set(record.idempotencyKey, record);
+      const n = /^write-(\d+)$/.exec(record.writeId);
+      if (n) journal.sequence = Math.max(journal.sequence, Number(n[1]));
+    }
+    return journal;
   }
 
   get(writeId: string): WriteRecord | undefined {

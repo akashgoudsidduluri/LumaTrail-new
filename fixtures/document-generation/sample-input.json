@@ -1,0 +1,48 @@
+{
+  "provenance": {
+    "generatedAt": "2026-12-25T12:49:45Z",
+    "mode": "fixture",
+    "model": "none (synthetic fixture input)",
+    "provider": "local fixture"
+  },
+  "sections": [
+    {
+      "claims": [
+        { "sourceIds": ["S1"], "text": "Alpha Notes costs 10 credits per month, with a free tier of 100 notes." }
+      ],
+      "heading": "Pricing"
+    },
+    {
+      "claims": [
+        { "sourceIds": ["S2"], "text": "Beta Notes ships weekly and exports to Markdown." },
+        { "sourceIds": ["S1", "S2"], "text": "Both tools were observed on fictional fixture pages." },
+        { "text": "Gamma Notes is probably the better long-term choice." }
+      ],
+      "heading": "Release cadence and export"
+    }
+  ],
+  "sources": [
+    {
+      "capturedAt": "2026-12-25T00:00:00Z",
+      "excerpt": "Alpha Notes costs 10 credits per month. The free tier keeps 100 notes.",
+      "id": "S1",
+      "title": "Alpha Notes pricing (fictional fixture page)",
+      "url": "https://example.invalid/alpha-notes/pricing"
+    },
+    {
+      "capturedAt": "2026-12-25T00:05:00Z",
+      "excerpt": "Beta Notes ships a release every week and exports to Markdown.",
+      "id": "S2",
+      "title": "Beta Notes changelog (fictional fixture page)",
+      "url": "https://example.invalid/beta-notes/changelog"
+    },
+    {
+      "capturedAt": "2026-12-25T00:10:00Z",
+      "excerpt": "Exports are available as plain text.",
+      "id": "S3",
+      "title": "Alpha Notes export help (fictional fixture page, supplied but not cited)",
+      "url": "https://example.invalid/alpha-notes/export"
+    }
+  ],
+  "title": "Synthetic fixture: comparing two fictional note-taking tools"
+}

@@ -155,6 +155,15 @@ export class ApprovalLedger {
     return { ok: true, decision };
   }
 
+  /** Invalidate one unused token (timeout, cancellation): zero effects, never consumable. */
+  invalidate(token: ApprovalToken, detail = 'cancelled'): boolean {
+    const entry = this.entries.get(token.id);
+    if (!entry || entry.token.nonce !== token.nonce || entry.state !== 'issued') return false;
+    entry.state = 'invalidated';
+    this.record(entry.token, 'invalidated', 'none', detail);
+    return true;
+  }
+
   /**
    * Stop / steer: invalidate every unused grant so no pending proposal can be
    * dispatched afterwards (§3.8). Returns how many tokens were invalidated.

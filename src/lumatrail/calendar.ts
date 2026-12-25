@@ -50,6 +50,11 @@ interface QueuedQuery {
   state: QueuedQueryState;
 }
 
+export interface CalendarSnapshot {
+  revoked: boolean;
+  queue: Array<{ query: AvailabilityQuery; state: QueuedQueryState }>;
+}
+
 export class MockCalendarConnector {
   readonly enabled: boolean;
   readonly scopes = CALENDAR_SCOPES;
@@ -116,5 +121,23 @@ export class MockCalendarConnector {
       }
     }
     return cancelled;
+  }
+  /**
+   * Plain state for persistence across a restart (simulated: no real
+   * connector). A revocation survives the restart: restored queued work
+   * stays cancelled and new work is still refused, with no fallback.
+   */
+  snapshot(): CalendarSnapshot {
+    return { revoked: this.revoked, queue: this.queue.map(e => ({ query: { ...e.query }, state: e.state })) };
+  }
+
+  static restore(
+    snapshot: CalendarSnapshot,
+    options: { enabled?: boolean; busyWindows?: BusyWindow[]; grantExpiresAt?: number } = {},
+  ): MockCalendarConnector {
+    const connector = new MockCalendarConnector(options);
+    connector.revoked = snapshot.revoked;
+    for (const entry of snapshot.queue) connector.queue.push({ query: { ...entry.query }, state: entry.state });
+    return connector;
   }
 }

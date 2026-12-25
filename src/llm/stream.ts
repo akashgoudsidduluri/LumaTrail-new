@@ -96,6 +96,12 @@ export interface TurnRequest {
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   retry?: RetryPolicy;
+  /**
+   * Consent re-check before every attempt, retries included: a grant that
+   * expired, was revoked, or no longer matches the endpoint blocks the
+   * retry before anything is sent again. Throwing aborts the turn.
+   */
+  beforeAttempt?: () => Promise<void>;
   /** For tests: how a retry waits. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -219,6 +225,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   let maxOutputTokens = request.maxOutputTokens ?? request.chat.spec.maxOutputTokens;
   let outputLimit: number | undefined;
   for (;;) {
+    if (request.beforeAttempt) await request.beforeAttempt();
     attempt++;
     let text = '';
     let started = false;

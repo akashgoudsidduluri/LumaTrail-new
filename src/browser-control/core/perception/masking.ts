@@ -9,6 +9,17 @@ const SENSITIVE_AUTOCOMPLETE = /(^|\s)(cc-|one-time-code|current-password|new-pa
 // (verification, authentication, two-factor), so a promo, zip or postal code is still printed.
 const SENSITIVE_NAME =
   /(card.?num|cc.?num|credit.?card|cvv|cvc|csc|security.?code|one.?time|otp|totp|2fa|mfa|two.?factor|verif(?:y|ication).?code|auth(?:entication|enticator|orization)?.?code|passcode|password|passwd)/i;
+// Identity fields (C1): a prefilled email or username is the account identity, so its value is masked wherever
+// page content is returned, sign-in view or not — the label stays, so the agent can still find and fill it.
+// Typing into one is not the user's step (that is `isSecretField` below); only printing the value is refused.
+const IDENTITY_AUTOCOMPLETE = /(^|\s)(username|email)(\s|$)/;
+const IDENTITY_NAME = /(e-?mail|user.?name|login|account)/i;
+
+export function isIdentityField(facts: FieldFacts | undefined, name: string): boolean {
+  if (facts?.type === 'email') return true;
+  if (facts?.autocomplete && IDENTITY_AUTOCOMPLETE.test(facts.autocomplete)) return true;
+  return IDENTITY_NAME.test(facts?.name ?? '') || IDENTITY_NAME.test(facts?.id ?? '') || IDENTITY_NAME.test(name);
+}
 
 /** Digits only, 13 to 19 long, passing the Luhn check. */
 export function looksLikeCardNumber(value: string): boolean {
@@ -28,6 +39,7 @@ export function looksLikeCardNumber(value: string): boolean {
 }
 
 export function isSensitiveField(facts: FieldFacts | undefined, name: string, value: string): boolean {
+  if (isIdentityField(facts, name)) return true;
   if (facts?.type && SENSITIVE_TYPES.has(facts.type)) return true;
   if (facts?.autocomplete && SENSITIVE_AUTOCOMPLETE.test(facts.autocomplete)) return true;
   if (SENSITIVE_NAME.test(facts?.name ?? '') || SENSITIVE_NAME.test(facts?.id ?? '') || SENSITIVE_NAME.test(name)) {
@@ -35,6 +47,8 @@ export function isSensitiveField(facts: FieldFacts | undefined, name: string, va
   }
   // Chrome already masks password values with bullets; keep them masked whatever the field says.
   if (/^[•●*]+$/.test(value)) return true;
+  // A value that is itself an email address is an identity, whatever the field is called (C1).
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) return true;
   return looksLikeCardNumber(value);
 }
 
@@ -60,6 +74,23 @@ export function isSensitiveState(state: ProbeState | null | undefined, name: str
 }
 
 export const MASK = '••••••';
+
+/**
+ * A field that makes its frame a sensitive sign-in view (C1): a password, one-time-code or card field, by type,
+ * autocomplete or name/label. Identity fields alone do not: a newsletter email box is not a sign-in view.
+ */
+export function isSignInSecretField(facts: FieldFacts | undefined, name: string): boolean {
+  if (facts?.type === 'password') return true;
+  if (facts?.autocomplete && SENSITIVE_AUTOCOMPLETE.test(facts.autocomplete)) return true;
+  return SENSITIVE_NAME.test(facts?.name ?? '') || SENSITIVE_NAME.test(facts?.id ?? '') || SENSITIVE_NAME.test(name);
+}
+
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+
+/** Email addresses in page text, replaced by the mask. Used only inside a sensitive sign-in view (C1). */
+export function scrubEmails(text: string): string {
+  return text.replace(EMAIL_PATTERN, MASK);
+}
 
 /** A select option: its index and value identify it; its label is what the page shows. */
 export interface OptionFacts {

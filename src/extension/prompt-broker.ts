@@ -1,7 +1,7 @@
 // The PromptBroker: the layer's prompts (write cards, ask_user) and the loop's hand-overs become cards in the
 // conversation's panels. A card has no time limit unless the layer gives one; it is withdrawn when its wait ends, and a
 // late answer has no effect.
-import { siteOf } from '@src/browser-control';
+import { originOf, siteOf } from '@src/browser-control';
 import type { AskAnswer, AskRequest, ConfirmAnswer, ConfirmRequest, UserPrompt } from '@src/browser-control';
 import { newId } from '@src/store/conversations';
 import type { OpenPrompt, PanelEventBody } from '@src/ui/protocol';
@@ -133,11 +133,13 @@ export class PromptBroker {
       ask: async (request: AskRequest, signal: AbortSignal): Promise<AskAnswer> => {
         const conversationId = this.hooks.conversationOf(request.tabId);
         if (!conversationId) return { outcome: 'cancel' };
-        const site = siteOf(await this.hooks.tabUrl(request.tabId));
+        const tabUrl = await this.hooks.tabUrl(request.tabId);
+        const site = siteOf(tabUrl);
+        const origin = originOf(tabUrl);
         const answer = await this.open<AskAnswer>(
           conversationId,
           request.kind === 'takeover' ? 'ask-takeover' : 'ask-input',
-          { message: request.message, site },
+          { message: request.message, site, origin },
           signal,
           { tabId: request.tabId },
         );

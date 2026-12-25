@@ -76,3 +76,33 @@ describe('uncertain writes are never replayed (B7/P6)', () => {
     expect(() => journal.markUncertain('no-such-write')).toThrow();
   });
 });
+
+describe('journal snapshot/restore across a worker restart (B7)', () => {
+  it('an uncertain write restored into a fresh journal is still unreplayable and reconciles by receipt', () => {
+    const before = new OutcomeJournal();
+    const { record } = before.dispatch({ idempotencyKey: 'send-restart', consequential: true });
+    before.markUncertain(record.writeId); // acknowledgement lost, then the worker dies
+
+    const after = OutcomeJournal.restore(JSON.parse(JSON.stringify(before.snapshot())) as typeof record[]);
+    const restored = after.get(record.writeId)!;
+    expect(restored.status).toBe('uncertain');
+    expect(after.canReplay(record.writeId)).toBe(false);
+    // A retry under the same idempotency key is refused: no second effect.
+    expect(after.dispatch({ idempotencyKey: 'send-restart' })).toMatchObject({ ok: false, duplicate: true });
+    expect(after.list()).toHaveLength(1);
+    // Reconciled only by an independent receipt/status read.
+    expect(after.reconcile(record.writeId, 'unknown')).toBe('still-uncertain');
+    expect(after.reconcile(record.writeId, 'delivered')).toBe('verified');
+    expect(after.canReplay(record.writeId)).toBe(false);
+  });
+
+  it('restored write ids do not collide with new dispatches', () => {
+    const before = new OutcomeJournal();
+    before.dispatch({ idempotencyKey: 'a' });
+    before.dispatch({ idempotencyKey: 'b' });
+    const after = OutcomeJournal.restore(before.snapshot());
+    const next = after.dispatch({ idempotencyKey: 'c' });
+    expect(next.ok).toBe(true);
+    expect(next.record.writeId).toBe('write-3');
+  });
+});

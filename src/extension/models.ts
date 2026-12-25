@@ -19,6 +19,32 @@ import type { ResolvedModel } from '@src/agent/run';
 export class ModelUnavailable extends Error {}
 
 /**
+ * The endpoint a provider actually sends to, with the kind's default filled in: the recipient the run's consent
+ * grant binds to. An openai-compatible provider without an address has no recipient — the raw value is returned and
+ * consent creation refuses it rather than guessing.
+ */
+export function effectiveBaseUrl(kind: string, baseUrl?: string): string {
+  const configured = baseUrl?.trim().replace(/\/+$/, '');
+  if (kind === 'bedrock') return `https://bedrock-runtime.${(configured || 'us-east-1').toLowerCase()}.amazonaws.com`;
+  // OpenRouter's address is fixed; the card has no field for it.
+  if (kind === 'openrouter') return 'https://openrouter.ai/api/v1';
+  if (kind === 'ollama' || kind === 'lmstudio') {
+    const url = configured || (kind === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234');
+    return url.endsWith('/v1') ? url : `${url}/v1`;
+  }
+  if (configured) return configured;
+  const known: Record<string, string> = {
+    anthropic: 'https://api.anthropic.com/v1',
+    openai: 'https://api.openai.com/v1',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta',
+    google: 'https://generativelanguage.googleapis.com/v1beta',
+  };
+  // An openai-compatible provider without an address has no recipient: the
+  // empty value makes consent refuse rather than guess one.
+  return known[kind] ?? '';
+}
+
+/**
  * The model and effort a run uses: the conversation's live pair, or one made from the settings when there is none. A
  * model no longer configured falls back as the panel's picker does, keeping the pair's effort. Null when no model is
  * configured. The key is read first, so a pair written after the call does not reach it.
@@ -105,6 +131,7 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
     reasoning: pair.reasoning,
     learn,
     providerKind: found.provider.kind,
+    providerName: found.provider.name,
     baseUrl: found.provider.baseUrl,
   };
 }

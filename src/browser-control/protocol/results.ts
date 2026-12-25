@@ -53,6 +53,8 @@ export interface UserStepDetails {
   reason: 'pay' | 'grant' | 'secret' | 'prompt';
   target: string;
   site: string;
+  /** The tab's real origin (scheme + host), read by the extension, never page text. Only `https:` is verified. */
+  origin?: string;
   hasBrowserHandler?: boolean;
 }
 

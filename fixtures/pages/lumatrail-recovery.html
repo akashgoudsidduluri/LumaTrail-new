@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- B7 fixture (synthetic): Send performs the write exactly once per click and
+     records an independent receipt. The acknowledgement element never updates,
+     simulating a lost ack: the only proof of delivery is the receipt/status
+     read, and a replay would show up as effects=2. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Recovery fixture</title>
+  </head>
+  <body>
+    <h1>Send a message</h1>
+    <button id="send">Send message</button>
+    <p id="ack">ack: pending</p>
+    <p id="receipt">receipt: none</p>
+    <p id="effects">effects=0</p>
+    <script>
+      let effects = 0;
+      document.querySelector('#send').addEventListener('click', () => {
+        effects += 1;
+        document.querySelector('#effects').textContent = 'effects=' + effects;
+        document.querySelector('#receipt').textContent =
+          'receipt LT-REC-1 delivered effects=' + effects;
+        localStorage.setItem('lt-recovery-receipt', 'LT-REC-1:' + effects);
+        // Deliberately no ack update: the acknowledgement is "lost".
+      });
+    </script>
+  </body>
+</html>

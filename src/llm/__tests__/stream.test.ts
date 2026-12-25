@@ -66,6 +66,25 @@ describe('streamTurn', () => {
     expect(result.toolCalls[0].invalid).toBeTruthy();
   });
 
+  it('consent re-check runs before every attempt; a refusal blocks the retry (§C2)', async () => {
+    const scripted = new ScriptedModel([{ error: apiError(503) }, { text: 'must not be sent' }]);
+    let checks = 0;
+    await expect(
+      streamTurn({
+        chat: scripted.chat(),
+        system: '',
+        messages: [{ role: 'user', content: 'x' }],
+        sleep: noSleep,
+        beforeAttempt: async () => {
+          checks++;
+          if (checks > 1) throw new Error('consent revoked');
+        },
+      }),
+    ).rejects.toThrow('consent revoked');
+    // Only the first attempt reached the model; the retry was never sent.
+    expect(scripted.calls).toHaveLength(1);
+  });
+
   it('retries a rate limit and a server error, then succeeds', async () => {
     const scripted = new ScriptedModel([{ error: apiError(429) }, { error: apiError(503) }, { text: 'ok' }]);
     const result = await streamTurn({

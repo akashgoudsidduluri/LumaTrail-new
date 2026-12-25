@@ -164,6 +164,7 @@ describe('a request the provider refuses for its size', () => {
       'scroll',
       'tabs',
       'upload',
+      'create_brief',
     ];
     const { loop, model } = loopFor(c.id, fn, flatsLayer(), 65_536, short);
     const end = await loop.run();
@@ -317,6 +318,7 @@ describe('the context set', () => {
       'scroll',
       'tabs',
       'upload',
+      'create_brief',
     ];
     const { loop, scripted } = loopFor(c.id, fn, layer, 16_384, short);
     const end = await loop.run();

@@ -6,11 +6,13 @@ import type { SessionId } from '../ports';
 import type { AXNode } from './ax';
 import { cleanText, nameOf, property, roleOf, valueOf } from './ax';
 import type { Capture, FieldFacts, FrameCapture } from './capture';
-import { isSensitiveField, isSensitiveLabel, MASK } from './masking';
+import { isSensitiveField, isSensitiveLabel, isSignInSecretField, MASK, scrubEmails } from './masking';
 import { decodeSnapshot } from './layout';
 import type { LayoutDocument } from './layout';
 import { enrichFrame } from './enrich';
 import { siteOf } from '../site';
+import type { VirtualOmission } from './coverage';
+import { virtualOmissionsIn } from './coverage';
 
 /** Roles that get a ref (agent-browser's interactive roles, plus Chrome's role for <summary>). */
 export const INTERACTIVE_ROLES = new Set([
@@ -238,10 +240,14 @@ function maskOptions(nodes: ONode[], sensitiveSelect: boolean): void {
 export interface TreeStats {
   /** Subtrees cut below MAX_TREE_DEPTH. */
   deepCut: number;
+  /** Canvas regions seen (readable neither as text nor as controls; the observation states them). */
+  canvas?: number;
   /** Field values masked because the field's attributes were not read (fail closed). */
   unknownMasked?: number;
   /** The values masked, as they would appear in text: the result filter replaces them wherever they are printed. */
   secrets?: string[];
+  /** Frames detected as a sensitive sign-in view (a password / one-time-code / card field is present). */
+  sensitiveSignIn?: number;
 }
 
 /**
@@ -274,6 +280,14 @@ export function completeFieldFacts(frame: FrameCapture, doc: LayoutDocument | un
 export function buildFrameTree(frame: FrameCapture, stats: TreeStats = { deepCut: 0 }): ONode[] {
   const byId = new Map(frame.nodes.map(n => [n.nodeId, n]));
   const base = { frameId: frame.frameId, sessionId: frame.sessionId, loaderId: frame.loaderId };
+  // A sensitive sign-in view (C1): a password / one-time-code / card field anywhere in the frame. Identity and
+  // secret values in the frame are masked (masking.ts), and the masked values and any email address are
+  // scrubbed from the frame's text; screenshots of the tab are refused. Ordinary values and labels stay.
+  const signInView = frame.nodes.some(
+    n =>
+      VALUE_ROLES.has(roleOf(n)) && isSignInSecretField(frame.fields[String(n.backendDOMNodeId)], cleanText(nameOf(n))),
+  );
+  if (signInView) stats.sensitiveSignIn = (stats.sensitiveSignIn ?? 0) + 1;
   /** The values masked so far, in document order, as they would appear inside a name. */
   const secrets: string[] = [];
 
@@ -288,6 +302,7 @@ export function buildFrameTree(frame: FrameCapture, stats: TreeStats = { deepCut
     if (DROPPED.has(raw)) return [];
     const kids = () => (node.childIds ?? []).flatMap(c => convert(c, depth + 1));
     if (node.ignored) return kids();
+    if (raw === 'Canvas') stats.canvas = (stats.canvas ?? 0) + 1;
     if (raw === 'StaticText') {
       const text = cleanText(nameOf(node));
       return text
@@ -404,12 +419,28 @@ export function buildFrameTree(frame: FrameCapture, stats: TreeStats = { deepCut
   const tree = convert(root.nodeId, 0);
   // Elsewhere in the frame (an element whose `aria-labelledby` points at the field), only a value with a digit in
   // it is replaced: a card number or a code. A value made of letters could be a word of an unrelated control's name,
-  // which the gate classifies.
-  scrubNames(
-    tree,
-    secrets.filter(secret => /\d/.test(secret)),
-  );
+  // which the gate classifies. In a sensitive sign-in view every masked value is scrubbed wherever it is repeated
+  // (a "continuing as …" line), and email addresses in the frame's text are masked too (C1).
+  scrubNames(tree, signInView ? secrets : secrets.filter(secret => /\d/.test(secret)));
+  if (signInView) scrubEmailText(tree);
   return dedupeText(tree, []);
+}
+
+/** Email addresses in a sign-in frame's names and text (never in a label the agent needs: labels carry none). */
+function scrubEmailText(nodes: ONode[]): void {
+  const stack = [...nodes];
+  while (stack.length) {
+    const n = stack.pop()!;
+    if (n.name.includes('@')) {
+      const scrubbed = scrubEmails(n.name);
+      if (scrubbed !== n.name) {
+        n.rawName ??= n.name;
+        n.name = scrubbed;
+      }
+    }
+    if (n.url?.includes('@')) n.url = scrubEmails(n.url);
+    stack.push(...n.children);
+  }
 }
 
 function scrubNames(nodes: ONode[], secrets: string[]): void {
@@ -519,16 +550,25 @@ export function stitchFrames(capture: Capture): {
   deepCut: number;
   /** Field values masked because their attributes were not read. */
   unknownMasked: number;
+  /** Canvas regions seen across captured frames. */
+  canvas: number;
+  /** Virtualized containers showing fewer records than their declared total. */
+  virtual: VirtualOmission[];
   /** The values the outline masks, for the result filter. */
   secrets: string[];
+  /** A captured frame is a sensitive sign-in view: screenshots of the tab are refused (C1). */
+  sensitiveSignIn: boolean;
 } {
-  const depthStats: TreeStats = { deepCut: 0, unknownMasked: 0, secrets: [] };
+  const depthStats: TreeStats = { deepCut: 0, unknownMasked: 0, secrets: [], sensitiveSignIn: 0 };
+  const virtual: VirtualOmission[] = [];
   const trees = new Map<string, ONode[]>();
   const layout = decodeLayout(capture);
   const summary: LayoutSummary = { frames: 0, added: 0, promoted: 0 };
   for (const frame of capture.frames) {
     if (frame.status !== 'captured') continue;
     const doc = layout.get(frame.frameId);
+    if (doc) virtual.push(...virtualOmissionsIn(doc));
+    const signInBefore = depthStats.sensitiveSignIn ?? 0;
     let tree = buildFrameTree({ ...frame, fields: completeFieldFacts(frame, doc) }, depthStats);
     if (doc) {
       const enriched = enrichFrame(tree, doc, {
@@ -540,6 +580,11 @@ export function stitchFrames(capture: Capture): {
       summary.frames++;
       summary.added += enriched.stats.added;
       summary.promoted += enriched.stats.promoted;
+      // Layout-added nodes were not in the frame tree when it was scrubbed: scrub them the same way (C1).
+      if ((depthStats.sensitiveSignIn ?? 0) > signInBefore) {
+        scrubNames(tree, depthStats.secrets ?? []);
+        scrubEmailText(tree);
+      }
     }
     trees.set(frame.frameId, tree);
   }
@@ -596,7 +641,10 @@ export function stitchFrames(capture: Capture): {
     docs: layout,
     deepCut: depthStats.deepCut,
     unknownMasked: depthStats.unknownMasked ?? 0,
+    canvas: depthStats.canvas ?? 0,
+    virtual,
     secrets: depthStats.secrets ?? [],
+    sensitiveSignIn: (depthStats.sensitiveSignIn ?? 0) > 0,
   };
 }
 

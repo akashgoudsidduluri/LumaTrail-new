@@ -3,17 +3,35 @@
 - **No analytics/telemetry.** The analytics destination is hard-disabled in
   code for every build; no environment variable or key can re-enable it.
   No uninstall page/survey, no rating prompt, no tracking parameters.
-- **Model data flow.** Messages, page observations and attachments go only to
-  the provider/model you choose. The recipient origin (no credentials, path or
-  query) is shown in the model picker. Removing the chosen model refuses the
-  run — there is no silent fallback to another provider. Remote providers can
-  see what they receive; a gateway can forward data further.
-- **Screenshots** are not sent to remote models unless you opt in
-  (Settings → Data → Privacy). Localhost models (Ollama/LM Studio) may
-  receive them.
-- **Sensitive values.** Password/card/one-time-code fields are masked in page
-  observations, receipts and prompts; sign-in/payment/secret steps are handed
-  to you. Never type passwords or codes into chat.
+- **Model data flow.** Before any data is released to a model, a consent card
+  names the provider, model and resolved destination, what is always sent
+  (your goal and messages, page observations, tool errors), and offers
+  earlier history, attachments and screenshots as unchecked opt-ins.
+  "Allow" remembers that exact provider, model, destination and checked
+  boxes with no time limit, so matching runs do not ask again; "Allow
+  once" covers one run for up to 30 minutes. Remembered approvals are
+  listed and revocable in Settings → Data → Privacy, and "Revoke model
+  access" during a run also forgets them; Stop only stops the run.
+  Denial sends nothing. Every request — first call, retry, compaction
+  summary, final synthesis, restored run — is checked against that
+  grant, and a changed provider, model, endpoint or scope blocks the
+  call and asks again before anything is sent. Redirects to
+  another origin are refused. A provider name does not prove locality: the
+  destination is resolved from the configured address (custom Ollama/LM
+  Studio addresses included), and a loopback address is only the first hop —
+  a local server may forward data onward. Removing the chosen model refuses
+  the run — there is no silent fallback to another provider.
+- **Screenshots** are off by default for every provider, local ones included,
+  and are sent only when you check them on the consent card. A detected sensitive sign-in view (a password, one-time-code
+  or card field on the page) is never captured at all, even with screenshots
+  on: the capture is refused before any image exists.
+- **Sensitive values.** Password/card/one-time-code fields and identity
+  fields (email/username) are masked in page observations, reads, receipts
+  and prompts, including a prefilled email beside a password field;
+  sign-in/payment/secret steps are handed to you with the tab's real origin
+  shown (only HTTPS counts as verified), and observation and model calls are
+  suspended until you press Done or Cancel. Never type passwords or codes
+  into chat.
 - **Local reader** (standalone and in-agent page) makes no network requests,
   uses no model, ignores hidden text and form values, refuses sensitive
   pages, and forgets the page on tab switch/navigation/expiry/End.

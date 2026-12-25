@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>LumaTrail adaptive fixture</title>
+    <style>
+      body { font-family: sans-serif; }
+      #records { height: 120px; overflow-y: auto; border: 1px solid #888; width: 240px; }
+      #records [role='option'] { height: 24px; }
+      #city-list { border: 1px solid #888; width: 240px; }
+      #city-list [role='option'] { padding: 4px; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h1>Adaptive controls</h1>
+
+    <!-- Virtual dropdown: a button combobox whose popup listbox renders 4 of 12 options (aria-setsize). -->
+    <button id="city" aria-haspopup="listbox" aria-expanded="false" aria-controls="city-list">Choose city</button>
+    <div id="city-list" role="listbox" aria-label="Cities" hidden></div>
+    <p id="city-state">none</p>
+
+    <!-- Virtualized long list: 5 rendered of 60 declared; scrolling swaps the rendered window. -->
+    <div id="records" role="listbox" aria-label="Records" tabindex="0"></div>
+
+    <!-- Unlabeled canvas widget and an unlabeled button: not readable from the outline. -->
+    <canvas id="chart" width="200" height="80"></canvas>
+    <button id="mystery"></button>
+
+    <script>
+      const cities = Array.from({ length: 12 }, (_, i) => 'City ' + (i + 1));
+      const cityButton = document.querySelector('#city');
+      const cityList = document.querySelector('#city-list');
+      cityButton.addEventListener('click', () => {
+        const open = cityList.hidden;
+        cityList.hidden = !open;
+        cityButton.setAttribute('aria-expanded', String(open));
+        if (open) {
+          cityList.innerHTML = cities
+            .slice(0, 4)
+            .map(
+              (name, i) =>
+                `<div role="option" aria-setsize="12" aria-posinset="${i + 1}" aria-selected="false">${name}</div>`,
+            )
+            .join('');
+          for (const option of cityList.querySelectorAll('[role="option"]')) {
+            option.addEventListener('click', () => {
+              cityButton.textContent = option.textContent;
+              cityList.hidden = true;
+              cityButton.setAttribute('aria-expanded', 'false');
+              document.querySelector('#city-state').textContent = option.textContent;
+            });
+          }
+        }
+      });
+
+      const records = document.querySelector('#records');
+      const total = 60;
+      const windowSize = 5;
+      function renderRecords(start) {
+        records.innerHTML =
+          `<div style="height:${start * 24}px"></div>` +
+          Array.from({ length: windowSize }, (_, i) => start + i)
+            .map(
+              n =>
+                `<div role="option" aria-setsize="${total}" aria-posinset="${n + 1}" aria-selected="false">Record ${n + 1}</div>`,
+            )
+            .join('') +
+          `<div style="height:${(total - start - windowSize) * 24}px"></div>`;
+      }
+      renderRecords(0);
+      records.addEventListener('scroll', () => {
+        const start = Math.min(total - windowSize, Math.max(0, Math.floor(records.scrollTop / 24)));
+        renderRecords(start);
+      });
+
+      const ctx = document.querySelector('#chart').getContext('2d');
+      ctx.fillRect(10, 10, 60, 40);
+    </script>
+  </body>
+</html>

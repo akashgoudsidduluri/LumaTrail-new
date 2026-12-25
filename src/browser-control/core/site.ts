@@ -13,3 +13,18 @@ export function siteOf(address: string): string {
     return '';
   }
 }
+
+/**
+ * The origin of an address (scheme + host + non-default port), for the
+ * trusted origin card on a user's step. Unlike a site, the scheme is part
+ * of it: only an `https:` origin is verified. Credentials, path and query
+ * never appear. Empty when the address has no origin.
+ */
+export function originOf(address: string): string {
+  try {
+    const url = new URL(address);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : '';
+  } catch {
+    return '';
+  }
+}

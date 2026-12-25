@@ -13,6 +13,14 @@ Upstream: nanobrowser/nanobrowser @ 09ffdf47e53b1f2b35ccc815fbc83c56f266965f (Ap
   recipient-origin logic, PII redaction, uncertain-outcome journal
   (never auto-replay), mock/disabled scheduler + availability-only calendar.
 - Visible model recipient (origin only) in the model picker.
+- Approval ledger wired into the confirmation gate (one-use tokens bound to
+  action/target/content digest/recipient/expiry; changed binding burns and
+  re-asks; new-origin writes prompt) and provider consent + run scope wired
+  into the model-call path (changed endpoint/model/screenshot scope refuses
+  before sending; no silent fallback).
+- OutcomeJournal wired into execution: durable pending record before
+  consequential dispatch, approval token as idempotency key, real
+  service-worker termination/restart proof (scripts/verify-outcome-restart.mjs).
 - Kit fixtures (`fixtures/lumatrail/`), packaging + verification scripts
   (`scripts/`), scorecard, architecture/install docs.
 

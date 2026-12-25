@@ -218,9 +218,15 @@ defineCheck({
     const nameLine = rb.f.split('\n').find(l => /textbox "Name on card"/.test(l)) ?? '';
     report.nameField = nameLine.trim();
     if (/ = /.test(nameLine)) throw new Error(`case 2: a field was set again: ${nameLine}`);
-    // The run continues after Done: the fake model's done ends it.
+    // The run continues after Done — but a restored run asks for model
+    // consent again first (§C2: no grant survives a restart). Answer that
+    // card as the recorded user decision, then the fake model's done ends it.
     await until(
-      async () => (await getConversation(b))?.status,
+      async () => {
+        const prompt = runManager.broker.promptsOf(b).find(p => p.kind === 'model-consent');
+        if (prompt) await runManager.broker.answer(prompt.id, { outcome: 'allow', categories: [], screenshots: false });
+        return (await getConversation(b))?.status;
+      },
       s => s === 'done' || s === 'failed',
       'case 2 run continues',
     );
