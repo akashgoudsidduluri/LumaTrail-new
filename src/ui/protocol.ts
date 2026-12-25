@@ -55,6 +55,8 @@ export type PanelCommand =
   | { type: 'new-chat'; tabId: number }
   | { type: 'compact'; conversationId: string }
   | { type: 'stop' | 'resume' | 'continue'; conversationId: string }
+  /** Revoke the run's model consent at once; the run stops and nothing more is sent. */
+  | { type: 'revoke-consent'; conversationId: string }
   | { type: 'answer'; promptId: string; answer: unknown }
   | { type: 'edit' | 'restart'; conversationId: string; entryId: string; text?: string }
   | { type: 'retry'; conversationId: string }
@@ -141,7 +143,7 @@ export type DisplayEntry =
 
 export interface OpenPrompt {
   id: string;
-  kind: 'write-card' | 'handover' | 'ask-takeover' | 'ask-input' | 'save-file' | 'confirm';
+  kind: 'write-card' | 'handover' | 'ask-takeover' | 'ask-input' | 'save-file' | 'confirm' | 'model-consent';
   conversationId: string;
   tabId?: number;
   /** Everything the card shows; fixed titles and lines are the panel's own strings. */

@@ -229,6 +229,8 @@ export interface RunRecord {
   pendingPrompt?: PendingPrompt;
   /** The run's model as the usage counts name it, kept so a run a restart ends still counts its model's outcome. */
   model?: RunModel;
+  /** The recorded model-consent decision for this run (audit only; never restored as a grant). */
+  consent?: Record<string, unknown>;
   startedAt: string;
   updatedAt: string;
 }

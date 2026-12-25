@@ -47,6 +47,11 @@ interface JobEntry {
   state: JobState;
 }
 
+export interface SchedulerSnapshot {
+  jobs: Array<{ job: ScheduledJob; state: JobState }>;
+  firedDedupeKeys: string[];
+}
+
 export class MockScheduler {
   readonly enabled: boolean;
   private readonly jobs = new Map<string, JobEntry>();
@@ -121,5 +126,25 @@ export class MockScheduler {
       effects.push({ jobId: job.id, dedupeKey: job.dedupeKey, firedAt: now });
     }
     return { effects, skipped };
+  }
+  /**
+   * Plain state for persistence across a restart (simulated: no real
+   * scheduler persists or fires anything). Restoring keeps fired dedupe
+   * keys, cancellations and terminal states, so a job cannot fire twice
+   * or fire after cancellation just because the worker restarted. A job
+   * whose window passed while down is missed on the next tick, not fired late.
+   */
+  snapshot(): SchedulerSnapshot {
+    return {
+      jobs: [...this.jobs.values()].map(e => ({ job: { ...e.job }, state: e.state })),
+      firedDedupeKeys: [...this.firedDedupeKeys],
+    };
+  }
+
+  static restore(snapshot: SchedulerSnapshot, options: { enabled?: boolean } = {}): MockScheduler {
+    const scheduler = new MockScheduler(options);
+    for (const { job, state } of snapshot.jobs) scheduler.jobs.set(job.id, { job: { ...job }, state });
+    for (const key of snapshot.firedDedupeKeys) scheduler.firedDedupeKeys.add(key);
+    return scheduler;
   }
 }

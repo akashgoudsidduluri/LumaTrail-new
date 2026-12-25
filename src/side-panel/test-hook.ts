@@ -19,7 +19,7 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
         return true;
       }
       case 'click': {
-        const button = [...document.querySelectorAll<HTMLElement>('button, [role="menuitem"]')].find(
+        const button = [...document.querySelectorAll<HTMLElement>('button, [role="menuitem"], label')].find(
           b =>
             b.getAttribute('aria-label') === message.label ||
             b.innerText

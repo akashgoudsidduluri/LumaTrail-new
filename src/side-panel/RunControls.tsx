@@ -10,11 +10,22 @@ export function RunBar({
   status,
   onContinue,
   onResume,
+  onRevokeConsent,
 }: {
   status: RunStatus;
   onContinue: () => void;
   onResume: () => void;
+  onRevokeConsent?: () => void;
 }) {
+  if ((status === 'running' || status === 'awaiting_user') && onRevokeConsent) {
+    return (
+      <Bar text={t('run.consentActive')}>
+        <button type="button" className={button} onClick={onRevokeConsent}>
+          {t('run.revokeConsent')}
+        </button>
+      </Bar>
+    );
+  }
   if (status === 'capped') {
     return (
       <Bar text={t('run.capped')}>

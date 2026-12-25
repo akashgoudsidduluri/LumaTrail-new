@@ -523,6 +523,9 @@ export function App() {
         status={state.status}
         onContinue={() => state.conversationId && startRun({ type: 'continue', conversationId: state.conversationId })}
         onResume={() => state.conversationId && startRun({ type: 'resume', conversationId: state.conversationId })}
+        onRevokeConsent={() =>
+          state.conversationId && client?.send({ type: 'revoke-consent', conversationId: state.conversationId })
+        }
       />
       <QueueList
         items={state.queue}

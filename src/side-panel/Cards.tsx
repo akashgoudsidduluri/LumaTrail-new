@@ -137,6 +137,27 @@ const STEP_KINDS: Record<string, MessageKey> = {
   prompt: 'card.kind.prompt',
 };
 
+/**
+ * The trusted origin line (P3): the tab's real origin as the extension read
+ * it, never page or model text. Only HTTPS is shown as verified; anything
+ * else warns against entering a secret. A masked account is shown only when
+ * a caller supplied one already masked.
+ */
+function OriginLine({ data }: { data: Record<string, unknown> }) {
+  const origin = plain(data.origin);
+  if (!origin) return null;
+  const verified = origin.startsWith('https://');
+  return (
+    <>
+      <Line>{t(verified ? 'card.origin.verified' : 'card.origin.unverified', { origin })}</Line>
+      {data.maskedAccount ? (
+        <Line muted>{t('card.origin.account', { account: plain(data.maskedAccount) })}</Line>
+      ) : null}
+      <Line muted>{t('card.observationSuspended')}</Line>
+    </>
+  );
+}
+
 function HandoverCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
   const site = plain(d.site) || t('card.noSite');
@@ -144,10 +165,12 @@ function HandoverCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
   return (
     <Frame title={`${t('card.handover.title')} · ${t(STEP_KINDS[reason] ?? 'card.kind.pay')}`} tone="yours">
       <Line>{t(STEP_LINES[reason] ?? 'card.handover.pay', { site })}</Line>
+      <OriginLine data={d} />
       <Line muted>{t('card.handover.then')}</Line>
       {d.restarted ? <Line muted>{t('card.handover.restarted')}</Line> : null}
       {reason === 'prompt' && d.hasBrowserHandler === false ? <Line muted>{t('card.handover.noDialog')}</Line> : null}
       {d.notice === 'dialog-waiting' ? <Line>{t('card.handover.dialogWaiting')}</Line> : null}
+      {d.notice === 'origin-changed' ? <Line>{t('card.handover.originChanged')}</Line> : null}
       <Line muted>{t('card.checkAddress')}</Line>
       <Buttons>
         <button type="button" className={primary} onClick={() => answer('given-back')}>
@@ -170,6 +193,7 @@ function TakeoverCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
     <Frame title={t('card.takeover.title')} tone="agent">
       <Line>{plain(d.message)}</Line>
       <Line>{t('card.onSite', { site: plain(d.site) || t('card.noSite') })}</Line>
+      <OriginLine data={d} />
       <Line muted>{t('card.takeover.secrets')}</Line>
       <Buttons>
         <button type="button" className={primary} onClick={() => answer({ outcome: 'continue' })}>
@@ -268,7 +292,8 @@ function SaveFileCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
       <Line>
         {plain(d.filename)} · {plain(d.mimeType)} · {Number(d.bytes).toLocaleString()} B
       </Line>
-      <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-nb-surface p-2 font-mono text-[11px]">
+      {d.summary ? <Line muted>{plain(d.summary)}</Line> : null}
+      <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-nb-surface p-2 font-mono text-[11px]">
         {String(d.preview ?? '')}
       </pre>
       <Line muted>{t('card.save.where')}</Line>
@@ -286,6 +311,93 @@ function SaveFileCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
         </button>
         <button type="button" className={secondary} onClick={() => answer('discard')}>
           {t('card.save.discard')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
+const CONSENT_CATEGORIES: Record<string, MessageKey> = {
+  'prior-history': 'card.consent.cat.prior-history',
+  attachments: 'card.consent.cat.attachments',
+  screenshots: 'card.consent.cat.screenshots',
+};
+
+/**
+ * The model-consent card (Next-Step §C2): shown before any data is released
+ * to a model. It names the provider, model and resolved destination, says
+ * plainly whether that address is on this computer (first hop only) or
+ * not, lists what is always sent, and offers attachments, prior history
+ * and screenshots as unchecked opt-ins. Denying sends nothing.
+ */
+function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const d = prompt.data;
+  const optional = Array.isArray(d.optional) ? d.optional.map(String) : [];
+  const present = new Set(Array.isArray(d.present) ? d.present.map(String) : []);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (category: string, on: boolean) =>
+    setChecked(prev => {
+      const next = new Set(prev);
+      if (on) next.add(category);
+      else next.delete(category);
+      return next;
+    });
+  const reasons = Array.isArray(d.reasons) ? d.reasons.map(String).join(', ') : '';
+  return (
+    <Frame title={t('card.consent.title')} tone="yours">
+      {reasons ? <Line>{t('card.consent.changed', { reasons })}</Line> : null}
+      <Line>{t('card.consent.provider', { provider: plain(d.providerName), model: plain(d.model) })}</Line>
+      <Line>{t('card.consent.destination', { origin: plain(d.origin) })}</Line>
+      <Line muted>{t(d.locality === 'loopback' ? 'card.consent.loopback' : 'card.consent.remote')}</Line>
+      <Line muted>{t('card.consent.required')}</Line>
+      {optional.length ? (
+        <>
+          <Line muted>{t('card.consent.optional')}</Line>
+          {optional.map(category => (
+            <label key={category} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={checked.has(category)}
+                onChange={e => toggle(category, e.target.checked)}
+              />
+              <span>
+                {t(CONSENT_CATEGORIES[category] ?? 'card.consent.cat.attachments')}
+                {present.has(category) ? ` (${t('card.consent.present')})` : ''}
+              </span>
+            </label>
+          ))}
+        </>
+      ) : null}
+      <Line muted>{t('card.consent.duration', { minutes: String(d.durationMinutes ?? 30) })}</Line>
+      <Line muted>{t('card.consent.revoke')}</Line>
+      <Buttons>
+        <button
+          type="button"
+          className={primary}
+          onClick={() =>
+            answer({
+              outcome: 'allow',
+              categories: [...checked].filter(c => c !== 'screenshots'),
+              screenshots: checked.has('screenshots'),
+              remember: true,
+            })
+          }>
+          {t('card.consent.allow')}
+        </button>
+        <button
+          type="button"
+          className={secondary}
+          onClick={() =>
+            answer({
+              outcome: 'allow',
+              categories: [...checked].filter(c => c !== 'screenshots'),
+              screenshots: checked.has('screenshots'),
+            })
+          }>
+          {t('card.consent.allowOnce')}
+        </button>
+        <button type="button" className={secondary} onClick={() => answer({ outcome: 'deny' })}>
+          {t('card.consent.deny')}
         </button>
       </Buttons>
     </Frame>
@@ -311,6 +423,8 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <ConfirmCard key={p.id} prompt={p} answer={reply} />;
           case 'save-file':
             return <SaveFileCard key={p.id} prompt={p} answer={reply} />;
+          case 'model-consent':
+            return <ConsentCard key={p.id} prompt={p} answer={reply} />;
           default:
             return null;
         }

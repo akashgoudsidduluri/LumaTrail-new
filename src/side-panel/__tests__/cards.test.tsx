@@ -66,6 +66,39 @@ describe('cards', () => {
     expect(html).toContain('on bank.example');
   });
 
+  it('a secret hand-over shows the verified HTTPS origin, masked account and suspended observation, with no Approve', () => {
+    const html = render(
+      card('handover', {
+        reason: 'secret',
+        site: 'bank.example',
+        origin: 'https://bank.example',
+        maskedAccount: 'a***@example.com',
+        target: 'textbox «Password»',
+      }),
+    );
+    expect(html).toContain('Verified origin: https://bank.example');
+    expect(html).toContain('Account: a***@example.com');
+    expect(html).toContain('Observation suspended');
+    expect(html).not.toMatch(/Approve|>Allow</);
+    expect(html).toMatch(/>Done</);
+    expect(html).toMatch(/>Cancel</);
+  });
+
+  it('an HTTP origin is shown as not verified and warns against entering a secret', () => {
+    const html = render(
+      card('handover', { reason: 'secret', site: 'localhost:8787', origin: 'http://localhost:8787' }),
+    );
+    expect(html).toContain('not HTTPS');
+    expect(html).toContain('http://localhost:8787');
+    expect(html).not.toContain('Verified origin');
+  });
+
+  it('a take-over card shows the origin line too', () => {
+    const html = render(card('ask-takeover', { message: 'Sign in', site: 'bank.example', origin: 'https://bank.example' }));
+    expect(html).toContain('Verified origin: https://bank.example');
+    expect(html).toContain('Observation suspended');
+  });
+
   it('removes control, zero-width and bidirectional characters from page text', () => {
     expect(plain('Pay‮ moc.live​\nnow')).toBe('Pay moc.live now');
   });
