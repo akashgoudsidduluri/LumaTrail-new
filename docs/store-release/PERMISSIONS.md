@@ -2,7 +2,7 @@
 
 Agent manifest (product build): required `debugger, tabs, sidePanel,
 storage, webNavigation, unlimitedStorage, alarms, offscreen, contextMenus,
-scripting`; optional `tabGroups, notifications, downloads, downloads.open`;
+scripting`; optional `tabGroups, notifications, downloads, downloads.open, identity`;
 host `<all_urls>`. Reader: `activeTab, scripting, sidePanel, storage`, no
 host permissions, CSP `connect-src 'none'`.
 
@@ -21,6 +21,7 @@ host permissions, CSP `connect-src 'none'`.
 | `tabGroups` (optional) | Group a conversation's tabs; feature degrades without it. |
 | `notifications` (optional) | Watch-trigger alerts; panel history is the fallback. |
 | `downloads` / `downloads.open` (optional) | Save briefs/PDFs the user approved; open a saved file on request. |
+| `identity` (optional) | OAuth sign-in flows the user starts (Google account chooser for sync/connectors, PKCE, own client ID). Requested only when a connector/sync sign-in is used. |
 
 Review risks to prepare for: `debugger` + `<all_urls>` is the broadest
 combination and will draw manual review; the listing/privacy text must

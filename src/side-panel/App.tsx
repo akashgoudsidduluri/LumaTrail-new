@@ -32,7 +32,8 @@ import { installTestHook } from './test-hook';
 import type { SavedShortcut } from '@src/store/shortcuts';
 import { useShortcuts } from '@src/ui/shortcuts';
 import { AutoNotice } from '@src/ui/auto-notice';
-import { HistoryIcon, LogoMark, NewChatIcon, SettingsIcon } from '@src/ui/icons';
+import { AccountIcon, HistoryIcon, LogoMark, NewChatIcon, SettingsIcon } from '@src/ui/icons';
+import { AccountCard, openAccountSettings, useAccountStatus } from './AccountCard';
 import { websiteUrl } from '@src/ui/links';
 import { BUILD_ID } from '@src/lumatrail/build-id';
 import { WatchNotices } from './WatchNotices';
@@ -98,6 +99,7 @@ export function App() {
   const providersRead = useSyncExternalStore(providersStorage.subscribe, () => providersStorage.getSnapshot() !== null);
   const apiKeys = useStorage(keysStorage, NO_KEYS);
   const whatsNew = useWhatsNew();
+  const account = useAccountStatus();
   // Voice input: the panel sends the recording to the chosen voice model's provider, with its key.
   const voice = voiceSetup(settings, providers, apiKeys);
   const transcribe = voice
@@ -435,6 +437,16 @@ export function App() {
           onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('/reader.html') })}>
           Local reader
         </button>
+        <button
+          type="button"
+          title={account.connected ? `Signed in${account.email ? ' as ' + account.email : ''} — account & sync settings` : 'Account: optional sign-in for encrypted sync. Local mode works without it.'}
+          aria-label={account.connected ? 'Account, signed in' : 'Account, sign in optional'}
+          className="flex shrink-0 items-center gap-1 rounded-full border border-nb-border px-2 py-1 text-xs text-nb-muted hover:text-nb-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-nb-accent/40"
+          onClick={openAccountSettings}>
+          <AccountIcon size={14} />
+          {account.connected ? 'Account' : 'Sign in'}
+          {account.connected ? <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" /> : null}
+        </button>
         <IconButton label={t('panel.settings')} onClick={() => void chrome.runtime.openOptionsPage()}>
           <SettingsIcon />
         </IconButton>
@@ -482,6 +494,7 @@ export function App() {
               <p className="text-sm text-nb-muted">{t('panel.loading')}</p>
             )}
           </div>
+          {state.loaded ? <AccountCard connected={!!account.connected} /> : null}
           {/* With no model, the no-model card above the composer takes the quick start's place. */}
           {/* The quick start stays hidden while the What's new card shows. */}
           {state.loaded && models.length && !whatsNew ? (

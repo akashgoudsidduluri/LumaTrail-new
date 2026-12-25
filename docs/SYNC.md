@@ -14,9 +14,16 @@ Cross-device without trusting the server: **end-to-end encrypted blobs**.
 - Encrypted backup export/import uses the same envelopes, no server.
 
 ## Database
-Postgres schema in `server/migrations/001_init.sql` (accounts, sessions,
-blobs). Set `DATABASE_URL` and install `pg` next to the server; without
-it the server uses a local JSON file labelled DEV FALLBACK.
+Postgres schema in `server/migrations/001-004` (accounts, identities,
+sessions, blobs, recovery_wraps, magic_links, audit_events,
+schema_migrations; RLS deny-all for Data-API roles, tenancy enforced by
+account_id in every query). Set `DATABASE_URL` and install `pg` next to
+the server; without it the server uses a local JSON file labelled DEV
+FALLBACK. Verified 2026-12-26 against embedded Postgres 19.0:
+`server/test-postgres.mjs` 23/23 (migration re-run idempotent, RLS on,
+DB-level constraints, two-tenant isolation, stale-version 409, account
+delete cascade), run twice. Hosted free-tier (Neon/Supabase) deploy is
+still untested — same `DATABASE_URL` path, owner step.
 
 ## Deploy free tiers
 - Server: any Node host (Render/Railway/Fly free, or your Azure VM):

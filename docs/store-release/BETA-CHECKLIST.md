@@ -13,6 +13,11 @@
 - [ ] Secret scan of source + both ZIPs; manifest permissions diff reviewed.
 - [ ] Privacy policy hosted at a public URL; support contact set.
 - [ ] Store assets captured from the exact build (see ASSETS.md).
+- [x] Postgres sync path verified on embedded Postgres 19.0
+      (`server/test-postgres.mjs` 23/23, 2026-12-26); hosted free-tier
+      deploy still owner step.
+- [x] Icons: agent 16/32/48/128 + Reader PWA 128/192/512 generated
+      from source (`scripts/generate-icons.mjs`).
 
 ## Beta conduct
 - [ ] Small named tester list; clean-profile instruction; bring-your-own key.

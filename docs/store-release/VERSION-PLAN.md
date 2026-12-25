@@ -1,6 +1,7 @@
 # Version plan
 
-- Current: manifest/package `0.1.0`, visible build ID in
+- Current: manifest/package `0.1.0`, build `.19` (2026-12-26),
+  visible build ID in
   `src/lumatrail/build-id.ts` (suffix bumps every shipped-code rebuild;
   stamped into UI, exports and run records). Keep both: store version for
   Chrome/update mechanics, build ID for exact-build evidence.

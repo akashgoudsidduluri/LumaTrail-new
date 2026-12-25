@@ -62,11 +62,15 @@
   Settings → Memory. Facts are sent to a model only when the consent
   card's memory box is checked. Settings → Memory also lists each
   conversation's user-written messages and exports memory redacted.
-- **Connectors.** None is connected in this build. Calendar is designed
-  availability-only (busy/free, no event details) and stays disabled
-  until an OAuth client is configured; Gmail/Drive are roadmap entries
-  with least-privilege scopes documented in Settings → Data. Each
-  connector would need its own consent; a model approval never covers one.
+- **Connectors (opt-in, none connected by default).** Calendar is
+  availability-only (busy/free, no event details); Gmail is
+  metadata-only search (subject/from/date/snippet, no bodies); Drive is
+  metadata search plus reading a file you select; GitHub is read-only
+  repository metadata/README via device flow. All use your own OAuth
+  client (no LumaTrail secret), tokens live only in the vault, results
+  are redacted and capped, and each connector needs its own consent
+  category — a model approval never covers one. Disconnect/revoke in
+  Settings (GitHub token removal is local; revoke on GitHub too).
 - **Permissions.** The agent needs broad access to act in your tabs
   (debugger, tabs, scripting, host access) — treat the development build as
   privileged and run it in a clean profile. The standalone reader asks only

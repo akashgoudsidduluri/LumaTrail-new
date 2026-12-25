@@ -51,6 +51,15 @@ export const SettingsIcon = (p: IconProps) => (
   </Svg>
 );
 
+/** Account: a head over shoulders in a circle. */
+export const AccountIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="10" r="3" />
+    <path d="M5.5 19.5c1.2-2.4 3.6-3.6 6.5-3.6s5.3 1.2 6.5 3.6" />
+  </Svg>
+);
+
 export const CloseIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M6 6l12 12M18 6L6 18" />

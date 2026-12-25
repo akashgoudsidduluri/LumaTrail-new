@@ -41,7 +41,11 @@ CREATE INDEX IF NOT EXISTS sessions_account_active_idx
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
 
 -- Sync blobs: integrity constraints + writer provenance.
-ALTER TABLE blobs ADD CONSTRAINT blobs_version_positive CHECK (version > 0);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'blobs_version_positive') THEN
+    ALTER TABLE blobs ADD CONSTRAINT blobs_version_positive CHECK (version > 0);
+  END IF;
+END $$;
 ALTER TABLE blobs ADD COLUMN IF NOT EXISTS updated_by_session TEXT;
 ALTER TABLE blobs ADD COLUMN IF NOT EXISTS envelope_bytes INT
   GENERATED ALWAYS AS (octet_length(envelope::text)) STORED;

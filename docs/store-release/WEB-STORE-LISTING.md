@@ -26,8 +26,13 @@ reports/PDFs, and watch pages for changes — with privacy controls first:
   each one; view/edit/erase/export any time. Optional passphrase-encrypted
   vault (experimental, unaudited) for provider API keys.
 - **Bring your own model.** OpenAI-compatible endpoints, Anthropic, Google,
-  Bedrock, or a local Ollama/LM Studio server. No LumaTrail account, no
-  analytics, no telemetry.
+  Bedrock, or a local Ollama/LM Studio server, with an optional
+  consent-gated fallback chain. No account required, no analytics, no
+  telemetry.
+- **Optional connectors & sync.** Calendar free/busy, Gmail metadata,
+  Drive selected-file read, GitHub repo read (your OAuth client, vault
+  tokens); end-to-end-encrypted sync to a server you configure;
+  phone relay on your LAN or your TLS deployment.
 - **Standalone Reader** (separate listing candidate): reads the tab you
   choose locally, answers with citations, zero network.
 

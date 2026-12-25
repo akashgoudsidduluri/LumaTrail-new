@@ -120,6 +120,7 @@ for (const s of [16, 32, 48, 128]) {
   await put(`public/icon-${s}.png`, iconPixels(s));
   await put(`reader/icons/icon${s}.png`, iconPixels(s));
 }
+for (const s of [192, 512]) await put(`apps/reader-pwa/icon-${s}.png`, iconPixels(s));
 await put('public/brand/wave.png', wavePixels(800, 450));
 await put('public/brand/panel-wave.png', wavePixels(800, 120));
 console.log('generated LumaTrail icons + brand wave');
