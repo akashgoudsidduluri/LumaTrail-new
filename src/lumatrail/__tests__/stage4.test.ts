@@ -7,7 +7,7 @@ import {
   newMemoryFact,
   sensitiveMemoryCategory,
 } from '../long-term-memory';
-import { CONNECTOR_REGISTRY, connectorById, connectorGrantCovers, connectorState } from '../connectors';
+import { connectorById, connectorGrantCovers, connectorState } from '../connectors';
 import { buildConsentProposal, rememberedGrantCovers, validateRememberedGrant } from '../provider-consent';
 import type { ProviderGrant } from '../provider-consent';
 
