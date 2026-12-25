@@ -23,3 +23,13 @@ describe('adaptive control prompt guidance', () => {
     expect(prompt).toContain('ask_user takeover');
   });
 });
+
+describe('profile name in the system prompt', () => {
+  it('is present only when the caller passes it (grant includes profile)', () => {
+    expect(agentSystemPrompt({ tools: [], profileName: 'Akash' })).toContain(
+      "The user's name / preferred address is Akash.",
+    );
+    expect(agentSystemPrompt({ tools: [] })).not.toContain('preferred address');
+    expect(agentSystemPrompt({ tools: [], profileName: '  ' })).not.toContain('preferred address');
+  });
+});

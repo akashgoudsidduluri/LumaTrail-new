@@ -14,9 +14,13 @@
  * substituted.
  *
  * Least privilege by default: goal/messages/observations/tool-errors are
- * the minimum a run needs; attachments, prior history and screenshots are
- * explicit opt-ins, unchecked until the user checks them. Screenshots are
- * off by default for every provider, local ones included.
+ * the minimum a run needs. Earlier conversation history (including the
+ * plain text of earlier messages in this conversation), attachments,
+ * screenshots and the user's profile name are explicit opt-ins, unchecked
+ * until the user checks them — history alone is enough for the agent to
+ * remember earlier messages; screenshots/attachments are never needed
+ * for memory and are never bundled with it. Screenshots are off by
+ * default for every provider, local ones included.
  *
  * A provider label does not establish locality. The destination is
  * resolved from the actual configured address (custom Ollama / LM Studio
@@ -25,27 +29,37 @@
  */
 
 export type DataClass =
-  'goal' | 'messages' | 'prior-history' | 'observations' | 'tool-errors' | 'attachments' | 'screenshots' | 'memory';
+  | 'goal'
+  | 'messages'
+  | 'prior-history'
+  | 'observations'
+  | 'tool-errors'
+  | 'attachments'
+  | 'screenshots'
+  | 'profile'
+  | 'memory';
 
 /** The minimum categories a run cannot work without; shown locked on the card. */
 export const REQUIRED_CATEGORIES: readonly DataClass[] = ['goal', 'messages', 'observations', 'tool-errors'];
 
 /** Categories that need an explicit opt-in on the consent card, off by default. */
-export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots'];
+export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile'];
 
 /** Default grant lifetime: one run, at most thirty minutes. */
 export const CONSENT_DURATION_MS = 30 * 60_000;
 
 /**
- * A remembered grant ("Allow" on the card) has NO time expiry: it
- * persists until the user revokes it or the binding changes — provider,
- * model, resolved destination, endpoint configuration, exact data
- * categories or screenshot choice. The card appears only on first use
- * of a destination/model, on scope widening, on a binding change, or
- * after revocation. `expiresAt: 0` marks no expiry; a per-run grant
- * ("Allow once") keeps its thirty-minute expiry.
+ * Compromise (Akash, 2026-12-25): a remembered grant ("Allow" on the
+ * card) remains — the card appears only on first use of a
+ * destination/model, on scope widening, on a binding change, after
+ * revocation, or at expiry — BUT it now has a finite 30-day expiry,
+ * labelled with its expiry date and a revoke control. Expiry re-asks
+ * once. A per-run grant ("Allow once") keeps its thirty-minute expiry.
+ * Legacy no-expiry records (`expiresAt: 0`) are migrated to 30 days
+ * from their decision time, never kept indefinite.
  */
 export const NO_EXPIRY = 0;
+export const REMEMBERED_CONSENT_MS = 30 * 24 * 60 * 60_000;
 
 export interface Destination {
   /** Origin only, e.g. "https://api.example.com" — never credentials/path/query. */
@@ -68,7 +82,7 @@ export interface ProviderGrant {
   screenshotsAllowed: boolean;
   decidedAt: number;
   expiresAt: number;
-  /** True only for an explicit remembered "Allow" decision (no expiry). */
+  /** True only for an explicit remembered "Allow" decision (30-day expiry). */
   remembered?: boolean;
 }
 
@@ -209,7 +223,7 @@ export function consentChangeReasons(
   }
   const wantsScreenshots = request.screenshots === true || request.dataClasses.includes('screenshots');
   if (wantsScreenshots && !grant.screenshotsAllowed) reasons.push('screenshots-not-granted');
-  if (grant.expiresAt !== NO_EXPIRY && now >= grant.expiresAt) reasons.push('grant-expired');
+  if (grant.expiresAt === NO_EXPIRY || now >= grant.expiresAt) reasons.push('grant-expired');
   return reasons;
 }
 
@@ -281,7 +295,10 @@ export interface BuildProposalOptions {
 export function buildConsentProposal(options: BuildProposalOptions): ConsentProposal {
   const present = OPTIONAL_CATEGORIES.filter(c => (options.present ?? []).includes(c));
   const optional = OPTIONAL_CATEGORIES.filter(
-    c => c !== 'screenshots' || options.screenshotsOffered === true || present.includes('screenshots'),
+    c =>
+      (c !== 'screenshots' || options.screenshotsOffered === true || present.includes('screenshots')) &&
+      // The profile name is only offered when one is actually set.
+      (c !== 'profile' || present.includes('profile')),
   );
   return Object.freeze({
     providerId: options.providerId,
@@ -304,7 +321,7 @@ export type ConsentDecision =
       outcome: 'allow';
       categories: readonly DataClass[];
       screenshots: boolean;
-      /** Remember this exact scope until revoked or changed, not this run only. */
+      /** Remember this exact scope for 30 days (labelled expiry + revoke), not this run only. */
       remember?: boolean;
     }
   | { outcome: 'deny' };
@@ -360,7 +377,7 @@ export class ConsentGate {
       dataClasses: categories,
       screenshotsAllowed,
       decidedAt: now,
-      expiresAt: decision.remember ? NO_EXPIRY : now + proposal.durationMs,
+      expiresAt: decision.remember ? now + REMEMBERED_CONSENT_MS : now + proposal.durationMs,
       remembered: decision.remember === true,
     });
     this.#state = 'approved';
@@ -373,7 +390,22 @@ export class ConsentGate {
    * the gate stays undecided, so the card is shown before any release.
    */
   adopt(grant: ProviderGrant, now: number = Date.now()): boolean {
-    if (!grant.remembered || (grant.expiresAt !== NO_EXPIRY && now >= grant.expiresAt)) return false;
+    if (!grant.remembered || grant.expiresAt === NO_EXPIRY || now >= grant.expiresAt) return false;
+    this.#grant = grant;
+    this.#decidedAt = grant.decidedAt;
+    this.#state = 'approved';
+    return true;
+  }
+
+  /**
+   * Seeds the gate from a grant the user explicitly decided for this one
+   * conversation (the "Enable history for this conversation" card), held
+   * in worker memory only. It must still be unexpired; binding and scope
+   * are checked by the caller against the proposal, exactly as for a
+   * remembered grant. Never restored from storage.
+   */
+  adoptScoped(grant: ProviderGrant, now: number = Date.now()): boolean {
+    if (grant.expiresAt === NO_EXPIRY || now >= grant.expiresAt) return false;
     this.#grant = grant;
     this.#decidedAt = grant.decidedAt;
     this.#state = 'approved';
@@ -425,7 +457,12 @@ export class ConsentGate {
 // 'memory' and 'screenshots' are never grant categories (screenshots are
 // the separate screenshotsAllowed flag), so a stored record naming them
 // was not produced by a card decision and is dropped.
-const GRANTABLE_DATA_CLASSES: readonly DataClass[] = [...REQUIRED_CATEGORIES, 'prior-history', 'attachments'];
+const GRANTABLE_DATA_CLASSES: readonly DataClass[] = [
+  ...REQUIRED_CATEGORIES,
+  'prior-history',
+  'attachments',
+  'profile',
+];
 
 /**
  * Strictly validates a remembered grant read back from durable storage.
@@ -443,10 +480,13 @@ export function validateRememberedGrant(raw: unknown, now: number = Date.now()):
   if (typeof g.decidedAt !== 'number' || typeof g.expiresAt !== 'number') return null;
   if (!Number.isFinite(g.decidedAt) || !Number.isFinite(g.expiresAt)) return null;
   if (g.decidedAt > now) return null;
-  // No time expiry: expiresAt is NO_EXPIRY (0). A legacy finite expiry is
-  // accepted only while still in the future and normalized to no expiry;
-  // an already-expired legacy record is dropped.
-  if (g.expiresAt !== NO_EXPIRY && g.expiresAt <= now) return null;
+  // Finite expiry: a legacy no-expiry record (0) migrates to 30 days from
+  // its decision time; if that is already past, it is dropped and the
+  // card re-asks once. An already-expired record is dropped.
+  const expiresAt = g.expiresAt === NO_EXPIRY ? g.decidedAt + REMEMBERED_CONSENT_MS : g.expiresAt;
+  if (expiresAt <= now) return null;
+  // A remembered grant may never outlive the 30-day cap from its decision.
+  if (expiresAt > g.decidedAt + REMEMBERED_CONSENT_MS) return null;
   if (!Array.isArray(g.dataClasses) || !g.dataClasses.length) return null;
   const categories = g.dataClasses.filter(
     (c): c is DataClass => typeof c === 'string' && GRANTABLE_DATA_CLASSES.includes(c as DataClass),
@@ -476,7 +516,7 @@ export function validateRememberedGrant(raw: unknown, now: number = Date.now()):
     dataClasses: Object.freeze([...new Set(categories)]),
     screenshotsAllowed: g.screenshotsAllowed,
     decidedAt: g.decidedAt,
-    expiresAt: NO_EXPIRY,
+    expiresAt,
     remembered: true,
   });
 }
@@ -487,7 +527,10 @@ export function validateRememberedGrant(raw: unknown, now: number = Date.now()):
  * exactly. Optional categories the grant
  * does not name stay excluded from the payload (never widened), except
  * attachments present in this run — those were explicitly attached, so
- * silently dropping them would mislead; they ask again. Callers that
+ * silently dropping them would mislead; they ask again. A profile name
+ * newly present (set after the grant was remembered) is likewise a scope
+ * change: silently sending it would widen the grant, and silently
+ * dropping it would mislead, so it asks again too. Callers that
  * must send a present category (compaction needs prior history) pass
  * `requirePresent` so any uncovered present category asks again.
  */
@@ -510,11 +553,11 @@ export function rememberedGrantCovers(
     now,
   );
   if (reasons.length > 0) return false;
-  const uncovered = proposal.present.filter(
-    c => (c === 'screenshots' ? !grant.screenshotsAllowed : !grant.dataClasses.includes(c)),
+  const uncovered = proposal.present.filter(c =>
+    c === 'screenshots' ? !grant.screenshotsAllowed : !grant.dataClasses.includes(c),
   );
   if (options.requirePresent) return uncovered.length === 0;
-  return !uncovered.includes('attachments');
+  return !uncovered.includes('attachments') && !uncovered.includes('profile');
 }
 
 /**

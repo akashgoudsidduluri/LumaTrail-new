@@ -137,7 +137,7 @@ describe('generateDocument safety', () => {
       expect(out).not.toContain('a@b.example');
       expect(out).not.toContain('abcdefgh12345678');
       expect(out).toContain('[redacted:email]');
-      expect(out).toContain('token=redacted');
+      expect(out).not.toContain('token=');
     }
     expect(doc.stats.redactions.length).toBeGreaterThan(0);
     expect(doc.markdown).toContain('Redactions applied before generation:');

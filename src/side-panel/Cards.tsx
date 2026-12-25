@@ -321,6 +321,7 @@ const CONSENT_CATEGORIES: Record<string, MessageKey> = {
   'prior-history': 'card.consent.cat.prior-history',
   attachments: 'card.consent.cat.attachments',
   screenshots: 'card.consent.cat.screenshots',
+  profile: 'card.consent.cat.profile',
 };
 
 /**
@@ -353,6 +354,7 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
       {optional.length ? (
         <>
           <Line muted>{t('card.consent.optional')}</Line>
+          {optional.includes('prior-history') ? <Line muted>{t('card.consent.memoryHint')}</Line> : null}
           {optional.map(category => (
             <label key={category} className="flex items-center gap-2 text-sm">
               <input
@@ -368,7 +370,12 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
           ))}
         </>
       ) : null}
-      <Line muted>{t('card.consent.duration', { minutes: String(d.durationMinutes ?? 30) })}</Line>
+      <Line muted>
+        {t('card.consent.duration', {
+          minutes: String(d.durationMinutes ?? 30),
+          expiry: String(d.rememberedExpiresAt ?? ''),
+        })}
+      </Line>
       <Line muted>{t('card.consent.revoke')}</Line>
       <Buttons>
         <button

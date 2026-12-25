@@ -18,6 +18,8 @@
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
 import { panel } from './panel-chat';
+import { BUILD_ID } from '@src/lumatrail/build-id';
+import { isTerminalForRun, panelSettled } from '@src/lumatrail/evidence';
 
 defineCheck({
   name: 'eval-b-task',
@@ -52,6 +54,8 @@ defineCheck({
         defaultMode: 'ask',
         defaultModel: { providerId: 'antseed-proxy', model },
         allowRemoteScreenshots: false,
+        turnCap: 30,
+        maxSegments: 1,
         onboarded: true,
       },
     });
@@ -59,6 +63,10 @@ defineCheck({
     const started = Date.now();
     const rec: Record<string, unknown> = {
       id,
+      buildId: BUILD_ID,
+      turnCap: 30,
+      maxSegments: 1,
+      assisted: false,
       goal,
       steer: steer || undefined,
       model,
@@ -93,6 +101,9 @@ defineCheck({
 
       let settled = false;
       let lastStatus = '';
+      let observedRunId = '';
+      let terminalRunId = '';
+      let continuations = 0;
       let lastTranscript = '';
       let steerSent = false;
       while (Date.now() - started < budgetMs) {
@@ -107,6 +118,11 @@ defineCheck({
         if (!read) continue;
         lastStatus = read.status ?? '';
         lastTranscript = read.transcript ?? '';
+        const readAny = read as unknown as Record<string, unknown>;
+        if (readAny.buildId) rec.installedBuildId = readAny.buildId;
+        if (readAny.runId) observedRunId = String(readAny.runId);
+        rec.observedRunId = observedRunId;
+        rec.runStatus = readAny.runStatus ?? '';
         const lines = read.body.split('\n').map(l => l.trim());
         if (read.body.includes('Send to this model?') && lines.includes('Allow once')) {
           (rec.consentApprovals as string[]).push(
@@ -134,9 +150,13 @@ defineCheck({
         // Settled only when the panel status itself is terminal. A steer
         // starts a second segment, so an earlier "Worked for" row must not
         // settle the run while the status still says Working (B5 attempt 1).
-        const done =
-          (lastStatus === 'Done' || /^Stopped/.test(lastStatus)) &&
-          !/Thinking|Working|Waiting for you/.test(lastTranscript.split('\n').slice(-8).join('\n'));
+        // Terminal state for the observed run ID (Next-Phase §1): a
+        // "Worked for" row or model success text never settles the run.
+        const runStatus = String((read as unknown as Record<string, unknown>).runStatus ?? '');
+        const terminal =
+          isTerminalForRun({ runId: observedRunId, status: runStatus }, observedRunId) && !!observedRunId;
+        if (terminal) terminalRunId = observedRunId;
+        const done = terminal || panelSettled({ status: lastStatus, transcript: lastTranscript });
         // Mid-task steer: only while the run is still working, after the
         // agent has had time to apply the original constraints.
         if (steer && !steerSent && !done && Date.now() - started >= steerAfterMs) {
@@ -150,6 +170,18 @@ defineCheck({
           continue;
         }
         if (done && (!steer || steerSent)) {
+          // Explicit checkpoint continuation only when the caller asked
+          // for it: counted assisted, never a first pass.
+          const wantContinue = args.continueAfterCap === true && continuations === 0;
+          const capped = runStatus === 'capped' || /turn limit|Continue/i.test(lastTranscript.slice(-2000));
+          if (wantContinue && capped && lines.includes('Continue')) {
+            continuations++;
+            rec.assisted = true;
+            rec.continuations = continuations;
+            await panel(page.id!, 'click', { label: 'Continue' }).catch(() => undefined);
+            await sleep(1500);
+            continue;
+          }
           settled = true;
           break;
         }
@@ -159,6 +191,8 @@ defineCheck({
         }
       }
       rec.settled = settled;
+      rec.terminalRunId = terminalRunId;
+      rec.continuations = continuations;
       rec.steerSent = steer ? steerSent : undefined;
       rec.status = lastStatus;
       rec.durationMs = Date.now() - started;

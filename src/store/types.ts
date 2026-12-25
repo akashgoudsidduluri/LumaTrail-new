@@ -214,6 +214,10 @@ export interface PendingPrompt {
 export interface RunRecord {
   conversationId: string;
   runId: string;
+  /** Visible build ID that produced this run (attempt records). */
+  buildId?: string;
+  /** True when this run is an explicit checkpoint continuation (assisted). */
+  assisted?: boolean;
   leafEntryId: string | null;
   status: RunStatus;
   outcome?: 'success' | 'partial' | 'failed';

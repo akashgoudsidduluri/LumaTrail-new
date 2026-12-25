@@ -3,7 +3,7 @@
 // http://localhost:8787/__llm/v1, endpoint B http://127.0.0.1:8787/__llm/v1
 // (same fixture server, told apart by Host in /__llm/log).
 //
-// Scenarios: denial sends nothing; "Allow" (remembered, no time expiry)
+// Scenarios: denial sends nothing; "Allow" (remembered, 30-day expiry)
 // reaches A only and the next matching run shows no card; changing the
 // configured endpoint to B asks again and denial keeps B at zero; approving
 // B once reaches B (positive control); revoking mid-run stops further
@@ -95,7 +95,7 @@ defineCheck({
         loopbackFirstHop: card.includes('first hop'),
         categories: card.includes('Always sent:'),
         optionalOffByDefault: card.includes('Only if you check them'),
-        duration: card.includes('no time limit') && card.includes('Allow once'),
+        duration: card.includes('30 days') && card.includes('expires') && card.includes('Allow once'),
         revoke: card.includes('Revoke model access'),
       };
       report.image = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });

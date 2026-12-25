@@ -3,6 +3,7 @@ import { SettingsCard } from './SettingsCard';
 import { t } from '@src/ui/i18n';
 import { LICENCES } from './licences';
 import { websiteUrl } from '@src/ui/links';
+import { BUILD_ID } from '@src/lumatrail/build-id';
 
 export function AboutSection() {
   const manifest = chrome.runtime.getManifest();
@@ -11,6 +12,7 @@ export function AboutSection() {
       <h2 className="sr-only">{t('settings.nav.about')}</h2>
       <SettingsCard title="LumaTrail" className="flex flex-col gap-1">
         <p className="text-sm">{t('about.version', { version: manifest.version })}</p>
+        <p className="break-all text-sm text-nb-muted">Build: {BUILD_ID}</p>
         <p className="text-sm text-nb-muted">{t('about.license', { license: 'Apache-2.0' })}</p>
         <p className="text-sm text-nb-muted">
           Based on Nanobrowser (Apache-2.0), snapshot 09ffdf4. LumaTrail changes are listed in CHANGES.md.

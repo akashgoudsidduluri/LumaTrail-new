@@ -5,10 +5,15 @@
   No uninstall page/survey, no rating prompt, no tracking parameters.
 - **Model data flow.** Before any data is released to a model, a consent card
   names the provider, model and resolved destination, what is always sent
-  (your goal and messages, page observations, tool errors), and offers
-  earlier history, attachments and screenshots as unchecked opt-ins.
+  (your current goal and messages, page observations, tool errors), and
+  offers earlier conversation history, attachments, screenshots and your
+  profile name (if you set one) as unchecked opt-ins. Earlier messages
+  are sent only with history checked; history alone is enough for the
+  agent to remember them, and screenshots/attachments are never bundled
+  with it. When history is off the panel says so and offers one-tap
+  enable, which re-asks the card rather than widening a grant silently.
   "Allow" remembers that exact provider, model, destination and checked
-  boxes with no time limit, so matching runs do not ask again; "Allow
+  boxes for 30 days, so matching runs do not ask again; "Allow
   once" covers one run for up to 30 minutes. Remembered approvals are
   listed and revocable in Settings → Data → Privacy, and "Revoke model
   access" during a run also forgets them; Stop only stops the run.
@@ -42,7 +47,11 @@
   conversation or "delete everything" removes local records; exports you saved
   are your files.
 - **Memory** that the agent writes itself is off/not in this release; only
-  custom instructions you write in Settings are kept.
+  what you write in Settings → Memory is kept: your profile name and
+  custom instructions, stored locally, never inferred from chats or
+  pages. The profile name is sent only when its consent box is checked;
+  clear the field to erase it. Earlier messages are erased by deleting
+  their conversation.
 - **Permissions.** The agent needs broad access to act in your tabs
   (debugger, tabs, scripting, host access) — treat the development build as
   privileged and run it in a clean profile. The standalone reader asks only

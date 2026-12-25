@@ -3,7 +3,7 @@ import { createRememberedConsentStore } from '../consent-store';
 import {
   buildConsentProposal,
   ConsentGate,
-  NO_EXPIRY,
+  REMEMBERED_CONSENT_MS,
   validateRememberedGrant,
 } from '@src/lumatrail/provider-consent';
 import { REMEMBERED_CONSENT_KEY } from '@src/store/consent';
@@ -41,11 +41,11 @@ function rememberedGrant(extra: object = {}, decision: object = {}) {
   )!;
 }
 
-describe('remembered consent store (no time expiry)', () => {
-  it('decide(remember) has no expiry; per-run stays 30 minutes', () => {
+describe('remembered consent store (30-day expiry, compromise)', () => {
+  it('decide(remember) expires in 30 days; per-run stays 30 minutes', () => {
     const grant = rememberedGrant();
     expect(grant.remembered).toBe(true);
-    expect(grant.expiresAt).toBe(NO_EXPIRY);
+    expect(grant.expiresAt).toBe(NOW + REMEMBERED_CONSENT_MS);
     const gate = new ConsentGate();
     const runGrant = gate.decide(proposal(), { outcome: 'allow', categories: [], screenshots: false }, NOW)!;
     expect(runGrant.remembered).toBe(false);
@@ -64,15 +64,19 @@ describe('remembered consent store (no time expiry)', () => {
     expect(await store.find(proposal({ kind: 'ollama' }), { now: NOW })).toBeNull();
   });
 
-  it('no time expiry: grant still covers years later, until revoked or changed', async () => {
+  it('finite expiry: covers within 30 days, re-asks after; legacy no-expiry migrates', async () => {
     const storage = fakeStorage();
     const store = createRememberedConsentStore(storage);
     await store.save(rememberedGrant());
-    const yearsLater = NOW + 5 * 365 * 24 * 60 * 60_000;
-    expect(await store.find(proposal(), { now: yearsLater })).not.toBeNull();
-    expect(await store.list(yearsLater)).toHaveLength(1);
-    // Binding change still asks again, however old the grant is.
-    expect(await store.find(proposal({ model: 'model-z' }), { now: yearsLater })).toBeNull();
+    const day29 = NOW + 29 * 24 * 60 * 60_000;
+    const day31 = NOW + 31 * 24 * 60 * 60_000;
+    expect(await store.find(proposal(), { now: day29 })).not.toBeNull();
+    expect(await store.find(proposal(), { now: day31 })).toBeNull();
+    expect(await store.list(day31)).toHaveLength(0);
+    // Legacy expiresAt:0 record migrates to decidedAt+30d, never indefinite.
+    const legacy = { ...rememberedGrant(), expiresAt: 0, dataClasses: [...rememberedGrant().dataClasses] };
+    expect(validateRememberedGrant(legacy, day29)?.expiresAt).toBe(NOW + REMEMBERED_CONSENT_MS);
+    expect(validateRememberedGrant(legacy, day31)).toBeNull();
   });
 
   it('revoke deletes the grant; the next proposal asks again', async () => {
@@ -135,14 +139,14 @@ describe('remembered consent store (no time expiry)', () => {
     expect(validateRememberedGrant({ ...good, decidedAt: NOW + 1000 }, NOW)).toBeNull();
   });
 
-  it('adopt seeds a fresh gate from a remembered grant at any later time', () => {
+  it('adopt seeds a fresh gate within 30 days, refuses after expiry', () => {
     const grant = rememberedGrant();
     const gate = new ConsentGate();
     expect(gate.adopt(grant, NOW + 1000)).toBe(true);
     expect(gate.state).toBe('approved');
-    const yearsLater = new ConsentGate();
-    expect(yearsLater.adopt(grant, NOW + 5 * 365 * 24 * 60 * 60_000)).toBe(true);
-    expect(yearsLater.state).toBe('approved');
+    const expired = new ConsentGate();
+    expect(expired.adopt(grant, NOW + REMEMBERED_CONSENT_MS + 1)).toBe(false);
+    expect(expired.state).toBe('undecided');
     const perRun = new ConsentGate().decide(
       proposal(),
       { outcome: 'allow', categories: [], screenshots: false },

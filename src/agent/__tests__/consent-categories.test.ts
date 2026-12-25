@@ -126,3 +126,35 @@ describe('toModelMessages: unapproved categories left out of the request', () =>
     expect(wire).toContain('BBBB');
   });
 });
+
+describe('memory UX: history stays opt-in, plain earlier text included', () => {
+  it('earlier plain chat text makes prior-history present for the card', () => {
+    seq = 0;
+    const entries = [
+      entry('user', [{ type: 'text', text: 'this is Akash' }]),
+      entry('assistant', [{ type: 'text', text: 'Hello Akash' }]),
+      entry('user', [{ type: 'text', text: 'what is my name' }]),
+    ];
+    expect(presentOptional(entries, entries[2].id)).toEqual(['prior-history']);
+  });
+
+  it('history off: earlier name is not sent; history on: it is, with no attachments/screenshots', () => {
+    seq = 0;
+    const entries = [
+      entry('user', [{ type: 'text', text: 'this is Akash' }]),
+      entry('assistant', [{ type: 'text', text: 'Hello Akash' }]),
+      entry('user', [{ type: 'text', text: 'what is my name' }]),
+    ];
+    const off = JSON.stringify(
+      toModelMessages(entries, { vision: true, exclude: new Set(['prior-history']), sinceEntryId: entries[2].id }),
+    );
+    expect(off).not.toContain('Akash');
+    expect(off).toContain('what is my name');
+    const on = JSON.stringify(toModelMessages(entries, { vision: true, sinceEntryId: entries[2].id }));
+    expect(on).toContain('this is Akash');
+    const categories = classifyBranch(entries, { sinceEntryId: entries[2].id });
+    expect(categories).toContain('prior-history');
+    expect(categories).not.toContain('attachments');
+    expect(categories).not.toContain('screenshots');
+  });
+});

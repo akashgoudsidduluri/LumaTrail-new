@@ -16,7 +16,7 @@ export interface ConsentStorage {
 }
 
 export interface RememberedConsentStore {
-  /** Valid remembered grants (malformed pruned; no time expiry). */
+  /** Valid remembered grants (malformed pruned; 30-day expiry). */
   list(now?: number): Promise<ProviderGrant[]>;
   /** The remembered grant covering this proposal, or null to ask again. */
   find(

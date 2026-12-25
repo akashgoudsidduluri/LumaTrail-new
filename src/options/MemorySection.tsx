@@ -1,5 +1,7 @@
-// Settings → Memory: what the agent keeps across conversations. In the first release that is the custom instructions
-// the user writes; saved memory that the agent writes is for later.
+// Settings → Memory: what the agent keeps across conversations. That is only what the user writes here — the
+// profile name and the custom instructions. Nothing is inferred from chat or pages, and the agent cannot write
+// either field. Earlier messages in a conversation are sent only when the consent card's history box is
+// checked; deleting the conversation erases them.
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
 import { CUSTOM_INSTRUCTIONS_MAX } from '@src/store/types';
@@ -53,10 +55,55 @@ function CustomInstructions() {
   );
 }
 
+/**
+ * The profile name: typed by the user, stored locally in settings, and
+ * sent to a model only when a run's consent card has the profile box
+ * checked. Clear the field to erase it; it is never inferred.
+ */
+function ProfileName() {
+  const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const value = draft ?? settings.profileName;
+  const save = (text: string) => {
+    clearTimeout(timer.current);
+    void settingsStorage.set(s => ({ ...s, profileName: text.trim() })).then(() => setSaved(true));
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return (
+    <SettingsCard
+      title={t('agent.profileName')}
+      description={t('agent.profileNameHint')}
+      className="flex flex-col gap-2">
+      <input
+        aria-label={t('agent.profileName')}
+        value={value}
+        maxLength={100}
+        placeholder={t('agent.profileNamePlaceholder')}
+        className="rounded-lg border border-nb-border bg-nb-bg px-3 py-2 text-[15px] leading-relaxed focus:border-nb-accent focus:outline-none focus:ring-2 focus:ring-nb-accent/25"
+        onChange={e => {
+          const text = e.target.value;
+          setDraft(text);
+          setSaved(false);
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => save(text), 600);
+        }}
+        onBlur={() => draft !== null && draft.trim() !== settings.profileName && save(draft)}
+      />
+      <p className="text-sm text-nb-muted">
+        {t('agent.profileNameErase')}
+        {saved && draft !== null && draft.trim() === settings.profileName ? ` · ${t('agent.instructionsSaved')}` : ''}
+      </p>
+    </SettingsCard>
+  );
+}
+
 export function MemorySection() {
   return (
     <div className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.memory')}</h2>
+      <ProfileName />
       <CustomInstructions />
     </div>
   );

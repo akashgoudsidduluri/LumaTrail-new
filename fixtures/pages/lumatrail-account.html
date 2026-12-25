@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Next-Phase account-vs-cart fixture (synthetic, local only):
+     Add to cart must not prompt; Change email (account change) must. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Account fixture (simulation)</title>
+  </head>
+  <body>
+    <h1>Account fixture</h1>
+    <p id="cart">Cart: 0</p>
+    <button id="cart-add" type="button">Add to cart</button>
+    <form id="account">
+      <label>Email <input type="email" aria-label="Email" value="synthetic@example.test" /></label>
+      <button id="change-email" type="submit">Change email</button>
+    </form>
+    <p id="status">Unchanged</p>
+    <script>
+      let n = 0;
+      document.querySelector('#cart-add').addEventListener('click', () => {
+        n += 1;
+        document.querySelector('#cart').textContent = 'Cart: ' + n;
+      });
+      document.querySelector('#account').addEventListener('submit', e => {
+        e.preventDefault();
+        document.querySelector('#status').textContent = 'Email changed';
+      });
+    </script>
+  </body>
+</html>

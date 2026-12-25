@@ -57,6 +57,13 @@ export type PanelCommand =
   | { type: 'stop' | 'resume' | 'continue'; conversationId: string }
   /** Revoke the run's model consent at once; the run stops and nothing more is sent. */
   | { type: 'revoke-consent'; conversationId: string }
+  /**
+   * "Enable history for this conversation": re-asks the consent card with
+   * earlier history present, so the user explicitly decides the scope.
+   * Never widens a grant silently, and never bundles screenshots or
+   * attachments with history.
+   */
+  | { type: 'enable-history'; conversationId: string }
   | { type: 'answer'; promptId: string; answer: unknown }
   | { type: 'edit' | 'restart'; conversationId: string; entryId: string; text?: string }
   | { type: 'retry'; conversationId: string }
@@ -194,7 +201,7 @@ export type AgentEvent =
 export type PanelEventBody =
   | AgentEvent
   /** `startedAt`: when the conversation's latest run began, for the activity block's elapsed time. */
-  | { type: 'run_status'; status: RunStatus; reason?: string; startedAt?: string }
+  | { type: 'run_status'; status: RunStatus; reason?: string; startedAt?: string; runId?: string; buildId?: string }
   /** The conversation's record changed: title, mode. */
   | { type: 'conversation'; conversation: Conversation }
   /** The conversation's live model and effort changed. */
@@ -215,8 +222,16 @@ export type PanelEventBody =
       streaming?: { id: string; text: string };
       /** The live pair from `storage.session`; absent when there is none and the panel makes one. */
       live?: LivePair;
+      /** Earlier history is off for this conversation (see consent_scope). */
+      historyOff?: boolean;
     }
   | { type: 'queue'; items: QueuedMessage[]; returned?: QueuedMessage[] }
+  /**
+   * Earlier conversation history is not in the current/last grant while
+   * earlier messages exist: the panel shows why the agent will not
+   * remember them, with the one-tap enable that re-asks consent.
+   */
+  | { type: 'consent_scope'; historyOff: boolean }
   | { type: 'usage'; turn: Usage; total: Usage }
   | { type: 'history'; items: ConversationSummary[] }
   | { type: 'tabs'; tabs: ScopeTab[] }

@@ -38,6 +38,13 @@ describe('createStorage', () => {
     expect(mergeSettings({ turnCap: 7 }).turnCap).toBe(7);
     expect(mergeSettings({ turnCap: 7 }).defaultMode).toBe('ask');
   });
+
+  it('profile name defaults empty, keeps a stored name, and drops a malformed one', () => {
+    expect(DEFAULT_SETTINGS.profileName).toBe('');
+    expect(mergeSettings({}).profileName).toBe('');
+    expect(mergeSettings({ profileName: 'Akash' }).profileName).toBe('Akash');
+    expect(mergeSettings({ profileName: 42 as unknown as string }).profileName).toBe('');
+  });
 });
 
 describe('decideWrite: the mode and the site rule', () => {

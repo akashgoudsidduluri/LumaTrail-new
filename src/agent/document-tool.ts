@@ -19,6 +19,7 @@ export const CREATE_BRIEF_TOOL: AgentTool = {
     'Use this instead of save_file whenever the user asks for a brief, report or summary with citations. ' +
     'Supply only sources you actually visited: each source needs its real title, its URL exactly as visited, and a short exact excerpt quoted from the page. ' +
     'Every factual claim must cite the source id(s) that support it; a claim with no source is labelled Unverified in the file. ' +
+    'Claim numbers/currency/location/item are checked against the exact excerpt; mismatches are labelled, missing fields unknown. ' +
     'Keep it to about one page: a few short sections, concise claims. Nothing is saved until the user approves the preview.',
   parameters: {
     type: 'object',
@@ -46,6 +47,17 @@ export const CREATE_BRIEF_TOOL: AgentTool = {
                     items: { type: 'string' },
                     description: 'Ids of the supplied sources that support this claim',
                   },
+                  unit: {
+                    type: 'string',
+                    description: 'Unit of any number in the claim, exactly as observed; omit if unknown',
+                  },
+                  variant: { type: 'string', description: 'Product/model variant the claim is about; omit if unknown' },
+                  date: { type: 'string', description: 'Date the claim applies to, as observed; omit if unknown' },
+                  location: {
+                    type: 'string',
+                    description: 'Location the claim applies to, as observed; omit if unknown',
+                  },
+                  item: { type: 'string', description: 'Exact item the claim is about; omit if unknown' },
                 },
                 required: ['text', 'sourceIds'],
                 additionalProperties: false,
@@ -142,7 +154,7 @@ export function checkBrief(args: Record<string, unknown>): BriefCheck {
   for (const rawSection of args.sections as Array<Record<string, unknown>>) {
     const heading = text(rawSection?.heading, 160) || 'Findings';
     const rawClaims = Array.isArray(rawSection?.claims) ? (rawSection.claims as Array<Record<string, unknown>>) : [];
-    const sectionClaims: Array<{ text: string; sourceIds: string[] }> = [];
+    const sectionClaims: NonNullable<DocumentInput['sections']>[number]['claims'] = [];
     for (const rawClaim of rawClaims) {
       const claimText = text(rawClaim?.text, MAX_CLAIM);
       if (!claimText) continue;
@@ -158,7 +170,15 @@ export function checkBrief(args: Record<string, unknown>): BriefCheck {
       }
       claims += 1;
       if (sourceIds.length) sourced += 1;
-      sectionClaims.push({ text: claimText, sourceIds });
+      sectionClaims.push({
+        text: claimText,
+        sourceIds,
+        unit: text(rawClaim?.unit, 80) || undefined,
+        variant: text(rawClaim?.variant, 120) || undefined,
+        date: text(rawClaim?.date, 80) || undefined,
+        location: text(rawClaim?.location, 120) || undefined,
+        item: text(rawClaim?.item, 160) || undefined,
+      });
     }
     if (sectionClaims.length) sections.push({ heading, claims: sectionClaims });
   }

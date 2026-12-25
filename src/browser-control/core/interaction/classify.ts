@@ -85,6 +85,35 @@ export function isCartAdd(name: string): boolean {
 }
 
 /** Checkout navigation ("Proceed to Buy", "Checkout"): approval card, not payment handover. Placing/paying stays pay. */
+/** Account changes: approval by default (compromise rule), mouse and keyboard alike.
+ * Cart/selection stay ungated; these never do, even as a shortcut intent. */
+export const ACCOUNT_WORDS = vocabulary(
+  [
+    'change email',
+    'change password',
+    'update email',
+    'update password',
+    'change address',
+    'update address',
+    'change phone',
+    'update phone',
+    'change name',
+    'update profile',
+    'save profile',
+    'account settings',
+    'security settings',
+    'two-factor',
+    'two factor',
+    'enable 2fa',
+    'disable 2fa',
+    'add payment method',
+    'remove payment method',
+    'change plan',
+    'upgrade plan',
+    'downgrade plan',
+  ],
+  ['修改邮箱', '修改密码', '账户设置'],
+);
 export const CHECKOUT_NAV =
   /^(?:proceed to (?:buy|checkout|check out)|go to checkout|checkout|check out|continue to checkout)\b/i;
 /** Reversible selection controls: ticking a cart row ("Select … for checkout"), quantity, options. No card. */
@@ -141,6 +170,8 @@ export interface Classification {
 }
 
 function byName(name: string, money: string, url?: string): Classification | null {
+  if (ACCOUNT_WORDS.test(name))
+    return { category: 'submit', reason: `the name ${quote(name)} is an account change (approval by default)` };
   if (CHECKOUT_NAV.test(name.trim()))
     return { category: 'submit', reason: `the name ${quote(name)} is checkout navigation (approval, not payment)` };
   if (PAY_WORDS.test(name)) return { category: 'pay', reason: `the name ${quote(name)} is payment vocabulary` };
@@ -198,6 +229,8 @@ export function classify(input: ClassifyInput): Classification {
     };
   }
   if (isCartAdd(name)) return { category: null, reason: 'add to cart is reversible; no approval needed' };
+  if (ACCOUNT_WORDS.test(name))
+    return { category: 'submit', reason: `the name ${quote(name)} is an account change (approval by default)` };
   if (isSelection(input)) return { category: null, reason: 'selection/quantity is reversible; no approval needed' };
   const named = byName(name, facts.money, input.url);
   if (named) return named;

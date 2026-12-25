@@ -1,4 +1,4 @@
-// Remembered model-consent grants ("Allow", until revoked or changed) in
+// Remembered model-consent grants ("Allow", 30-day expiry, until revoked/changed/expired) in
 // chrome.storage.local. Records hold no content, credentials or private
 // data — provider/model/origin/endpoint/categories/expiry only. The
 // worker validates every record strictly before trusting it

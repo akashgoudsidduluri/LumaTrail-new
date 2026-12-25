@@ -39,11 +39,17 @@ import type { Observation, PartialSummaryInput } from './budget-synthesis';
 import { blockedNote, detectBlockedPage } from './blocked-page';
 import { checkpointDue, describeProgress, madeProgress, ProgressTracker, resolveSegmentPlan } from './segments';
 import type { SegmentOptions, SegmentPlan } from './segments';
-import { guardSummary, hasTruncationMarker, identityRefusal, refLabelsFrom } from './claim-guard';
-import type { ObservedText } from './claim-guard';
 import { ConsentRequiredError, SilentFallbackError } from '../lumatrail/provider-consent';
 import type { DataClass } from '../lumatrail/provider-consent';
 import { classifyBranch } from './consent-categories';
+import {
+  guardSummary,
+  hasTruncationMarker,
+  identityRefusal,
+  refLabelsFrom,
+  RepeatTracker,
+} from '../lumatrail/evidence';
+import type { ObservedText } from '../lumatrail/evidence';
 import type { ConsentCallInfo, ConsentScope } from './consent-categories';
 
 /**
@@ -148,6 +154,10 @@ export interface LoopEnd {
   summary?: string;
   usage: Usage;
   turns: number;
+  /** Repeated identical observations seen in this run (stall signal). */
+  repeats?: number;
+  /** Actual tool calls dispatched in this run. */
+  toolCalls?: number;
   /** Segments the run used (1 = finished inside the first segment). */
   segments?: number;
   checkpoints?: CheckpointRecord[];
@@ -224,18 +234,18 @@ export class AgentLoop {
   #turns = 0;
   /** What tool results actually showed, for the budget-end partial answer. */
   #observations: Observation[] = [];
+  /** Full observed texts + source URL/time, for the claim guard (Next-Phase §2). */
+  #observedTexts: ObservedText[] = [];
+  #refLabels = new Map<string, string>();
+  #userText = '';
+  #repeatTracker = new RepeatTracker();
+  #repeatNudge: string | null = null;
   /** The segment plan and where the run is in it (BUG-01). */
   readonly plan: SegmentPlan;
   #segment = 1;
   #progress = new ProgressTracker();
   #checkpoints: CheckpointRecord[] = [];
-  /** Result texts the model saw, for the claim guard (BUG-05). Bounded. */
-  #observedCorpus: ObservedText[] = [];
   #truncatedSeen = false;
-  /** Everything the user supplied: messages, steering, ask_user answers. */
-  #userText = '';
-  /** Ref → outline line last seen, for the identity form guard. */
-  #refLabels = new Map<string, string>();
   /** Blocked pages already handed over, by tab+kind+site, until one clears. */
   #blockedClaims = new Set<string>();
   #toolNames: Set<string>;
@@ -471,9 +481,18 @@ export class AgentLoop {
 
   async prepareRequest(): Promise<Request> {
     const branch = await activeBranch(this.options.conversationId);
+    this.#userText = branch
+      .filter(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)
+      .flatMap(e => (e.type === 'message' ? e.message.parts : []))
+      .filter(part => part.type === 'text')
+      .map(part => (part as { text: string }).text)
+      .join('\n');
     const scope = this.options.consentScope?.();
     const messages = this.transformContext(this.#messages(branch));
     const categories = classifyBranch(branch, { sinceEntryId: scope?.sinceEntryId, exclude: scope?.exclude });
+    // The profile name rides in the system prompt, not the branch; name its
+    // category so the dispatch check compares it against the grant.
+    if (scope?.profile && !categories.includes('profile')) categories.push('profile');
     const tools = this.options.tools;
     const chars =
       contextChars(messages, this.options.system) +
@@ -666,19 +685,16 @@ export class AgentLoop {
       return { call, kind, isError: true, text: `error: ${call.toolName} is not available in this run.` };
     }
     const args = (call.input ?? {}) as Record<string, unknown>;
-    // Invented identity values never reach a page (BUG-05): a pincode,
-    // email, phone, name or address the user did not supply is refused
-    // here, before dispatch, with ask_user as the way forward.
-    if (call.toolName === 'set' || call.toolName === 'type' || call.toolName === 'fill_form') {
-      const refusalText = identityRefusal({
-        tool: call.toolName,
-        args,
-        refLabels: this.#refLabels,
-        userText: this.#userText,
-        observedText: this.#observedCorpus.map(o => o.text).join('\n'),
-      });
-      if (refusalText) return { call, kind, isError: true, text: refusalText };
-    }
+    // Invented identity values (pincode/email/phone/name…) are refused:
+    // ask the user or stop, never guess (OUR-B2).
+    const identity = identityRefusal({
+      tool: call.toolName,
+      args,
+      refLabels: this.#refLabels,
+      userText: this.#userText,
+      observedText: this.#observedTexts.map(o => o.text).join('\n'),
+    });
+    if (identity) return { call, kind, isError: true, text: identity };
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -688,12 +704,26 @@ export class AgentLoop {
     return null;
   }
 
-  /**
-   * Records what a result showed: the budget-end partial answer, segment
-   * progress, and the claim guard's observed corpus (the text the model
-   * actually saw, after the result cap).
-   */
+  /** Records what a result showed, for the budget-end partial answer. */
   #observe(tool: string, result: Result | undefined, ok: boolean, text?: string): void {
+    if (text) {
+      refLabelsFrom(text, this.#refLabels);
+      this.#observedTexts = [
+        ...this.#observedTexts.slice(-59),
+        {
+          text: text.slice(0, 20000),
+          ...(result?.page?.url ? { url: result.page.url, site: siteOf(result.page.url) } : {}),
+          ...(result?.page?.title ? { title: result.page.title } : {}),
+          capturedAt: (this.options.now?.() ?? new Date()).toISOString(),
+        },
+      ];
+      const repeatCount = this.#repeatTracker.record(text);
+      if (this.#repeatTracker.shouldNudge(text, repeatCount)) {
+        this.#repeatNudge =
+          `this exact observation has now been seen ${repeatCount} times; the read is stalled. ` +
+          'Change strategy: use a different tool, page, query or filter, or finish partial with what is verified. Do not re-read the same state.';
+      }
+    }
     const detail = result?.error
       ? result.error.code
       : result?.receipt
@@ -719,21 +749,13 @@ export class AgentLoop {
       effect: result?.receipt?.effect.verdict,
       text,
     });
-    if (text) {
-      if (hasTruncationMarker(text)) this.#truncatedSeen = true;
-      refLabelsFrom(text, this.#refLabels);
-      // Bounded corpus: the newest 60 results, each already result-capped.
-      this.#observedCorpus = [
-        ...this.#observedCorpus.slice(-59),
-        { text, ...(site ? { site } : {}), ...(result?.page?.title ? { title: result.page.title } : {}) },
-      ];
-    }
+    if (text && hasTruncationMarker(text)) this.#truncatedSeen = true;
   }
 
   /** The claim guard over a draft final answer (BUG-05). */
   #guardDraft(summary: string): { text: string; unverified: number } {
     const guarded = guardSummary(summary, {
-      observed: this.#observedCorpus,
+      observed: this.#observedTexts,
       userText: this.#userText,
       truncated: this.#truncatedSeen,
       now: this.options.now?.() ?? new Date(),
@@ -866,6 +888,10 @@ export class AgentLoop {
       this.#observe(outcome.call.toolName, outcome.result, !outcome.isError, text);
       // The user's own answer is user-supplied data for the guards.
       if (outcome.call.toolName === 'ask_user' && !outcome.isError) this.#userText += `\n${text}`;
+    }
+    if (this.#repeatNudge) {
+      notes.push(note(this.#repeatNudge));
+      this.#repeatNudge = null;
     }
     // A nudge is the extension's own line on the result that caused it, outside any boundary.
     return { ...outcome, ...(image ? { image } : {}), text: [text, ...notes].join('\n') };
@@ -1016,6 +1042,11 @@ export class AgentLoop {
     for (const d of this.#debt) if (d.state === 'open' && !open.has(d.tabId)) d.state = 'unverifiable';
   }
 
+  /** Claim-guard a draft final answer against what this run observed. */
+  #guard(text: string): string {
+    return text.trim() ? this.#guardDraft(text).text : text;
+  }
+
   /** Accepts or refuses done: success is refused while debt is left. */
   async #judgeDone(call: ToolCallRequest, kind: ToolKind, args: Record<string, unknown>): Promise<CallOutcome> {
     const outcomeArg = (['success', 'partial', 'failed'] as const).find(o => o === args.outcome) ?? 'partial';
@@ -1026,7 +1057,13 @@ export class AgentLoop {
       this.#doneRefusals++;
       if (this.#doneRefusals >= 2) {
         // Refused twice in a row: the run ends as partial, with the agent's summary.
-        return { call, kind, text: refusal(open), isError: true, done: { outcome: 'partial', summary } };
+        return {
+          call,
+          kind,
+          text: refusal(open),
+          isError: true,
+          done: { outcome: 'partial', summary: this.#guard(summary) },
+        };
       }
       return { call, kind, text: refusal(open), isError: true };
     }
@@ -1351,6 +1388,8 @@ export class AgentLoop {
     return {
       usage: this.#usage,
       turns: this.#turns,
+      repeats: this.#repeatTracker.repeats,
+      toolCalls: this.budget.toolCallsUsed,
       segments: this.#segment,
       checkpoints: this.checkpoints,
       ...end,

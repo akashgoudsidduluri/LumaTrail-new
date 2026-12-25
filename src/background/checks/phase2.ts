@@ -155,7 +155,7 @@ defineCheck({
         .catch(() => 'unreadable');
       const report = {
         unverifiedLabel: done.body.includes('Unverified — not in any observed result') && done.body.includes('₹44,999'),
-        completenessCaveat: done.body.includes('this list may be incomplete'),
+        completenessCaveat: done.body.includes('Partial coverage') || done.body.includes('this list may be incomplete'),
         pincodeNotEntered: pincodeValue === '',
         pincodeValue,
         image: await chrome.tabs.captureVisibleTab((await chrome.tabs.get(viewId)).windowId, { format: 'png' }),

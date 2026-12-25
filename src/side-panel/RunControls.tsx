@@ -56,6 +56,25 @@ function Bar({ text, children }: { text: string; children: React.ReactNode }) {
   );
 }
 
+/**
+ * Earlier history is off for this conversation: say plainly that earlier
+ * messages will not be remembered, and offer the one-tap enable, which
+ * re-asks the consent card (history alone; screenshots and attachments
+ * are not needed for memory and stay off unless checked there).
+ */
+export function HistoryOffBanner({ onEnable, onDismiss }: { onEnable: () => void; onDismiss: () => void }) {
+  return (
+    <Bar text={t('run.historyOff')}>
+      <button type="button" className={button} onClick={onEnable}>
+        {t('run.enableHistory')}
+      </button>
+      <button type="button" className={button} aria-label={t('run.dismissHistoryOff')} onClick={onDismiss}>
+        ×
+      </button>
+    </Bar>
+  );
+}
+
 export function QueueList({
   items,
   onEdit,

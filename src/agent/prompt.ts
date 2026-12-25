@@ -8,6 +8,12 @@ export interface PromptOptions {
   tools?: string[];
   /** The user's custom instructions; at most CUSTOM_INSTRUCTIONS_MAX characters are sent. */
   customInstructions?: string;
+  /**
+   * The user's profile name / preferred address. The caller passes it only
+   * when the run's consent grant includes the 'profile' category; without
+   * that grant it must not reach the prompt at all.
+   */
+  profileName?: string;
 }
 
 /** The contract for untrusted content. */
@@ -36,10 +42,16 @@ function languageRule(responseLanguage?: string): string {
     : "Answer in the language of the user's message.";
 }
 
+function profileLine(profileName?: string): string | null {
+  const name = profileName?.trim().slice(0, 100).trim();
+  return name ? `The user's name / preferred address is ${name}.` : null;
+}
+
 export function chatSystemPrompt(options: PromptOptions = {}): string {
   return [
     "You are LumaTrail, an assistant that works in the user's browser, in a side panel beside the page.",
     'Answer clearly and briefly. Use Markdown where it helps.',
+    ...(profileLine(options.profileName) ? [profileLine(options.profileName)!] : []),
     languageRule(options.responseLanguage),
   ].join('\n');
 }
@@ -61,12 +73,11 @@ const ROLE = `You are LumaTrail, an agent that works in the user's own Chrome, i
 - Sliders: read value/limits, bounded steps, re-read; stop if unmoved or wrong way.
 - Dropdowns: expand, observe, choose that control's popup option, verify value + popup closed; scroll popup bounded if unrendered.
 - Virtualized lists render a window only; the notice states shown/total. Scroll bounded, re-observe, deduplicate; report partial coverage honestly.
-- Shopping: compare from the results grid, not full-page reads; skip sponsored/carousel (refs churn — direct product link early). Reserve turns for write + verify. Add-to-cart and cart selection/quantity need no approval; Proceed-to-checkout asks approval; place-order/payment is the user's step. Checkout prep: uncheck unwanted rows first, verify subtotal, one snapshot per state change. OBSCURED: layer centres/safe-dismisses/flyout-dismisses non-modal overlays; never force-click or shortcut-bypass a gated action.
+- Shopping: compare from results grid; skip sponsored/carousel, direct product link early; reserve turns for write+verify. Cart/selection/quantity: no approval; Proceed-to-checkout: approval; order/payment: user's step. Uncheck unwanted rows, verify subtotal, one snapshot per change. OBSCURED: layer centres/safe-dismisses overlays; never force-click/shortcut-bypass gated actions.
 - Canvas/unlabeled controls: never guess/click by position; screenshot if permitted, else ask_user takeover.
 - Dispatched ≠ worked: verify expected state before claiming success; uncertain writes reconcile by reading, never repeat.
 - A reply without a tool call ends the run: never reply only to say what you will do next; make the call.
-- Long tasks run in segments: at a checkpoint keep going from its state; don't restart, repeat steps, or re-observe the same page.
-- Reporting, never invent: prices/amounts/list entries only from results observed this run (quote excerpt or name site; else label "unverified"); a cut/partial observation means lists may be incomplete, say so; never invent pincode/address/name/email/phone for a form (ask_user or stop); times from the <browser-state> clock.`;
+- Evidence, never invent: claims only from pages observed this run, source named, else "unknown"/"unverified"; partial lists say coverage; never invent postal code/email/phone/name/address — ask_user or stop; times from clock. Repeated observation: change strategy. Segments: continue from checkpoint state.`;
 
 const PERMISSIONS = `## What the user decides
 
@@ -108,6 +119,8 @@ function toolGuide(tools: string[]): string {
 /** The agent's prompt. */
 export function agentSystemPrompt(options: PromptOptions = {}): string {
   const sections = [ROLE, CONTRACT, PERMISSIONS, toolGuide(options.tools ?? [])];
+  const profile = profileLine(options.profileName);
+  if (profile) sections.push(`## The user\n\n${profile}`);
   const custom = options.customInstructions?.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX).trim();
   if (custom) {
     // The user's own words, from Settings → Memory; no tool writes them.

@@ -17,6 +17,8 @@ export interface Settings {
   /** The effort for new conversations on a model that reasons; the latest choice in a picker. */
   reasoning: ReasoningEffort;
   turnCap: number;
+  /** Segmented continuation segments (1 = baseline single segment; max 3). >1 counts assisted. */
+  maxSegments: number;
   /** Custom instructions; at most CUSTOM_INSTRUCTIONS_MAX characters reach the prompt. */
   customInstructions: string;
   theme: Theme;
@@ -40,6 +42,13 @@ export interface Settings {
   pageBorder: boolean;
   /** Allow screenshots to be sent to a remote (non-localhost) model. Off by default. */
   allowRemoteScreenshots: boolean;
+  /**
+   * The user's name / how to address them, typed by the user in Settings.
+   * Stored locally only; sent to a model only when the run's consent grant
+   * includes the 'profile' category. Never inferred from chat or pages.
+   * Empty means no profile name.
+   */
+  profileName: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -47,6 +56,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModel: null,
   reasoning: 'medium',
   turnCap: 30,
+  maxSegments: 3,
   customInstructions: '',
   theme: 'system',
   uiLanguage: 'auto',
@@ -60,17 +70,22 @@ export const DEFAULT_SETTINGS: Settings = {
   analyticsStats: false,
   pageBorder: true,
   allowRemoteScreenshots: false,
+  profileName: '',
 };
 
 /** Stored settings over the defaults, so a field added later has its default. */
 export function mergeSettings(stored: unknown): Settings {
   // LumaTrail hard-disables analytics: stored values can never re-enable it.
-  return {
+  const merged = {
     ...DEFAULT_SETTINGS,
     ...(stored && typeof stored === 'object' ? (stored as Partial<Settings>) : {}),
     analyticsPing: false,
     analyticsStats: false,
   };
+  // A malformed stored profile name reads as no name, never as something sent.
+  if (typeof merged.profileName !== 'string') merged.profileName = '';
+  merged.maxSegments = Math.max(1, Math.min(3, Math.floor(Number(merged.maxSegments) || 3)));
+  return merged;
 }
 
 export const settingsStorage = createStorage<Settings>('nb.settings', DEFAULT_SETTINGS, {

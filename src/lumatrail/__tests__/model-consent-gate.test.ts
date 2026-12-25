@@ -276,7 +276,7 @@ describe('two controlled endpoints: A approved, B receives none (§C2)', () => {
   });
 });
 
-describe('remembered grant (no expiry): two endpoints rerun', () => {
+describe('remembered grant (30-day expiry): two endpoints rerun', () => {
   it('remembered A covers a later run; B and scope changes stay blocked, B receives none', async () => {
     const decidedAt = Date.now();
     const first = new ConsentGate();
@@ -301,9 +301,7 @@ describe('remembered grant (no expiry): two endpoints rerun', () => {
     expect(a.log.length - before.a).toBe(1);
     expect(b.log.length - before.b).toBe(0);
     // Changed destination and widened scope are blocked before release.
-    await expect(send(later, requestFor(b.baseUrl), decidedAt + 1000)).rejects.toBeInstanceOf(
-      ConsentRequiredError,
-    );
+    await expect(send(later, requestFor(b.baseUrl), decidedAt + 1000)).rejects.toBeInstanceOf(ConsentRequiredError);
     await expect(
       send(later, requestFor(a.baseUrl, { dataClasses: ['goal', 'attachments'] }), decidedAt + 1000),
     ).rejects.toBeInstanceOf(ConsentRequiredError);
@@ -311,16 +309,95 @@ describe('remembered grant (no expiry): two endpoints rerun', () => {
       ConsentRequiredError,
     );
     expect(b.log.length - before.b).toBe(0);
-    // No time expiry: years later the same binding still sends to A only.
-    const yearsLater = decidedAt + 5 * 365 * 24 * 60 * 60_000;
+    // Finite expiry (compromise): day 29 still sends to A only; day 31
+    // the grant is expired, adopt refuses and nothing is sent anywhere.
+    const day29 = decidedAt + 29 * 24 * 60 * 60_000;
     const old = new ConsentGate();
-    expect(old.adopt(restored, yearsLater)).toBe(true);
-    await send(old, requestFor(a.baseUrl), yearsLater);
+    expect(old.adopt(restored, day29)).toBe(true);
+    await send(old, requestFor(a.baseUrl), day29);
+    expect(a.log.length - before.a).toBe(2);
+    expect(b.log.length - before.b).toBe(0);
+    const day31 = decidedAt + 31 * 24 * 60 * 60_000;
+    expect(new ConsentGate().adopt(restored, day31)).toBe(false);
+    await expect(send(old, requestFor(a.baseUrl), day31)).rejects.toBeInstanceOf(ConsentRequiredError);
     expect(a.log.length - before.a).toBe(2);
     expect(b.log.length - before.b).toBe(0);
     // Revocation closes it again.
     later.revoke();
     await expect(send(later, requestFor(a.baseUrl), decidedAt + 1000)).rejects.toBeInstanceOf(ConsentRequiredError);
     expect(a.log.length - before.a).toBe(2);
+  });
+});
+
+describe('profile name category: opt-in, scope change re-asks', () => {
+  const url = 'https://a.example.com/v1';
+  it('profile is offered only when a name is present, and checking it alone bundles nothing', () => {
+    expect(proposalFor(url, { present: [] }).optional).not.toContain('profile');
+    const proposal = proposalFor(url, { present: ['profile'] });
+    expect(proposal.optional).toContain('profile');
+    expect(proposal.present).toEqual(['profile']);
+    const gate = new ConsentGate();
+    const grant = gate.decide(proposal, { outcome: 'allow', categories: ['profile'], screenshots: false });
+    expect(grant?.dataClasses).toContain('profile');
+    expect(grant?.dataClasses).not.toContain('prior-history');
+    expect(grant?.dataClasses).not.toContain('attachments');
+    expect(grant?.screenshotsAllowed).toBe(false);
+    // History alone likewise bundles neither attachments nor screenshots.
+    const gate2 = new ConsentGate();
+    const grant2 = gate2.decide(proposalFor(url), {
+      outcome: 'allow',
+      categories: ['prior-history'],
+      screenshots: false,
+    });
+    expect(grant2?.dataClasses).toContain('prior-history');
+    expect(grant2?.dataClasses).not.toContain('attachments');
+    expect(grant2?.screenshotsAllowed).toBe(false);
+  });
+
+  it('a profile name newly present is not covered by a remembered grant without it', () => {
+    const decidedAt = Date.now() - 1000;
+    const gate = new ConsentGate();
+    const grant = gate.decide(
+      proposalFor(url, { present: [] }),
+      { outcome: 'allow', categories: ['prior-history'], screenshots: false, remember: true },
+      decidedAt,
+    )!;
+    const restored = validateRememberedGrant(JSON.parse(JSON.stringify(grant)), decidedAt + 1000)!;
+    expect(restored).not.toBeNull();
+    // Same scope: covered. Profile newly present: re-ask (scope change).
+    expect(rememberedGrantCovers(restored, proposalFor(url, { present: ['prior-history'] }))).toBe(true);
+    expect(rememberedGrantCovers(restored, proposalFor(url, { present: ['prior-history', 'profile'] }))).toBe(false);
+  });
+
+  it('remembered grants naming profile validate; dispatch without it is blocked', async () => {
+    const decidedAt = Date.now() - 1000;
+    const gate = new ConsentGate();
+    const grant = gate.decide(
+      proposalFor(url, { present: ['profile'] }),
+      { outcome: 'allow', categories: ['profile'], screenshots: false, remember: true },
+      decidedAt,
+    )!;
+    const restored = validateRememberedGrant(JSON.parse(JSON.stringify(grant)), decidedAt + 1000);
+    expect(restored?.dataClasses).toContain('profile');
+    const noProfile = new ConsentGate();
+    noProfile.decide(proposalFor(url, { present: ['profile'] }), {
+      outcome: 'allow',
+      categories: [],
+      screenshots: false,
+    });
+    await expect(
+      send(noProfile, requestFor(url, { dataClasses: ['goal', 'messages', 'profile'] })),
+    ).rejects.toBeInstanceOf(ConsentRequiredError);
+  });
+
+  it('adoptScoped takes an unexpired conversation grant and refuses an expired one', () => {
+    const gate = new ConsentGate();
+    const grant = gate.decide(proposalFor(url), {
+      outcome: 'allow',
+      categories: ['prior-history'],
+      screenshots: false,
+    })!;
+    expect(new ConsentGate().adoptScoped(grant)).toBe(true);
+    expect(new ConsentGate().adoptScoped(grant, grant.expiresAt + 1)).toBe(false);
   });
 });

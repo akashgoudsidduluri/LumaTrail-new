@@ -20,9 +20,13 @@ export interface PanelState {
   streaming: { id: string; text: string } | null;
   status: RunStatus;
   reason?: string;
+  runId?: string;
+  buildId?: string;
   /** When the latest run began: the live elapsed time of the activity block. */
   startedAt?: string;
   queue: QueuedMessage[];
+  /** Earlier history is off while earlier messages exist: show the memory banner. */
+  historyOff: boolean;
   /** Queued messages given back on Stop, for the composer. */
   returned: QueuedMessage[];
   prompts: OpenPrompt[];
@@ -45,6 +49,7 @@ export const INITIAL: PanelState = {
   streaming: null,
   status: 'idle',
   queue: [],
+  historyOff: false,
   returned: [],
   prompts: [],
   error: null,
@@ -89,6 +94,7 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         reason: event.reason,
         startedAt: event.startedAt,
         queue: event.queue,
+        historyOff: event.historyOff ?? false,
         prompts: event.prompts,
         streaming: event.streaming ?? null,
         error: null,
@@ -114,9 +120,18 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
     case 'live':
       return event.conversationId === state.conversationId ? { ...state, live: event.pair } : state;
     case 'run_status':
-      return { ...state, status: event.status, reason: event.reason, startedAt: event.startedAt ?? state.startedAt };
+      return {
+        ...state,
+        status: event.status,
+        reason: event.reason,
+        startedAt: event.startedAt ?? state.startedAt,
+        runId: event.runId ?? state.runId,
+        buildId: event.buildId ?? state.buildId,
+      };
     case 'queue':
       return { ...state, queue: event.items, returned: event.returned ?? state.returned };
+    case 'consent_scope':
+      return { ...state, historyOff: event.historyOff };
     case 'prompt_open':
       return { ...state, prompts: [...state.prompts.filter(p => p.id !== event.prompt.id), event.prompt] };
     case 'prompt_closed':

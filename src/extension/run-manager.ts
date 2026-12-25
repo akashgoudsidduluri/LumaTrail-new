@@ -42,6 +42,7 @@ import { attachmentKind, MAX_CONVERSATION, MAX_FILE, MAX_FILES } from '@src/agen
 import { toModelMessages } from '@src/agent/context';
 import type {
   Conversation,
+  Entry,
   EntryOf,
   LivePair,
   MessagePart,
@@ -84,9 +85,12 @@ import {
   ConsentGate,
   ConsentRequiredError,
   OPTIONAL_CATEGORIES,
+  rememberedGrantCovers,
+  REMEMBERED_CONSENT_MS,
 } from '@src/lumatrail/provider-consent';
-import type { ConsentDecision, ConsentProposal, DataClass } from '@src/lumatrail/provider-consent';
+import type { ConsentDecision, ConsentProposal, DataClass, ProviderGrant } from '@src/lumatrail/provider-consent';
 import { presentOptional } from '@src/agent/consent-categories';
+import { BUILD_ID } from '@src/lumatrail/build-id';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
 import { endOf } from './analytics-payload';
@@ -96,6 +100,19 @@ export interface PanelConnection {
   conversationId: string | null;
   sink: Sink;
   unsubscribe?: () => void;
+}
+
+interface ConsentSession {
+  gate: ConsentGate;
+  proposal: (present: readonly DataClass[], reasons?: ConsentProposal['reasons']) => ConsentProposal;
+  ask: (
+    proposal: ConsentProposal,
+    options?: { requirePresent?: boolean },
+  ) => Promise<ReturnType<ConsentGate['decide']>>;
+  check: (info: ConsentCallInfo) => Promise<void>;
+  scope: () => ConsentScope;
+  /** The profile name went into this run's system prompt; it stays a carried category. */
+  noteProfileSent: () => void;
 }
 
 interface ActiveRun {
@@ -117,6 +134,15 @@ export class RunManager {
   #records = new Map<string, RunRecord>();
   /** One consent gate per conversation with a run; a restart starts undecided. */
   #consents = new Map<string, ConsentGate>();
+  /** The live consent session per conversation, so enable-history can re-ask mid-run. */
+  #consentSessions = new Map<string, ConsentSession>();
+  /**
+   * Grants the user explicitly decided for one conversation via the
+   * enable-history card, worker memory only, expiring with the grant.
+   * Adopted by later runs of that conversation only when the binding and
+   * scope still match; attachments/profile newly present re-ask.
+   */
+  #conversationGrants = new Map<string, ProviderGrant>();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
   readonly border: PageBorder;
@@ -562,6 +588,7 @@ export class RunManager {
         const gate = this.#consents.get(command.conversationId);
         const grant = gate?.grant;
         gate?.revoke();
+        this.#conversationGrants.delete(command.conversationId);
         if (grant) {
           void rememberedConsentStore()
             .revoke(grant)
@@ -601,6 +628,8 @@ export class RunManager {
         return;
       case 'compact':
         return this.#compact(command.conversationId);
+      case 'enable-history':
+        return this.#enableHistory(command.conversationId);
       case 'export': {
         const conversation = await getConversation(command.conversationId);
         if (!conversation) return;
@@ -846,6 +875,9 @@ export class RunManager {
     await this.scope.release(conversationId, closeAgentTabs);
     await deleteConversation(conversationId);
     await removeLive(conversationId);
+    this.#conversationGrants.delete(conversationId);
+    this.#consentSessions.delete(conversationId);
+    this.#consents.delete(conversationId);
     for (const connection of showing) {
       if (connection.tabId !== null) await this.#subscribe(connection, connection.tabId, null);
     }
@@ -877,6 +909,7 @@ export class RunManager {
       prompts: this.broker.promptsOf(conversationId),
       streaming: this.journal.streaming(conversationId),
       ...(live ? { live } : {}),
+      historyOff: this.#historyOff(conversationId, branch, run?.consent?.['dataClasses']),
     };
   }
 
@@ -1170,7 +1203,9 @@ export class RunManager {
       prechecked?: { filename: string; mimeType: string; bytes: number };
     },
   ): Promise<{ text: string; isError: boolean }> {
-    const rawCheck = options.prechecked ? { ok: true as const, ...options.prechecked } : checkSave(file as Record<string, unknown>);
+    const rawCheck = options.prechecked
+      ? { ok: true as const, ...options.prechecked }
+      : checkSave(file as Record<string, unknown>);
     if (!rawCheck.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${rawCheck.reason}`, isError: true };
     const check = rawCheck;
     const content = String(file.content);
@@ -1427,7 +1462,14 @@ export class RunManager {
     record.reason = reason;
     await putRun(record);
     const conversation = await updateConversation(record.conversationId, { status });
-    this.emit(record.conversationId, { type: 'run_status', status, reason, startedAt: record.startedAt });
+    this.emit(record.conversationId, {
+      type: 'run_status',
+      status,
+      reason,
+      startedAt: record.startedAt,
+      runId: record.runId,
+      buildId: record.buildId ?? BUILD_ID,
+    });
     await this.scope.status(record.conversationId, status, conversation?.title ?? '');
     void this.border.status(record.conversationId, status).catch(() => undefined);
   }
@@ -1461,6 +1503,8 @@ export class RunManager {
       const record: RunRecord = {
         conversationId,
         runId,
+        buildId: BUILD_ID,
+        assisted: !!restore,
         leafEntryId: conversation.leafId,
         status: 'running',
         steering: [],
@@ -1497,8 +1541,16 @@ export class RunManager {
         const sinceEntryId = [...branch]
           .reverse()
           .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id;
-        const consent = this.#consentSession(conversationId, model, controller.signal, sinceEntryId);
-        const proposal = consent.proposal(presentOptional(branch, sinceEntryId));
+        const consent = this.#consentSession(
+          conversationId,
+          model,
+          controller.signal,
+          sinceEntryId,
+          settings.profileName,
+        );
+        const present = presentOptional(branch, sinceEntryId);
+        if (settings.profileName.trim() && !present.includes('profile')) present.push('profile');
+        const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {
           await this.#notice(
@@ -1510,8 +1562,22 @@ export class RunManager {
           await this.#setStatus(record, 'failed', 'Model consent was not approved; nothing was sent.');
           return;
         }
+        if (grant.dataClasses.includes('profile') && settings.profileName.trim()) consent.noteProfileSent();
         record.consent = consent.gate.serialize();
         await putRun(record);
+        this.emit(conversationId, {
+          type: 'consent_scope',
+          historyOff:
+            !grant.dataClasses.includes('prior-history') &&
+            branch.some(
+              e =>
+                e.id !== sinceEntryId &&
+                e.type === 'message' &&
+                !e.appOwned &&
+                (e.message.role === 'user' || e.message.role === 'assistant') &&
+                e.message.parts.some(p => p.type === 'text' && !p.attached && p.text),
+            ),
+        });
         const session = await this.#openSession(conversationId);
         record.tabs = session.tabIds();
         const allowScreenshots = grant.screenshotsAllowed && model.profile.vision;
@@ -1540,6 +1606,8 @@ export class RunManager {
             responseLanguage: settings.responseLanguage,
             tools: tools.map(t => t.name),
             customInstructions: settings.customInstructions,
+            // The profile name is sent only when this run's grant names it.
+            profileName: grant.dataClasses.includes('profile') ? settings.profileName : undefined,
           }),
           tools,
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
@@ -1550,6 +1618,7 @@ export class RunManager {
           // Turns per segment (BUG-01): the loop checkpoints and auto-continues
           // on progress for up to 3 segments; consent/approvals unchanged.
           turnCap: Math.max(1, Math.min(settings.turnCap, 30)),
+          segments: { maxSegments: settings.maxSegments },
           allowScreenshots,
           consentCheck,
           consentScope: consent.scope,
@@ -1627,6 +1696,79 @@ export class RunManager {
   }
 
   /**
+   * Whether the panel should warn that earlier history is off: earlier
+   * plain messages exist in this conversation, the last run's grant did
+   * not name prior history, and no unexpired conversation grant enables
+   * it. History is opt-in; this only makes the consequence visible.
+   */
+  #historyOff(conversationId: string, branch: Entry[], lastDataClasses: unknown): boolean {
+    const scoped = this.#conversationGrants.get(conversationId);
+    if (scoped && scoped.expiresAt > Date.now() && scoped.dataClasses.includes('prior-history')) return false;
+    const texts = branch.filter(
+      e =>
+        e.type === 'message' &&
+        !e.appOwned &&
+        (e.message.role === 'user' || e.message.role === 'assistant') &&
+        e.message.parts.some(p => p.type === 'text' && !p.attached && p.text),
+    );
+    if (texts.length < 2) return false;
+    return Array.isArray(lastDataClasses) && !lastDataClasses.includes('prior-history');
+  }
+
+  /**
+   * "Enable history for this conversation": re-ask the consent card with
+   * earlier history present. The user's checked boxes are the whole
+   * decision — history alone, never bundled with screenshots/attachments —
+   * and a decision that names history is kept for this conversation
+   * (worker memory, grant expiry) so the next run does not ask again.
+   * Denying or leaving history unchecked changes nothing.
+   */
+  async #enableHistory(conversationId: string): Promise<void> {
+    const conversation = await getConversation(conversationId);
+    if (!conversation) return;
+    try {
+      const branch = await activeBranch(conversationId);
+      const sinceEntryId = [...branch]
+        .reverse()
+        .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id;
+      const present = presentOptional(branch, sinceEntryId);
+      if (!present.includes('prior-history')) present.push('prior-history');
+      const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
+      if (settings.profileName.trim() && !present.includes('profile')) present.push('profile');
+      const active = this.#runs.has(conversationId) ? this.#consentSessions.get(conversationId) : undefined;
+      let session = active;
+      if (!session) {
+        const model = await resolveModel(await livePair(conversationId));
+        session = this.#consentSession(
+          conversationId,
+          model,
+          new AbortController().signal,
+          sinceEntryId,
+          settings.profileName,
+        );
+      }
+      // requirePresent: a grant that does not already name history (and
+      // any present profile/attachments) must show the card, not cover it.
+      const grant = await session.ask(session.proposal(present), { requirePresent: true });
+      const enabled = !!grant?.dataClasses.includes('prior-history');
+      if (grant && enabled) this.#conversationGrants.set(conversationId, grant);
+      this.emit(conversationId, { type: 'consent_scope', historyOff: !enabled });
+      if (!grant) {
+        await this.#notice(conversationId, 'History was not enabled, so nothing was sent.', 'info');
+      } else if (!enabled) {
+        await this.#notice(
+          conversationId,
+          'Earlier history stayed off: that box was not checked. Nothing was sent.',
+          'info',
+        );
+      }
+    } catch (error) {
+      const message = error instanceof ModelUnavailable ? error.message : String((error as Error)?.message ?? error);
+      await this.#notice(conversationId, message, 'error');
+    }
+  }
+
+  /**
    * One run's model-consent session (Next-Step §C2). The gate starts
    * undecided; `ask` shows the proposal card and records the user's
    * decision; `check` is the dispatch boundary for every model call —
@@ -1641,16 +1783,8 @@ export class RunManager {
     model: Awaited<ReturnType<typeof resolveModel>>,
     signal: AbortSignal,
     sinceEntryId?: string,
-  ): {
-    gate: ConsentGate;
-    proposal: (present: readonly DataClass[], reasons?: ConsentProposal['reasons']) => ConsentProposal;
-    ask: (
-      proposal: ConsentProposal,
-      options?: { requirePresent?: boolean },
-    ) => Promise<ReturnType<ConsentGate['decide']>>;
-    check: (info: ConsentCallInfo) => Promise<void>;
-    scope: () => ConsentScope;
-  } {
+    profileName = '',
+  ): ConsentSession {
     const gate = new ConsentGate();
     this.#consents.set(conversationId, gate);
     const proposalFor = (
@@ -1667,6 +1801,12 @@ export class RunManager {
         reasons,
       });
     const ask = async (proposal: ConsentProposal, options?: { requirePresent?: boolean }) => {
+      // A grant the user explicitly decided for this conversation (the
+      // enable-history card) covers later runs of it while unexpired and
+      // the binding/scope still match; newly present attachments or a
+      // profile name re-ask instead of widening it silently.
+      const scoped = this.#conversationGrants.get(conversationId);
+      if (scoped && rememberedGrantCovers(scoped, proposal, options) && gate.adoptScoped(scoped)) return scoped;
       // A remembered grant for exactly this binding covers the run
       // without a card. Anything changed, expired or widened falls through
       // to the card below, before any data is released.
@@ -1687,6 +1827,7 @@ export class RunManager {
           optional: [...proposal.optional],
           present: [...proposal.present],
           durationMinutes: Math.round(proposal.durationMs / 60_000),
+          rememberedExpiresAt: new Date(Date.now() + REMEMBERED_CONSENT_MS).toISOString().slice(0, 10),
           reasons: [...proposal.reasons],
         },
         signal,
@@ -1736,19 +1877,29 @@ export class RunManager {
       // call still blocked until the user decides.
       if (reasons.includes('denied') || reasons.includes('revoked')) throw new ConsentRequiredError(reasons);
       const present = OPTIONAL_CATEGORIES.filter(c => info.categories.includes(c));
+      if (profileName.trim() && !present.includes('profile')) present.push('profile');
       const grant = await ask(proposalFor(config, present, reasons), { requirePresent: true });
       if (!grant) throw new ConsentRequiredError(['denied']);
       gate.assert(request);
     };
+    let profileSent = false;
     const scope = (): ConsentScope => {
       const grant = gate.grant;
       const exclude = new Set<DataClass>(
         OPTIONAL_CATEGORIES.filter(c => c !== 'screenshots' && !(grant?.dataClasses.includes(c) ?? false)),
       );
       if (!grant?.screenshotsAllowed) exclude.add('screenshots');
-      return { exclude, sinceEntryId };
+      return {
+        exclude,
+        sinceEntryId,
+        // Carried when the grant names it, and still carried if a mid-run
+        // decision unchecks it after the name entered the system prompt:
+        // the dispatch check then blocks and re-asks instead of sending it
+        // outside the new grant.
+        profile: !!profileName.trim() && (profileSent || (grant?.dataClasses.includes('profile') ?? false)),
+      };
     };
-    return {
+    const session: ConsentSession = {
       gate,
       proposal: (present, reasons) =>
         proposalFor(
@@ -1765,7 +1916,12 @@ export class RunManager {
       ask,
       check,
       scope,
+      noteProfileSent: () => {
+        profileSent = true;
+      },
     };
+    this.#consentSessions.set(conversationId, session);
+    return session;
   }
 
   async #notice(conversationId: string, text: string, tone: 'info' | 'warn' | 'error'): Promise<void> {

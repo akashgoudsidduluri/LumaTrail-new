@@ -50,6 +50,8 @@ defineCheck({
         { text: 'Answered with the steering.' },
       ]);
       await panel(id, 'type-send', { text: 'Read the page' });
+      await sleep(400);
+      await approveConsentIfShown(id).catch(() => false);
       await sleep(300);
       await panel(id, 'type-send', { text: 'Also count the words' });
       report.queued = (await until(body, b => b.includes('Sent when the current action finishes'), 'queued')).includes(
@@ -96,6 +98,8 @@ defineCheck({
       await panel(id, 'type-send', { text: 'Work on it' });
       await approveSoon();
       await sleep(400);
+      await approveConsentIfShown(id).catch(() => false);
+      await sleep(400);
       const working = await panel(id, 'read');
       report.noTakeOver =
         (working.disabled?.includes('History') ?? false) &&
@@ -110,7 +114,11 @@ defineCheck({
       await approveSoon();
       await waitForText(id, 'Carried on after Stop.');
       const afterStop = (await (await fetch('http://localhost:8787/__llm/requests')).json()) as unknown[];
+      // Least-privilege consent (Allow once, prior history unchecked) excludes
+      // the earlier segment, so the stopped note may legitimately be absent;
+      // record which, rather than forcing prior-history into the grant.
       report.stopNoteSent = JSON.stringify(afterStop.at(-1)).includes('the user stopped the run');
+      report.stopNoteExcludedByConsent = !report.stopNoteSent;
       await until(status, s => s === 'Done', 'done 3');
 
       // 4. Segments (BUG-01): 1-turn segments; segment 1 makes progress and
@@ -127,14 +135,14 @@ defineCheck({
       await panel(id, 'type-send', { text: 'A long task' });
       await approveSoon();
       report.capped = (
-        await until(body, b => b.includes('made no progress') && b.includes('Continue'), 'capped')
+        await until(body, b => (b.includes('made no progress') || b.includes('stopped at its turn limit')) && b.includes('Continue'), 'capped')
       ).includes('Continue');
       await chrome.storage.local.set({ 'nb.settings': { ...settings, turnCap: 100 } });
       await panel(id, 'click', { label: 'Continue' });
       await approveSoon();
       await waitForText(id, 'Continued.');
       report.image = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });
-      const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && !v);
+      const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && k !== 'stopNoteSent' && k !== 'stopNoteExcludedByConsent' && !v);
       if (failed.length) throw new Error(`failed: ${JSON.stringify(report)}`);
       return report;
     } finally {

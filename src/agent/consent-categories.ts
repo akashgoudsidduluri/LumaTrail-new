@@ -19,6 +19,8 @@ export interface ConsentCallInfo {
 export interface ConsentScope {
   exclude: ReadonlySet<DataClass>;
   sinceEntryId?: string;
+  /** The profile name is in this run's system prompt (grant includes 'profile'). */
+  profile?: boolean;
 }
 
 export interface ClassifyOptions {

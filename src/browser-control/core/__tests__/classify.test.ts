@@ -206,6 +206,26 @@ describe('enrichments', () => {
     expect(activate('Reject all', { submitter: true, form: form() })).toBe('submit');
   });
 
+  it('account changes ask by default (mouse, toggle and Enter); cart/selection do not', () => {
+    expect(activate('Change email')).toBe('submit');
+    expect(activate('Change password')).toBe('submit');
+    expect(activate('Save profile')).toBe('submit');
+    expect(activate('Account settings')).toBe('submit');
+    // A 2FA switch is a selection role but an account change: still gated.
+    expect(
+      classify({
+        mode: 'activate',
+        name: 'Two-factor authentication',
+        role: 'switch',
+        facts: { ...plain, tag: 'input', type: 'checkbox' },
+      }).category,
+    ).toBe('submit');
+    // Enter submitting through an account-change default button is gated.
+    expect(enter({ form: form({ defaultButton: { name: 'Change email', disabled: false } }) })).toBe('submit');
+    // Cart add + cart selection remain ungated (compromise rule).
+    expect(activate('Add to cart')).toBeNull();
+  });
+
   it('Enter in a form whose default button is "Create" submits it', () => {
     expect(enter({ form: form({ defaultButton: { name: 'Create', disabled: false } }) })).toBe('submit');
   });

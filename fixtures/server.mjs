@@ -210,7 +210,7 @@ async function handle(req, res) {
 }
 
 // A fake OpenAI-compatible model, so the extension's provider path can be checked with no network and no key.
-// A scripted reply is { text?, toolCalls?: [{ name, input }], finish?, status?, error?, delayMs? }.
+// A scripted reply is { text?, toolCalls?: [{ name, input }], finish?, status?, error?, delayMs?, nameFromMessages? }.
 async function handleLlm(req, res, path) {
   if (path === '/__llm/script' && req.method === 'POST') {
     const script = JSON.parse((await readBody(req)) || '{}');
@@ -349,7 +349,20 @@ async function handleLlm(req, res, path) {
       });
     }
   }
-  const reply = llm.replies.shift() ?? { text: `You said: ${userText}` };
+  let reply = llm.replies.shift() ?? { text: `You said: ${userText}` };
+  // A scripted model that answers the name question only from what the
+  // request actually carries (memory-UX regression): the profile line in
+  // the system prompt, or an earlier "this is <Name>" user message.
+  if (reply.nameFromMessages) {
+    const all = JSON.stringify(body.messages ?? []);
+    const profile = /preferred address is ([^."\\]+)/.exec(all)?.[1]?.trim();
+    const told = [...(body.messages ?? [])]
+      .filter(m => m.role === 'user')
+      .map(m => (Array.isArray(m.content) ? m.content.map(p => p.text ?? '').join(' ') : String(m.content ?? '')))
+      .join('\n');
+    const name = profile || /this is ([A-Z][a-z]+)/.exec(told)?.[1];
+    reply = { text: name ? `Your name is ${name}.` : "I don't know your name." };
+  }
   if (reply.delayMs) await new Promise(r => setTimeout(r, reply.delayMs));
   if (reply.status) return send(res, reply.status, { error: { message: reply.error ?? `HTTP ${reply.status}` } });
   res.writeHead(200, {

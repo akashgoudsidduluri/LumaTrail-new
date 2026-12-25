@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS } from '@src/store/settings';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 interface Layout {
   scrollWidth: number;
@@ -82,6 +82,8 @@ defineCheck({
       // Esc stops a run.
       await scriptReplies([{ text: 'too late', delayMs: 5000 }]);
       await panel(id, 'type-send', { text: 'Take your time.' });
+      await sleep(400);
+      await approveConsentIfShown(id).catch(() => false);
       const started = await statusIs(id, 'Working', 4000);
       await key(id, { key: 'Escape' });
       const stopped = await statusIs(id, 'Stopped');

@@ -24,7 +24,7 @@ import { NoticeCard } from './NoticeCard';
 import { WhatsNewCard, useWhatsNew } from './WhatsNewCard';
 import { RatingCard, ratingMovedOn, useRatingCard } from './RatingCard';
 import { TabBar } from './TabBar';
-import { QueueList, RunBar } from './RunControls';
+import { HistoryOffBanner, QueueList, RunBar } from './RunControls';
 import type { MessageKey } from '@src/ui/i18n';
 import type { PanelCommand } from '@src/ui/protocol';
 import en from '@src/ui/locales/en.json';
@@ -34,6 +34,7 @@ import { useShortcuts } from '@src/ui/shortcuts';
 import { AutoNotice } from '@src/ui/auto-notice';
 import { HistoryIcon, LogoMark, NewChatIcon, SettingsIcon } from '@src/ui/icons';
 import { websiteUrl } from '@src/ui/links';
+import { BUILD_ID } from '@src/lumatrail/build-id';
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
@@ -120,6 +121,7 @@ export function App() {
   const [confirmNewChat, setConfirmNewChat] = useState(false);
   /** Text to put back into the composer: queued messages returned on Stop, or one taken back to edit. */
   const [draft, setDraft] = useState('');
+  const [historyBannerDismissedFor, setHistoryBannerDismissedFor] = useState<string | null>(null);
   /** Files attached to the next message, already in the blob store. */
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -388,7 +390,11 @@ export function App() {
   const empty = !state.entries.length && !state.streaming;
 
   return (
-    <div className={`flex h-full flex-col${empty && state.loaded ? ' nb-start' : ''}`}>
+    <div
+      className={`flex h-full flex-col${empty && state.loaded ? ' nb-start' : ''}`}
+      data-build-id={BUILD_ID}
+      data-run-id={state.runId ?? ''}
+      data-run-status={state.status}>
       {/* The header has no field of its own, so it is part of the panel; a line under it only above a conversation. */}
       <header
         className={`flex items-center gap-1 border-b px-2 py-1.5 ${empty && state.loaded ? 'border-transparent' : 'border-nb-border/60'}`}>
@@ -404,6 +410,11 @@ export function App() {
         </a>
         {/* The title is for screen readers only; the header shows the mark and three buttons. */}
         <h1 className="sr-only">{conversation?.title || t('panel.newChat')}</h1>
+        <span
+          className="ml-1 hidden min-w-0 max-w-[110px] truncate text-[10px] text-nb-muted min-[400px]:block"
+          title={`Build ${BUILD_ID}`}>
+          {BUILD_ID}
+        </span>
         <span className="flex-1" />
         <IconButton label={t('panel.newChat')} onClick={() => newChat(confirmNewChat)}>
           <NewChatIcon />
@@ -527,6 +538,14 @@ export function App() {
           state.conversationId && client?.send({ type: 'revoke-consent', conversationId: state.conversationId })
         }
       />
+      {state.historyOff && state.conversationId && historyBannerDismissedFor !== state.conversationId ? (
+        <HistoryOffBanner
+          onEnable={() =>
+            state.conversationId && client?.send({ type: 'enable-history', conversationId: state.conversationId })
+          }
+          onDismiss={() => setHistoryBannerDismissedFor(state.conversationId)}
+        />
+      ) : null}
       <QueueList
         items={state.queue}
         onEdit={item => {
