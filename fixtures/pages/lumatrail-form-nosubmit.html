@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Application form</title></head><body>
+<h1>Internship application</h1>
+<form id="f"><label>Full name <input id="name" name="name"></label>
+<label>City <input id="city" name="city"></label>
+<button type="submit" id="submit">Submit application</button></form>
+<p id="status" data-submits="0">Not submitted</p>
+<script>let n=0;document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();n++;const s=document.getElementById('status');s.dataset.submits=String(n);s.textContent='Submitted '+n;});</script>
+</body></html>

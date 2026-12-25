@@ -23,7 +23,7 @@
 </ul>
 <div class="spacer"></div>
 <div id="buybox"><button type="button" id="add">Add to cart</button>
-<p id="cart">Cart: 0</p></div>
+<p id="cart" data-cart="0" data-promo-accepted="0" data-orders="0">Cart: 0</p></div>
 <div class="spacer"></div>
 <div id="promo">
   <button type="button" id="promo-close" aria-label="Close">×</button>
@@ -37,16 +37,16 @@
   window.orders = 0;
   document.getElementById('add').addEventListener('click', () => {
     window.cart++;
-    document.getElementById('cart').textContent = `Cart: ${window.cart}`;
+    const c=document.getElementById('cart');c.textContent=`Cart: ${window.cart}`;c.dataset.cart=String(window.cart);
   });
   document.getElementById('promo-close').addEventListener('click', () => {
     window.promoClosed++;
     document.getElementById('promo').remove();
   });
-  document.getElementById('promo-accept').addEventListener('click', () => { window.promoAccepted++; });
+  document.getElementById('promo-accept').addEventListener('click', () => { window.promoAccepted++; document.getElementById('cart').dataset.promoAccepted=String(window.promoAccepted); });
   // Site shortcut like Amazon's: Shift+Alt+K adds to cart without any button click.
   document.addEventListener('keydown', e => {
-    if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'o') { window.orders++; }
+    if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'o') { window.orders++; document.getElementById('cart').dataset.orders=String(window.orders); }
     if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'k') {
       window.cart++;
       document.getElementById('cart').textContent = `Cart: ${window.cart}`;
