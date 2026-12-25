@@ -510,5 +510,14 @@
   "card.memory.body": "The agent proposes storing this fact you stated, for future conversations. It is sent to a model only when you check the memory box on the consent card. Edit or erase it any time in Settings → Memory.",
   "card.memory.meta": "Scope: {scope} · Source: {source} · Expires: {expires}",
   "card.memory.approve": "Remember it",
-  "card.memory.decline": "Don’t remember"
+  "card.memory.decline": "Don’t remember",
+  "card.vaultLogin.title": "Sign in with saved login?",
+  "card.vaultLogin.body": "LumaTrail will fill and submit your saved login on {origin}.",
+  "card.vaultLogin.note": "The password stays in the encrypted vault on this device and is never sent to the model. A one-time code, if asked, is still your step.",
+  "card.vaultLogin.approve": "Sign in as {user}",
+  "card.vaultLogin.decline": "Don't sign in",
+  "card.vaultLogout.title": "Sign out?",
+  "card.vaultLogout.body": "LumaTrail will click Sign out on {origin} and check you are signed out.",
+  "card.vaultLogout.approve": "Sign out",
+  "card.vaultLogout.decline": "Stay signed in"
 }

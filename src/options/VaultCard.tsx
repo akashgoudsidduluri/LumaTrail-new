@@ -31,13 +31,30 @@ export function VaultCard() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmErase, setConfirmErase] = useState(false);
+  const [logins, setLogins] = useState<{ id: string; origin: string; maskedUsername: string; permission: string }[]>(
+    [],
+  );
+  const [loginOrigin, setLoginOrigin] = useState('');
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
+  const [loginPerm, setLoginPerm] = useState<'ask' | 'auto'>('ask');
+  const [editingLogin, setEditingLogin] = useState<string | null>(null);
+
+  const refreshLogins = useCallback(async () => {
+    const r = (await chrome.runtime.sendMessage({ type: VAULT_REQUEST, op: 'login-list' }).catch(() => null)) as {
+      ok?: boolean;
+      logins?: typeof logins;
+    } | null;
+    setLogins(r?.ok && r.logins ? r.logins : []);
+  }, []);
 
   const refresh = useCallback(async () => {
     const record = await readVaultRecord();
     setExists(!!record);
     setNames(vaultSession.unlocked ? vaultSession.names() : (record?.entryNames ?? []));
     setUnlocked(vaultSession.unlocked);
-  }, []);
+    if (vaultSession.unlocked) void refreshLogins();
+  }, [refreshLogins]);
   useEffect(() => {
     void refresh();
     vaultSession.onLock = () => void refresh();
@@ -157,6 +174,118 @@ export function VaultCard() {
                 Remove {name}
               </Button>
             ))}
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-nb-border pt-3">
+            <p className="text-sm font-medium">Saved logins</p>
+            <p className="text-sm text-nb-muted">
+              Stored encrypted in the vault. The agent never sees the password: LumaTrail fills it directly on the exact
+              site after your approval (or automatically, only if you choose that per login). One-time codes stay your
+              step.
+            </p>
+            {logins.map(l => (
+              <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span>
+                  {l.origin} · {l.maskedUsername} · {l.permission === 'auto' ? 'Use automatically' : 'Always ask'}
+                </span>
+                <Button
+                  variant="ghost"
+                  onClick={act(async () => {
+                    setEditingLogin(l.id);
+                    setLoginOrigin(l.origin);
+                    setLoginUser('');
+                    setLoginPass('');
+                    setLoginPerm(l.permission === 'auto' ? 'auto' : 'ask');
+                    return 'Editing login — re-enter username; leave password blank to keep it';
+                  })}>
+                  Edit
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={act(async () => {
+                    const r = (await chrome.runtime.sendMessage({
+                      type: VAULT_REQUEST,
+                      op: 'login-remove',
+                      id: l.id,
+                    })) as { ok?: boolean; error?: string };
+                    if (!r?.ok) throw new Error(r?.error ?? 'Remove failed');
+                    await refreshLogins();
+                    return 'Login removed';
+                  })}>
+                  Remove
+                </Button>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <input
+                aria-label="Login site"
+                value={loginOrigin}
+                onChange={e => setLoginOrigin(e.target.value)}
+                placeholder="Site (https://amazon.in)"
+                className={inputCls}
+              />
+              <input
+                aria-label="Login username"
+                value={loginUser}
+                onChange={e => setLoginUser(e.target.value)}
+                placeholder="Username / email / phone"
+                autoComplete="off"
+                className={inputCls}
+              />
+              <input
+                aria-label="Login password"
+                type="password"
+                value={loginPass}
+                onChange={e => setLoginPass(e.target.value)}
+                placeholder={editingLogin ? 'New password (blank = keep)' : 'Password'}
+                autoComplete="new-password"
+                className={inputCls}
+              />
+              <select
+                aria-label="Login permission"
+                value={loginPerm}
+                onChange={e => setLoginPerm(e.target.value as 'ask' | 'auto')}
+                className={inputCls}>
+                <option value="ask">Always ask before using</option>
+                <option value="auto">Use this login automatically</option>
+              </select>
+              <Button
+                onClick={act(async () => {
+                  const login = {
+                    origin: loginOrigin,
+                    username: loginUser,
+                    password: loginPass,
+                    permission: loginPerm,
+                  };
+                  const r = (await chrome.runtime.sendMessage(
+                    editingLogin
+                      ? { type: VAULT_REQUEST, op: 'login-update', id: editingLogin, login }
+                      : { type: VAULT_REQUEST, op: 'login-add', login },
+                  )) as { ok?: boolean; error?: string };
+                  if (!r?.ok) throw new Error(r?.error ?? 'Save failed — is the vault unlocked?');
+                  setLoginOrigin('');
+                  setLoginUser('');
+                  setLoginPass('');
+                  setLoginPerm('ask');
+                  setEditingLogin(null);
+                  await refreshLogins();
+                  return 'Login saved encrypted';
+                })}>
+                {editingLogin ? 'Save login changes' : 'Add login'}
+              </Button>
+              {editingLogin ? (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setEditingLogin(null);
+                    setLoginOrigin('');
+                    setLoginUser('');
+                    setLoginPass('');
+                  }}>
+                  Cancel edit
+                </Button>
+              ) : null}
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button

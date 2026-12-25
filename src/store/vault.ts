@@ -82,5 +82,18 @@ export async function resolveProviderKey(providerId: string): Promise<{ key?: st
 /** Scrub unlocked vault values out of text bound for a model/export. Locked = nothing to scrub with. */
 export function scrubForModel(text: string): string {
   if (!vaultSession.unlocked) return text;
-  return scrubVaultValues(text, vaultSession.entriesSnapshot()).text;
+  const entries = vaultSession.entriesSnapshot();
+  // Login passwords/usernames hide inside the encrypted `logins` JSON value;
+  // scrub each one individually too, not just whole entry values.
+  const expanded: Record<string, string> = { ...entries };
+  try {
+    const logins = JSON.parse(entries['logins'] ?? '[]') as { username?: string; password?: string }[];
+    logins.forEach((l, i) => {
+      if (l.password) expanded[`login-password-${i}`] = l.password;
+      if (l.username) expanded[`login-username-${i}`] = l.username;
+    });
+  } catch {
+    /* not JSON: whole-value scrub still applies */
+  }
+  return scrubVaultValues(text, expanded).text;
 }

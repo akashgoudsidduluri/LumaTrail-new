@@ -30,7 +30,7 @@ Privacy defaults, enforced in code (not just settings):
 - Page content is fenced as untrusted data; sensitive field values are masked
   before anything reaches a model.
 - Keys/history live in the browser profile (`chrome.storage.local`/IndexedDB).
-  That is **not** a device-protected vault — use a dedicated clean profile. An experimental, unaudited passphrase vault (Settings → Memory) can optionally hold provider API keys encrypted; it is not a password-manager replacement.
+  That is **not** a device-protected vault — use a dedicated clean profile. An experimental, unaudited passphrase vault (Settings → Memory) can optionally hold provider API keys and saved site logins encrypted (filled by the extension after approval, never sent to a model); it is not a password-manager replacement.
 
 ## Install (development build)
 

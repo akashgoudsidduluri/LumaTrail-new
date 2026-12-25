@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Vault-login fixture (SIMULATION, synthetic): sign-in form + logout control.
+     Counters on window.__vaultFixture let the check prove fill/submit/logout
+     without any real credential. Served on localhost (loopback HTTP allowed
+     for fixtures only; real logins require HTTPS). -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Vault login fixture</title>
+  </head>
+  <body>
+    <h1>Account</h1>
+    <p id="status">Signed out</p>
+    <form id="login">
+      <label>Email <input type="email" id="email" name="email" autocomplete="username" aria-label="Email" /></label>
+      <label>Password <input type="password" id="password" name="password" aria-label="Password" /></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <button id="logout" type="button" hidden>Log out</button>
+    <script>
+      window.__vaultFixture = { submits: 0, logouts: 0, filledUser: '', filledPassLength: 0 };
+      document.querySelector('#login').addEventListener('submit', e => {
+        e.preventDefault();
+        window.__vaultFixture.submits++;
+        window.__vaultFixture.filledUser = document.querySelector('#email').value;
+        window.__vaultFixture.filledPassLength = document.querySelector('#password').value.length;
+        document.querySelector('#status').textContent = 'Signed in';
+        document.querySelector('#login').hidden = true;
+        document.querySelector('#logout').hidden = false;
+      });
+      document.querySelector('#logout').addEventListener('click', () => {
+        window.__vaultFixture.logouts++;
+        document.querySelector('#status').textContent = 'Signed out';
+        document.querySelector('#login').hidden = false;
+        document.querySelector('#logout').hidden = true;
+        document.querySelector('#password').value = '';
+      });
+    </script>
+  </body>
+</html>

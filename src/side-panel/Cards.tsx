@@ -433,6 +433,44 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
   );
 }
 
+function VaultLoginCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const d = prompt.data;
+  const logins = Array.isArray(d.logins) ? (d.logins as { id: string; maskedUsername: string }[]) : [];
+  return (
+    <Frame title={t('card.vaultLogin.title')} tone="yours">
+      <Line>{t('card.vaultLogin.body', { origin: plain(d.origin) })}</Line>
+      <Line muted>{t('card.vaultLogin.note')}</Line>
+      <Buttons>
+        {logins.map(l => (
+          <button key={l.id} type="button" className={primary} onClick={() => answer(`approve:${l.id}`)}>
+            {t('card.vaultLogin.approve', { user: plain(l.maskedUsername) })}
+          </button>
+        ))}
+        <button type="button" className={secondary} onClick={() => answer('decline')}>
+          {t('card.vaultLogin.decline')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
+function VaultLogoutCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const d = prompt.data;
+  return (
+    <Frame title={t('card.vaultLogout.title')} tone="yours">
+      <Line>{t('card.vaultLogout.body', { origin: plain(d.origin) })}</Line>
+      <Buttons>
+        <button type="button" className={primary} onClick={() => answer('approve')}>
+          {t('card.vaultLogout.approve')}
+        </button>
+        <button type="button" className={secondary} onClick={() => answer('decline')}>
+          {t('card.vaultLogout.decline')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
 export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id: string, a: unknown) => void }) {
   if (!prompts.length) return null;
   return (
@@ -456,6 +494,10 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <ConsentCard key={p.id} prompt={p} answer={reply} />;
           case 'memory-proposal':
             return <MemoryProposalCard key={p.id} prompt={p} answer={reply} />;
+          case 'vault-login':
+            return <VaultLoginCard key={p.id} prompt={p} answer={reply} />;
+          case 'vault-logout':
+            return <VaultLogoutCard key={p.id} prompt={p} answer={reply} />;
           default:
             return null;
         }

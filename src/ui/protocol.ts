@@ -158,7 +158,9 @@ export interface OpenPrompt {
     | 'save-file'
     | 'confirm'
     | 'model-consent'
-    | 'memory-proposal';
+    | 'memory-proposal'
+    | 'vault-login'
+    | 'vault-logout';
   conversationId: string;
   tabId?: number;
   /** Everything the card shows; fixed titles and lines are the panel's own strings. */

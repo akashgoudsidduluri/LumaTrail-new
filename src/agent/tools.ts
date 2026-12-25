@@ -7,6 +7,7 @@ import { SAVE_FILE_TOOL } from './save-file';
 import { CREATE_BRIEF_TOOL } from './document-tool';
 import { SAVE_PDF_TOOL } from './pdf-tool';
 import { PROPOSE_MEMORY_TOOL } from './memory-tool';
+import { VAULT_LOGIN_TOOL, VAULT_LOGOUT_TOOL } from './vault-login-tool';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
 
@@ -122,6 +123,8 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
     CREATE_BRIEF_TOOL,
     SAVE_PDF_TOOL,
     PROPOSE_MEMORY_TOOL,
+    VAULT_LOGIN_TOOL,
+    VAULT_LOGOUT_TOOL,
     ...agentTools,
   ];
 }
@@ -145,7 +148,14 @@ export function toolsForRun(options: {
 export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === 'done' || tool === 'ask_user') return 'control';
   if (tool === 'wait') return 'wait';
-  if (tool === 'save_file' || tool === 'create_brief' || tool === 'save_pdf' || tool === 'propose_memory')
+  if (
+    tool === 'save_file' ||
+    tool === 'create_brief' ||
+    tool === 'save_pdf' ||
+    tool === 'propose_memory' ||
+    tool === 'vault_login' ||
+    tool === 'vault_logout'
+  )
     return 'state';
   if (tool === 'read_attachment') return 'read';
   if (tool === 'tabs') return args.action === 'list' ? 'read' : 'mutate';

@@ -12,6 +12,7 @@ import { DATA_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/
 import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
 import { syncRelayClient } from './relay-client';
 import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
+import { addLogin, listMaskedLogins, removeLogin, updateLogin } from '@src/store/vault-logins';
 
 export const runManager = new RunManager();
 listenForPanels(runManager);
@@ -64,12 +65,27 @@ setUninstallPage();
 // Experimental vault: options page unlocks the worker session (passphrase
 // transits only inside this extension, never stored or logged).
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
-  const m = message as { type?: string; op?: string; passphrase?: string };
+  const m = message as {
+    type?: string;
+    op?: string;
+    passphrase?: string;
+    id?: string;
+    login?: { origin: string; username: string; password: string; permission?: string };
+  };
   if (m?.type !== VAULT_REQUEST || sender.id !== chrome.runtime.id) return;
   const done = (async () => {
     if (m.op === 'unlock') return { ok: true, names: await unlockVault(m.passphrase ?? '') };
     if (m.op === 'lock') {
       lockVault();
+      return { ok: true };
+    }
+    // Login CRUD runs in the worker (its session is the one agent runs use).
+    // Passwords transit only inside this extension; replies are masked.
+    if (m.op === 'login-list') return { ok: true, logins: listMaskedLogins() };
+    if (m.op === 'login-add' && m.login) return { ok: true, login: await addLogin(m.login) };
+    if (m.op === 'login-update' && m.id && m.login) return { ok: true, login: await updateLogin(m.id, m.login) };
+    if (m.op === 'login-remove' && m.id) {
+      await removeLogin(m.id);
       return { ok: true };
     }
     if (m.op === 'status') {

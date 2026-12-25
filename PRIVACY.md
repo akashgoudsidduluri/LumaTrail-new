@@ -46,7 +46,7 @@
   This is ordinary browser storage, **not** a device-protected vault. Use a
   dedicated clean profile; avoid real keys in development builds.
 - **Experimental vault (opt-in, unaudited).** Settings → Memory can move
-  provider API keys into a passphrase-encrypted local vault (AES-GCM,
+  provider API keys and saved site logins into a passphrase-encrypted local vault (AES-GCM,
   PBKDF2; ciphertext only in storage, manual unlock, 5-minute auto-lock,
   erase any time). It is **not** a password-manager replacement and has
   had no security audit — keep real passwords in your browser's password

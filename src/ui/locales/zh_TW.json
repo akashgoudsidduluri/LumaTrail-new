@@ -510,5 +510,14 @@
   "card.memory.body": "代理提議儲存這條您陳述的事實，供以後對話使用。只有您在同意卡上勾選記憶框時，它才會傳送給模型。您可隨時在「設定 → 記憶」中編輯或刪除。",
   "card.memory.meta": "範圍：{scope} · 來源：{source} · 到期：{expires}",
   "card.memory.approve": "記住",
-  "card.memory.decline": "不要記住"
+  "card.memory.decline": "不要記住",
+  "card.vaultLogin.title": "使用已保存的登录？",
+  "card.vaultLogin.body": "LumaTrail 将在 {origin} 填写并提交您已保存的登录。",
+  "card.vaultLogin.note": "密码保存在此设备的加密保险库中，绝不会发送给模型。如需一次性验证码，仍需您本人完成。",
+  "card.vaultLogin.approve": "以 {user} 登录",
+  "card.vaultLogin.decline": "不要登录",
+  "card.vaultLogout.title": "退出登录？",
+  "card.vaultLogout.body": "LumaTrail 将在 {origin} 点击退出并确认已退出。",
+  "card.vaultLogout.approve": "退出登录",
+  "card.vaultLogout.decline": "保持登录"
 }

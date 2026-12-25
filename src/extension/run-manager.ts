@@ -93,6 +93,11 @@ import {
 import type { ConsentDecision, ConsentProposal, DataClass, ProviderGrant } from '@src/lumatrail/provider-consent';
 import { presentOptional } from '@src/agent/consent-categories';
 import { BUILD_ID } from '@src/lumatrail/build-id';
+import { loginsForOrigin, maskedLogin } from '@src/lumatrail/vault-logins';
+import { listLogins } from '@src/store/vault-logins';
+import { vaultSession } from '@src/store/vault';
+import { fillVaultLogin, vaultLogout } from './vault-login';
+import { trustedOrigin } from '@src/lumatrail/signin';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
 import { endOf } from './analytics-payload';
@@ -1209,6 +1214,77 @@ export class RunManager {
       await addMemoryFact(fact);
       return {
         text: `propose_memory · approved and stored (${fact.scope}, expires ${new Date(fact.expiresAt).toISOString().slice(0, 10)}). It is sent to models only when the consent card's memory box is checked.`,
+        isError: false,
+      };
+    }
+
+    if (call.toolName === 'vault_login' || call.toolName === 'vault_logout') {
+      const tabs = await this.scope.tabsOf(conversationId);
+      const tabId = typeof args.tabId === 'number' && tabs.includes(args.tabId) ? args.tabId : tabs[0];
+      if (tabId === undefined) return { text: `error NO_TAB\nNo tab in this conversation.`, isError: true };
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const trusted = tab?.url ? trustedOrigin(tab.url) : null;
+      if (!trusted)
+        return { text: `error ORIGIN\nCannot verify this tab's origin; sign-in is the user's step.`, isError: true };
+      if (call.toolName === 'vault_logout') {
+        const answer = await this.broker.open<'approve' | 'decline'>(
+          conversationId,
+          'vault-logout',
+          { origin: trusted.origin },
+          signal,
+          { tabId },
+        );
+        if (answer !== 'approve')
+          return { text: 'vault_logout · the user declined; nothing was clicked.', isError: true };
+        const out = await vaultLogout(tabId, trusted.origin);
+        return {
+          text: `vault_logout · ${out.status} on ${trusted.origin}.`,
+          isError: !out.ok,
+        };
+      }
+      if (!vaultSession.unlocked)
+        return {
+          text: 'error VAULT_LOCKED\nThe vault is locked. Ask the user to unlock it in Settings → Memory → Vault, then retry; or hand sign-in to the user.',
+          isError: true,
+        };
+      const matches = loginsForOrigin(listLogins(), tab!.url!);
+      if (!matches.length)
+        return {
+          text: `error NO_LOGIN\nNo saved vault login for ${trusted.origin} (exact origin only). Sign-in is the user's step; do not ask for the password in chat.`,
+          isError: true,
+        };
+      let chosen = matches.length === 1 && matches[0].permission === 'auto' ? matches[0] : null;
+      if (!chosen) {
+        const answer = await this.broker.open<string>(
+          conversationId,
+          'vault-login',
+          {
+            origin: trusted.origin,
+            verified: trusted.verified,
+            loopback: trusted.loopback,
+            logins: matches.map(maskedLogin),
+          },
+          signal,
+          { tabId },
+        );
+        chosen = matches.find(l => `approve:${l.id}` === answer) ?? null;
+        if (!chosen)
+          return {
+            text: 'vault_login · the user declined; nothing was filled. Do not retry another way.',
+            isError: true,
+          };
+      }
+      const filled = await fillVaultLogin(tabId, chosen, true);
+      if (!filled.ok)
+        return {
+          text: `error VAULT_LOGIN_${filled.status.toUpperCase().replaceAll('-', '_')}\nSign-in did not complete (${filled.status}); hand it to the user if it persists.`,
+          isError: true,
+        };
+      return {
+        text:
+          filled.status === 'otp-step'
+            ? `vault_login · credentials submitted on ${trusted.origin}; the site now asks for a one-time code — that is the user's step (ask_user takeover).`
+            : `vault_login · ${filled.status} on ${trusted.origin}. Verify signed-in state by observing the page; do not assume success.`,
         isError: false,
       };
     }

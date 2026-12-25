@@ -70,3 +70,4 @@ import './stage3';
 import './stage4';
 import './stage5';
 import './stage6';
+import './vault-login';
