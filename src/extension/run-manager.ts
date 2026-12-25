@@ -1,7 +1,7 @@
 // The RunManager: one run per active conversation, the panel commands, run records and statuses. The worker owns the
 // run; panels are views that can close and reopen.
 import { AgentLoop, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@src/agent/loop';
-import type { LoopEnd } from '@src/agent/loop';
+import type { FallbackTurnContext, FallbackTurnOutcome, LoopEnd } from '@src/agent/loop';
 import type { HostPort } from '@src/agent/ports';
 import type { Session, UserStepDetails } from '@src/browser-control';
 import { agentSystemPrompt } from '@src/agent/prompt';
@@ -72,7 +72,12 @@ import { OLD_KEYS, UPGRADE_KEY, deleteOldChats } from '@src/store/legacy';
 import { upgradeFromOldVersion } from './upgrade';
 import { WHATS_NEW_KEY } from '@src/store/whats-new';
 import { RATING_ANSWER_KEY, RATING_KEY, afterFinishedRun, ratingStorage } from '@src/store/rating';
+import { requestOutputLimit, streamTurn } from '@src/llm';
 import type { ToolCallRequest } from '@src/llm';
+import { turnEffort } from '@src/agent/run';
+import { fallbackOrder, runFallbackChain } from '@src/lumatrail/model-fallback';
+import type { FallbackEntry } from '@src/lumatrail/model-fallback';
+import { appendUsage, readFallbackConfig } from '@src/store/model-fallback';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
 import type { Sink } from './journal';
@@ -1236,18 +1241,27 @@ export class RunManager {
         return { text: `error CALENDAR\n${e instanceof Error ? e.message : String(e)}`, isError: true };
       }
     }
-    if (['gmail_search','drive_search','drive_read','github_repo'].includes(call.toolName)) {
+    if (['gmail_search', 'drive_search', 'drive_read', 'github_repo'].includes(call.toolName)) {
       const cat = call.toolName.startsWith('gmail') ? 'gmail' : call.toolName.startsWith('drive') ? 'drive' : 'github';
       const grant = this.#consents.get(conversationId)?.grant;
       if (!grant?.dataClasses.includes(cat as never))
-        return { text: `error CONNECTOR_CONSENT\nThe consent card ${cat} box was not checked, so no ${cat} data was requested.`, isError: true };
+        return {
+          text: `error CONNECTOR_CONSENT\nThe consent card ${cat} box was not checked, so no ${cat} data was requested.`,
+          isError: true,
+        };
       try {
-        const text = call.toolName === 'gmail_search' ? await gmailSearch(String(args.query ?? ''))
-          : call.toolName === 'drive_search' ? await driveSearch(String(args.query ?? ''))
-          : call.toolName === 'drive_read' ? await driveRead(String(args.fileId ?? ''))
-          : await githubRepo(String(args.owner ?? ''), String(args.repo ?? ''));
+        const text =
+          call.toolName === 'gmail_search'
+            ? await gmailSearch(String(args.query ?? ''))
+            : call.toolName === 'drive_search'
+              ? await driveSearch(String(args.query ?? ''))
+              : call.toolName === 'drive_read'
+                ? await driveRead(String(args.fileId ?? ''))
+                : await githubRepo(String(args.owner ?? ''), String(args.repo ?? ''));
         return { text, isError: false };
-      } catch (e) { return { text: `error CONNECTOR\n${e instanceof Error ? e.message : String(e)}`, isError: true }; }
+      } catch (e) {
+        return { text: `error CONNECTOR\n${e instanceof Error ? e.message : String(e)}`, isError: true };
+      }
     }
     if (call.toolName === 'vault_login' || call.toolName === 'vault_logout') {
       const tabs = await this.scope.tabsOf(conversationId);
@@ -1692,10 +1706,19 @@ export class RunManager {
         const present = presentOptional(branch, sinceEntryId);
         if (settings.profileName.trim() && !present.includes('profile')) present.push('profile');
         if (memoryFacts.length && !present.includes('memory')) present.push('memory');
-        if ((await getCalendarClientId().catch(() => '')) && (await calendarConnected().catch(() => false)) && !present.includes('calendar'))
+        if (
+          (await getCalendarClientId().catch(() => '')) &&
+          (await calendarConnected().catch(() => false)) &&
+          !present.includes('calendar')
+        )
           present.push('calendar');
-        for (const k of ['gmail','drive','github'] as const)
-          if ((await getConnectorClientId(k).catch(() => '')) && (await connectorConnected(k).catch(() => false)) && !present.includes(k)) present.push(k);
+        for (const k of ['gmail', 'drive', 'github'] as const)
+          if (
+            (await getConnectorClientId(k).catch(() => '')) &&
+            (await connectorConnected(k).catch(() => false)) &&
+            !present.includes(k)
+          )
+            present.push(k);
         const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {
@@ -1741,6 +1764,7 @@ export class RunManager {
           }
         }
         const consentCheck = consent.check;
+        const fallback = await this.#fallbackOptions(conversationId, model, controller.signal);
         // One-use approval ledger scoped to this run: writes on origins outside the scope are prompted.
         session.approvals = createRunApprovals(initialOrigins).port;
         session.outcomes = outcomeStore().port;
@@ -1772,6 +1796,8 @@ export class RunManager {
           allowScreenshots,
           consentCheck,
           consentScope: consent.scope,
+          ...(fallback.modelFallback ? { modelFallback: fallback.modelFallback } : {}),
+          onModelUsage: fallback.onModelUsage,
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal, model.ref),
           restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
@@ -1916,6 +1942,201 @@ export class RunManager {
       const message = error instanceof ModelUnavailable ? error.message : String((error as Error)?.message ?? error);
       await this.#notice(conversationId, message, 'error');
     }
+  }
+
+  /**
+   * Model fallback router + usage ledger (build .18). Reads the user's
+   * ordered chain once per run. Each fallback destination gets its own
+   * consent gate: a remembered grant for the exact provider/model/
+   * endpoint/categories covers it without a card; otherwise the panel
+   * consent card asks before anything is sent, and a refusal stops the
+   * chain (later entries are not tried). Usage is recorded locally
+   * (counts/tokens/user-entered price estimate only, never keys).
+   */
+  async #fallbackOptions(
+    conversationId: string,
+    primary: Awaited<ReturnType<typeof resolveModel>>,
+    signal: AbortSignal,
+  ): Promise<{
+    modelFallback?: { timeoutMs: number; tryFallback: (ctx: FallbackTurnContext) => Promise<FallbackTurnOutcome> };
+    onModelUsage: (event: {
+      providerId: string;
+      model: string;
+      ok: boolean;
+      inputTokens?: number;
+      outputTokens?: number;
+    }) => void;
+  }> {
+    const config = await readFallbackConfig().catch(() => ({ enabled: false, chain: [], timeoutMs: 0 }));
+    const priceFor = (providerId: string, model: string) =>
+      config.chain.find(e => e.providerId === providerId && e.model === model);
+    const onModelUsage = (event: {
+      providerId: string;
+      model: string;
+      ok: boolean;
+      inputTokens?: number;
+      outputTokens?: number;
+    }) => {
+      const price = priceFor(event.providerId, event.model);
+      void appendUsage({ ...event, ...(price ? { price } : {}) }).catch(() => undefined);
+    };
+    const entries = fallbackOrder(config, primary.ref);
+    if (!entries.length) return { onModelUsage };
+    // Per-run consent gates per fallback destination, so a per-run grant
+    // is asked once, not on every turn.
+    const gates = new Map<string, ConsentGate>();
+    const tryFallback = async (ctx: FallbackTurnContext) => {
+      // Resolve chain entries first; a removed/locked model is skipped
+      // (it cannot receive anything), a consent refusal stops the chain.
+      const resolved: Array<{ entry: FallbackEntry; model: Awaited<ReturnType<typeof resolveModel>> }> = [];
+      for (const entry of entries) {
+        const model = await resolveModel({
+          model: { providerId: entry.providerId, model: entry.model },
+          reasoning: primary.reasoning,
+        }).catch(() => null);
+        if (model) resolved.push({ entry, model });
+      }
+      if (!resolved.length)
+        return {
+          stopped: 'Model fallback stopped: no configured fallback model is available. Nothing extra was sent.',
+        };
+      const byEntry = new Map(resolved.map(r => [`${r.entry.providerId}\0${r.entry.model}`, r.model]));
+      const consent = async (entry: FallbackEntry): Promise<boolean> => {
+        const model = byEntry.get(`${entry.providerId}\0${entry.model}`)!;
+        const baseUrl = effectiveBaseUrl(model.providerKind ?? '', model.baseUrl);
+        const present = OPTIONAL_CATEGORIES.filter(c => ctx.categories.includes(c));
+        const proposal = buildConsentProposal({
+          providerId: entry.providerId,
+          providerName: model.providerName ?? entry.providerId,
+          kind: model.providerKind ?? '',
+          model: entry.model,
+          baseUrl,
+          present,
+          screenshotsOffered: model.profile.vision,
+          reasons: ['provider-changed'],
+        });
+        const request = {
+          providerId: entry.providerId,
+          model: entry.model,
+          kind: model.providerKind ?? '',
+          baseUrl,
+          dataClasses: ctx.categories,
+          screenshots: ctx.categories.includes('screenshots'),
+        };
+        const key = `${entry.providerId}\0${entry.model}\0${proposal.destination.origin}`;
+        let gate = gates.get(key);
+        if (gate && gate.check(request).length === 0) return true;
+        gate = new ConsentGate();
+        gates.set(key, gate);
+        const remembered = await rememberedConsentStore()
+          .find(proposal, { requirePresent: true })
+          .catch(() => null);
+        if (remembered && gate.adopt(remembered) && gate.check(request).length === 0) return true;
+        const answer = await this.broker.open<ConsentDecision>(
+          conversationId,
+          'model-consent',
+          {
+            providerName: proposal.providerName,
+            model: proposal.model,
+            origin: proposal.destination.origin,
+            host: proposal.destination.host,
+            locality: proposal.destination.locality,
+            required: [...proposal.required],
+            optional: [...proposal.optional],
+            present: [...proposal.present],
+            durationMinutes: Math.round(proposal.durationMs / 60_000),
+            rememberedExpiresAt: new Date(Date.now() + REMEMBERED_CONSENT_MS).toISOString().slice(0, 10),
+            reasons: [...proposal.reasons],
+          },
+          signal,
+        );
+        const decision: ConsentDecision =
+          answer !== 'withdrawn' && answer?.outcome === 'allow'
+            ? {
+                outcome: 'allow',
+                categories: Array.isArray(answer.categories) ? answer.categories : [],
+                screenshots: answer.screenshots === true,
+                remember: answer.remember === true,
+              }
+            : { outcome: 'deny' };
+        const grant = gate.decide(proposal, decision);
+        if (!grant) return false;
+        if (grant.remembered)
+          await rememberedConsentStore()
+            .save(grant)
+            .catch(() => undefined);
+        // The payload already carries ctx.categories; if the user left a
+        // present category unchecked, sending would widen the grant.
+        return gate.check(request).length === 0;
+      };
+      const attempt = async (entry: FallbackEntry) => {
+        const model = byEntry.get(`${entry.providerId}\0${entry.model}`)!;
+        let timedOut = false;
+        let attemptSignal = ctx.signal;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        if (config.timeoutMs > 0) {
+          const controller = new AbortController();
+          ctx.signal.addEventListener('abort', () => controller.abort(), { once: true });
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, config.timeoutMs);
+          attemptSignal = controller.signal;
+        }
+        const { reasoning, noneRetry } = turnEffort(model);
+        const reply = await streamTurn({
+          chat: model.chat,
+          system: ctx.system,
+          messages: ctx.messages,
+          tools: ctx.tools,
+          maxOutputTokens: requestOutputLimit(model.profile),
+          reasoning,
+          noneRetry,
+          signal: attemptSignal,
+          onTextDelta: ctx.onTextDelta,
+        });
+        if (timer) clearTimeout(timer);
+        if (ctx.signal.aborted) return { ok: true as const, value: reply };
+        if (!reply.error && !timedOut) return { ok: true as const, value: reply };
+        void appendUsage({
+          providerId: entry.providerId,
+          model: entry.model,
+          ok: false,
+          inputTokens: reply.usage?.input,
+          outputTokens: reply.usage?.output,
+          price: entry,
+        }).catch(() => undefined);
+        return {
+          ok: false as const,
+          status: reply.error?.status,
+          network: reply.error?.network,
+          timedOut,
+          message: reply.error?.message ?? 'model call timed out',
+        };
+      };
+      const result = await runFallbackChain(
+        resolved.map(r => r.entry),
+        consent,
+        attempt,
+      );
+      if (result.kind === 'ok') {
+        const model = byEntry.get(`${result.entry.providerId}\0${result.entry.model}`)!;
+        return {
+          reply: result.value,
+          providerId: result.entry.providerId,
+          model: result.entry.model,
+          label: `${model.providerName ?? result.entry.providerId} · ${result.entry.model}`,
+        };
+      }
+      if (result.kind === 'consent-stopped')
+        return {
+          stopped:
+            `Model fallback stopped: ${result.entry.model} was not approved for this data, ` +
+            'so nothing was sent to it or to any later fallback.',
+        };
+      return null;
+    };
+    return { modelFallback: { timeoutMs: config.timeoutMs, tryFallback }, onModelUsage };
   }
 
   /**

@@ -1,9 +1,23 @@
-// LumaTrail desktop relay (Stage 6 prototype). Node >=20, zero deps, no cloud.
-// Phone (LAN) <-> this relay <-> extension (outbound long-poll).
+// LumaTrail relay. Node >=20, zero deps.
+// Phone <-> this relay <-> extension (outbound long-poll).
 // Remote can send chat/stop only. Approvals/consent/sign-in/payment are
-// panel-only: no endpoint accepts them.
+// panel-only: no endpoint accepts them, in LAN or cloud mode.
+//
+// Modes (build .18):
+// - lan (default): plain HTTP on a trusted home network, labelled as such.
+// - cloud: TLS is mandatory. Either terminate TLS here (RELAY_TLS_CERT +
+//   RELAY_TLS_KEY files) or run behind a TLS reverse proxy / platform
+//   router that terminates TLS (RELAY_BEHIND_TLS_PROXY=1, e.g. Render,
+//   Railway, Fly.io, Azure). Insecure cloud mode is refused at startup.
+//   Cloud pairing also needs a long pairing secret (RELAY_PAIR_CODE,
+//   >=12 chars) instead of the LAN 6-digit code.
+// Push notifications are an interface only: disabled until VAPID keys +
+// subject are configured (RELAY_VAPID_PUBLIC_KEY / _PRIVATE_KEY /
+// RELAY_VAPID_SUBJECT). Status endpoints report the honest state.
 import http from 'node:http';
+import https from 'node:https';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const MAX_BODY = 16384, MAX_TEXT = 4000, PAIR_TTL = 10*60e3, TOKEN_TTL = 30*24*3600e3;
@@ -11,10 +25,75 @@ const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const eq = (a,b)=> a.length===b.length && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const redact = t => String(t).replace(/\bBearer\s+\S+/gi,'Bearer [redacted]').replace(/\bsk-[A-Za-z0-9_-]{8,}/g,'[redacted]').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g,'[redacted:email]').slice(0,80);
 
+/** Push is enabled only with a full VAPID config; otherwise honestly disabled. */
+export function pushStatusFromConfig(push) {
+  if (!push?.vapidPublicKey || !push?.vapidPrivateKey)
+    return { enabled: false, reason: 'push disabled: no VAPID keys configured on the relay' };
+  if (!push.subject || !/^(mailto:|https:)/.test(push.subject))
+    return { enabled: false, reason: 'push disabled: VAPID subject (mailto:/https:) not configured' };
+  return { enabled: true, reason: 'push configured (VAPID); delivery still needs a live subscription' };
+}
+
+/**
+ * Parses relay config from env. Throws (refuses to start) on insecure or
+ * incomplete cloud/TLS configuration — fail closed, never downgrade.
+ * `readFile` is injectable for tests.
+ */
+export function relayConfigFromEnv(env = process.env, readFile = p => readFileSync(p, 'utf8')) {
+  const mode = (env.RELAY_MODE || 'lan').toLowerCase();
+  if (mode !== 'lan' && mode !== 'cloud') throw new Error(`RELAY_MODE must be lan or cloud, got "${mode}"`);
+  const certPath = env.RELAY_TLS_CERT || '';
+  const keyPath = env.RELAY_TLS_KEY || '';
+  if (!!certPath !== !!keyPath) throw new Error('RELAY_TLS_CERT and RELAY_TLS_KEY must be set together');
+  let tls = null;
+  if (certPath) {
+    try {
+      tls = { cert: readFile(certPath), key: readFile(keyPath) };
+    } catch (e) {
+      throw new Error(`cannot read TLS cert/key files: ${e.message}`);
+    }
+    if (!tls.cert.includes('BEGIN CERTIFICATE') || !tls.key.includes('PRIVATE KEY'))
+      throw new Error('TLS cert/key files do not look like PEM certificate + private key');
+  }
+  const behindTlsProxy = env.RELAY_BEHIND_TLS_PROXY === '1';
+  if (mode === 'cloud' && !tls && !behindTlsProxy)
+    throw new Error(
+      'insecure cloud mode refused: set RELAY_TLS_CERT+RELAY_TLS_KEY, or RELAY_BEHIND_TLS_PROXY=1 ' +
+      'when a platform/reverse proxy terminates TLS in front of this process');
+  const pairCode = env.RELAY_PAIR_CODE || '';
+  if (mode === 'cloud' && pairCode.length < 12)
+    throw new Error('cloud mode requires RELAY_PAIR_CODE of at least 12 characters (the LAN 6-digit code is not enough on the internet)');
+  const push = {
+    vapidPublicKey: env.RELAY_VAPID_PUBLIC_KEY || '',
+    vapidPrivateKey: env.RELAY_VAPID_PRIVATE_KEY || '',
+    subject: env.RELAY_VAPID_SUBJECT || '',
+  };
+  return {
+    mode,
+    tls,
+    behindTlsProxy,
+    pairCode: pairCode || undefined,
+    port: Number(env.PORT || env.RELAY_PORT || 8799),
+    host: env.RELAY_HOST || '0.0.0.0',
+    push,
+    pushStatus: pushStatusFromConfig(push),
+  };
+}
+
 export function createRelay(opts={}) {
+  const mode = opts.mode || 'lan';
+  const tls = opts.tls || null;
+  const behindTlsProxy = !!opts.behindTlsProxy;
+  if (mode === 'cloud' && !tls && !behindTlsProxy)
+    throw new Error('insecure cloud mode refused: TLS cert/key or a TLS-terminating proxy is required');
+  if (mode === 'cloud' && (!opts.pairingCode || String(opts.pairingCode).length < 12))
+    throw new Error('cloud mode requires a pairing code of at least 12 characters');
   const pairingCode = opts.pairingCode || String(crypto.randomInt(100000,1000000));
+  const pushStatus = pushStatusFromConfig(opts.push);
+  const subscriptions = []; // push subscriptions, only when push is configured
   const pairCreated = Date.now();
   let phoneHash=null, extHash=null, tokenExp=0, seq=0, pairAttempts=0;
+  const pairAttemptsByIp = new Map();
   const queue=[]; // commands for extension
   const events=[]; // events for phone
   const audit=[];
@@ -23,16 +102,34 @@ export function createRelay(opts={}) {
   const wake=k=>{ waiters[k].splice(0).forEach(r=>r()); };
   const authed=(req,hash)=>{ const t=(req.headers.authorization||'').replace(/^Bearer\s+/,''); return hash && t && Date.now()<tokenExp && eq(sha(t),hash); };
   async function body(req){ let n=0; const chunks=[]; for await(const c of req){ n+=c.length; if(n>MAX_BODY) throw new Error('too large'); chunks.push(c);} return JSON.parse(Buffer.concat(chunks).toString()||'{}'); }
-  const send=(res,code,obj)=>{ res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'}); res.end(JSON.stringify(obj)); };
+  const send=(res,code,obj)=>{ res.writeHead(code,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff',...(tls||behindTlsProxy?{'strict-transport-security':'max-age=31536000'}:{})}); res.end(JSON.stringify(obj)); };
   const wait=(k,ms)=>new Promise(r=>{ const t=setTimeout(r,ms); waiters[k].push(()=>{clearTimeout(t);r();}); });
 
-  const server=http.createServer(async(req,res)=>{
+  // Push hook: interface only. Disabled until VAPID is configured; when
+  // configured, an empty-payload Web Push (RFC 8292 VAPID) is attempted
+  // and the real result reported. Never fakes delivery.
+  async function notifyPush(event) {
+    if (!pushStatus.enabled) return { delivered: false, reason: pushStatus.reason };
+    if (!subscriptions.length) return { delivered: false, reason: 'push configured but no subscription registered' };
+    if (opts.pushSend) {
+      try { return { delivered: !!(await opts.pushSend(event, subscriptions)), reason: 'push provider contacted' }; }
+      catch { return { delivered: false, reason: 'push send failed' }; }
+    }
+    return { delivered: false, reason: 'push configured; no sender wired in this build' };
+  }
+
+  const handler = async(req,res)=>{
     const u=new URL(req.url,'http://x');
     try{
-      if(req.method==='GET'&&u.pathname==='/'){ res.writeHead(200,{'content-type':'text/html'}); return res.end(PAGE); }
+      if(req.method==='GET'&&u.pathname==='/healthz')
+        return send(res,200,{ok:true,mode,tls:!!tls,behindTlsProxy,push:pushStatus,paired:!!phoneHash});
+      if(req.method==='GET'&&u.pathname==='/'){ res.writeHead(200,{'content-type':'text/html','x-content-type-options':'nosniff'}); return res.end(PAGE); }
       if(req.method==='POST'&&u.pathname==='/api/pair'){
         if(Date.now()-pairCreated>PAIR_TTL) return send(res,410,{error:'pairing code expired; restart relay'});
-        if(++pairAttempts>10) return send(res,429,{error:'too many attempts'});
+        const ip = req.socket.remoteAddress || '?';
+        const ipAttempts = (pairAttemptsByIp.get(ip) || 0) + 1;
+        pairAttemptsByIp.set(ip, ipAttempts);
+        if(++pairAttempts>10 || ipAttempts>10) return send(res,429,{error:'too many attempts'});
         const b=await body(req);
         if(!eq(sha(String(b.code||'')),sha(pairingCode))) { log('pair-fail'); return send(res,401,{error:'bad code'}); }
         const phoneToken=crypto.randomBytes(32).toString('hex');
@@ -42,8 +139,16 @@ export function createRelay(opts={}) {
       }
       if(req.method==='POST'&&u.pathname==='/api/revoke'){
         if(!authed(req,phoneHash)&&!authed(req,extHash)) return send(res,401,{error:'unauthorized'});
-        phoneHash=extHash=null; queue.length=0; log('revoked'); wake('ext'); wake('phone');
+        phoneHash=extHash=null; queue.length=0; subscriptions.length=0; log('revoked'); wake('ext'); wake('phone');
         return send(res,200,{ok:true});
+      }
+      if(req.method==='POST'&&u.pathname==='/api/push/subscribe'){
+        if(!authed(req,phoneHash)) return send(res,401,{error:'unauthorized'});
+        if(!pushStatus.enabled) return send(res,501,{error:pushStatus.reason,push:pushStatus});
+        const b=await body(req);
+        if(typeof b.endpoint!=='string' || !b.endpoint.startsWith('https://')) return send(res,400,{error:'bad subscription endpoint'});
+        if(subscriptions.length<5) subscriptions.push({endpoint:b.endpoint.slice(0,512),keys:b.keys||{}});
+        log('push-subscribed'); return send(res,202,{ok:true,push:pushStatus});
       }
       if(req.method==='POST'&&u.pathname==='/api/chat'){
         if(!authed(req,phoneHash)) return send(res,401,{error:'unauthorized'});
@@ -69,6 +174,7 @@ export function createRelay(opts={}) {
           detail:b.detail?String(b.detail).slice(0,300):undefined,at:Date.now()};
         events.push(ev); if(events.length>200)events.shift();
         log('event:'+ev.type,ev.id,ev.text||ev.detail||''); wake('phone');
+        if(ev.type==='result'||ev.type==='needs-panel') void notifyPush(ev);
         return send(res,200,{ok:true,seq});
       }
       if(req.method==='GET'&&u.pathname==='/api/events'){
@@ -84,15 +190,16 @@ export function createRelay(opts={}) {
       }
       return send(res,404,{error:'not found'});
     }catch(e){ return send(res,400,{error:String(e.message||e)}); }
-  });
-  return {server,pairingCode,audit,queue,events,
+  };
+  const server = tls ? https.createServer({cert:tls.cert,key:tls.key}, handler) : http.createServer(handler);
+  return {server,pairingCode,audit,queue,events,mode,tls:!!tls,pushStatus,notifyPush,
     listen:(port=8799,host='0.0.0.0')=>new Promise(r=>server.listen(port,host,()=>r(server.address()))),
     close:()=>new Promise(r=>server.close(r))};
 }
 
 const PAGE=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>LumaTrail relay</title><style>body{font-family:system-ui;margin:16px;background:#0b1220;color:#e8eefc}input,button{font-size:16px;padding:10px;border-radius:10px} #log{white-space:pre-wrap;margin:12px 0}</style>
-<h2>LumaTrail</h2><div id=pair><input id=code inputmode=numeric placeholder="6-digit pairing code"> <button onclick=pair()>Pair</button></div>
+<h2>LumaTrail</h2><div id=pair><input id=code placeholder="Pairing code"> <button onclick=pair()>Pair</button></div>
 <div id=chat hidden><div id=log></div><input id=text style="width:70%" placeholder="Message your browser agent"> <button onclick=send()>Send</button> <button onclick=stop()>Stop</button> <button onclick=revoke()>Revoke</button>
 <p>Approvals, sign-in and payment stay in the extension panel.</p></div>
 <script>
@@ -107,9 +214,23 @@ async function poll(){while(tok){try{const r=await fetch('/api/events?since='+si
 </script>`;
 
 if(import.meta.url===pathToFileURL(process.argv[1]).href){
-  const port=Number(process.env.RELAY_PORT||8799);
-  const relay=createRelay({onAudit:l=>console.log(l)});
-  const addr=await relay.listen(port);
-  console.log(`LumaTrail relay on http://<this-machine-LAN-IP>:${addr.port}  pairing code: ${relay.pairingCode} (10 min)`);
+  let config;
+  try {
+    config = relayConfigFromEnv();
+  } catch (e) {
+    console.error(`LumaTrail relay refused to start: ${e.message}`);
+    process.exit(1);
+  }
+  const relay=createRelay({
+    mode: config.mode, tls: config.tls, behindTlsProxy: config.behindTlsProxy,
+    pairingCode: config.pairCode, push: config.push,
+    onAudit:l=>console.log(l),
+  });
+  const addr=await relay.listen(config.port, config.host);
+  const scheme = config.tls ? 'https' : 'http';
+  console.log(`LumaTrail relay (${config.mode}${config.tls?', TLS':config.behindTlsProxy?', behind TLS proxy':', plain HTTP LAN only'}) on ${scheme}://<host>:${addr.port}  pairing code: ${relay.pairingCode} (10 min)`);
+  console.log(`Push: ${config.pushStatus.reason}`);
   console.log('Phone: open that URL, enter code. Extension: Settings > Data > Relay, paste relay URL + extension token shown on phone.');
+  const shutdown=()=>{ relay.close().then(()=>process.exit(0)); setTimeout(()=>process.exit(0),3000).unref(); };
+  process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
 }

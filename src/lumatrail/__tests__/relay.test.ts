@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { pairingExpired, relayAuditLine, relayEventFromPanel, validateRelayCommand, validateRelayUrl } from '../relay';
+import {
+  createPushHook,
+  pairingExpired,
+  pushStatus,
+  relayAuditLine,
+  relayEventFromPanel,
+  validateRelayCommand,
+  validateRelayUrl,
+} from '../relay';
 
 describe('relay policy', () => {
   it('accepts chat and stop, bounds text', () => {
@@ -29,5 +37,40 @@ describe('relay policy', () => {
     expect(ev?.type).toBe('needs-panel');
     const res = relayEventFromPanel('a1', { type: 'message_end', entry: { kind: 'assistant', text: 'done' } });
     expect(res).toMatchObject({ type: 'result', text: 'done' });
+  });
+
+  it('cloud relay: https/wss only, explicit consent for exact origin', () => {
+    expect(validateRelayUrl('http://relay.example.com').ok).toBe(false);
+    expect(validateRelayUrl('ws://relay.example.com').ok).toBe(false);
+    expect(validateRelayUrl('https://relay.example.com').ok).toBe(false);
+    expect(validateRelayUrl('https://relay.example.com', { cloudConsentOrigin: 'https://other.example.com' }).ok).toBe(
+      false,
+    );
+    const cloud = validateRelayUrl('wss://relay.example.com', { cloudConsentOrigin: 'https://relay.example.com' });
+    expect(cloud.ok).toBe(true);
+    if (cloud.ok) {
+      expect(cloud.scope).toBe('cloud');
+      expect(cloud.tls).toBe(true);
+      expect(cloud.url).toBe('https://relay.example.com');
+      expect(cloud.consentScope).toContain('panel');
+    }
+  });
+  it('LAN http allowed but labelled plain HTTP; LAN https labelled TLS', () => {
+    const lan = validateRelayUrl('http://192.168.1.5:8799');
+    expect(lan.ok && lan.scope === 'lan' && !lan.tls && lan.label.includes('plain HTTP')).toBe(true);
+    const lanTls = validateRelayUrl('https://192.168.1.5:8799');
+    expect(lanTls.ok && lanTls.tls && lanTls.label.includes('TLS')).toBe(true);
+    expect(validateRelayUrl('http://user:pass@192.168.1.5:8799').ok).toBe(false);
+  });
+  it('push is honestly disabled until VAPID configured, never fakes delivery', async () => {
+    expect(pushStatus(undefined).enabled).toBe(false);
+    expect(pushStatus({ vapidPublicKey: 'a' }).enabled).toBe(false);
+    expect(pushStatus({ vapidPublicKey: 'a', vapidPrivateKey: 'b', subject: 'mailto:x@example.com' }).enabled).toBe(
+      true,
+    );
+    const hook = createPushHook(undefined);
+    const res = await hook.notify({ type: 'result', id: 'a1', text: 'done', at: 0 });
+    expect(res.delivered).toBe(false);
+    expect(res.reason).toContain('disabled');
   });
 });

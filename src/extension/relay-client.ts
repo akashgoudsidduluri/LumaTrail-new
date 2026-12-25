@@ -85,7 +85,7 @@ export function syncRelayClient(runManager: RunManager): void {
   void (async () => {
     const s = await readRelaySettings();
     if (!s.enabled || !s.token) return;
-    const url = validateRelayUrl(s.url);
+    const url = validateRelayUrl(s.url, { cloudConsentOrigin: s.cloudConsentOrigin || undefined });
     if (!url.ok) {
       console.info(relayAuditLine('relay-bad-url', '-', url.error));
       return;

@@ -3,6 +3,15 @@
 Apache-2.0; see LICENSE and NOTICE.
 
 ## Added by LumaTrail
+
+- Relay TLS/cloud + model fallback routing (build .18): cloud relay mode
+  with mandatory TLS (cert/key files or TLS-terminating proxy), insecure
+  cloud refused, explicit per-origin cloud consent in Settings, LAN http
+  labelled, push hook honestly disabled until VAPID configured; ordered
+  user fallback chain on 402/408/429/5xx/network/timeout with consent
+  re-asked per destination (refusal stops the chain) and a local
+  usage/cost ledger from user-entered prices. See docs/RELAY.md and
+  docs/MODEL-FALLBACK.md.
 - Standalone **LumaTrail Reader** (`reader/`): MV3, permissions exactly
   activeTab+scripting+sidePanel+storage, no host permissions, zero network,
   cited excerpts/table rows, sensitive-page refusal, session invalidation.

@@ -36,27 +36,140 @@ export function validateRelayCommand(raw: unknown): { ok: true; command: RelayCo
   return { ok: true, command: { type: 'chat', id: m.id, text, at } };
 }
 
-/** Relay URL must be localhost or private LAN, http(s); no cloud default. */
-export function validateRelayUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
+export type RelayScope = 'lan' | 'cloud';
+export interface RelayUrlOk {
+  ok: true;
+  /** http(s) origin the long-poll client uses (wss:// is normalized to https://). */
+  url: string;
+  scope: RelayScope;
+  /** True only for https/wss. LAN http is allowed but labelled insecure. */
+  tls: boolean;
+  host: string;
+  /** Human label shown in Settings, e.g. "LAN (plain HTTP, trusted Wi-Fi only)". */
+  label: string;
+  /** Exact consent scope text for a cloud relay; empty for LAN. */
+  consentScope: string;
+}
+
+export function isPrivateRelayHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    host.endsWith('.local')
+  );
+}
+
+/**
+ * Relay URL policy (build .18):
+ * - localhost / private LAN: http or https (ws/wss normalized), labelled;
+ *   plain HTTP is LAN-only and never accepted for a public host.
+ * - Cloud (public host): https/wss ONLY, and only with explicit user
+ *   consent for that exact origin (`cloudConsentOrigin` must equal the
+ *   URL origin). Consent is never inferred from typing the URL.
+ * The consent scope names what transits the relay: phone chat/stop text
+ * and status/result events. Approvals, consent, sign-in, payment and
+ * OTP stay panel-only in every mode.
+ */
+export function validateRelayUrl(
+  raw: string,
+  opts: { cloudConsentOrigin?: string } = {},
+): RelayUrlOk | { ok: false; error: string } {
   let u: URL;
   try {
     u = new URL(raw.trim());
   } catch {
     return { ok: false, error: 'not a URL' };
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: 'http(s) only' };
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return { ok: false, error: 'http(s) or ws(s) only' };
   if (u.username || u.password) return { ok: false, error: 'no credentials in URL' };
+  const tls = u.protocol === 'https:' || u.protocol === 'wss:';
   const host = u.hostname.toLowerCase();
-  const priv =
-    host === 'localhost' ||
-    host === '::1' ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    host.endsWith('.local');
-  if (!priv) return { ok: false, error: 'relay must be localhost or private LAN' };
-  return { ok: true, url: u.origin };
+  const origin = `${tls ? 'https' : 'http'}://${u.host}`;
+  if (isPrivateRelayHost(host)) {
+    return {
+      ok: true,
+      url: origin,
+      scope: 'lan',
+      tls,
+      host,
+      label: tls ? 'LAN (TLS)' : 'LAN (plain HTTP, trusted Wi-Fi only)',
+      consentScope: '',
+    };
+  }
+  if (!tls) return { ok: false, error: 'cloud relay must use https/wss; plain http is LAN-only' };
+  if (opts.cloudConsentOrigin !== origin)
+    return {
+      ok: false,
+      error: `cloud relay ${origin} needs explicit consent for that exact origin in Settings`,
+    };
+  return {
+    ok: true,
+    url: origin,
+    scope: 'cloud',
+    tls: true,
+    host,
+    label: `Cloud relay (TLS) at ${host}`,
+    consentScope:
+      `Phone chat/stop text and run status/result events transit ${origin} over TLS. ` +
+      'Approvals, provider consent, sign-in, payment and OTP stay in the extension panel; ' +
+      'the relay cannot approve anything. Revoke by disabling the relay or revoking on the relay.',
+  };
+}
+
+// --- Push notifications: interface only, honestly disabled --------------------
+// No push is sent until a VAPID key pair + subject are configured on the
+// relay AND a browser subscription exists. Until then every status read
+// says disabled with the reason; there is no fake "enabled" state.
+
+export interface PushConfig {
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  /** mailto: or https: contact required by RFC 8292. */
+  subject?: string;
+}
+
+export interface PushStatus {
+  enabled: boolean;
+  reason: string;
+}
+
+export function pushStatus(config: PushConfig | undefined): PushStatus {
+  if (!config?.vapidPublicKey || !config?.vapidPrivateKey)
+    return { enabled: false, reason: 'push disabled: no VAPID keys configured on the relay' };
+  if (!config.subject || !/^(mailto:|https:)/.test(config.subject))
+    return { enabled: false, reason: 'push disabled: VAPID subject (mailto:/https:) not configured' };
+  return { enabled: true, reason: 'push configured (VAPID); delivery still needs a live subscription' };
+}
+
+export interface PushHook {
+  status: PushStatus;
+  /** Resolves delivered:false while disabled; never throws, never fakes delivery. */
+  notify: (event: RelayEvent) => Promise<{ delivered: boolean; reason: string }>;
+}
+
+export function createPushHook(
+  config: PushConfig | undefined,
+  send?: (event: RelayEvent) => Promise<boolean>,
+): PushHook {
+  const status = pushStatus(config);
+  return {
+    status,
+    notify: async event => {
+      if (!status.enabled || !send) return { delivered: false, reason: status.reason };
+      try {
+        const delivered = await send(event);
+        return { delivered, reason: delivered ? 'sent to push provider' : 'push provider refused' };
+      } catch {
+        return { delivered: false, reason: 'push send failed' };
+      }
+    },
+  };
 }
 
 export function pairingExpired(createdAt: number, now: number): boolean {

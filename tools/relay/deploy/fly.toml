@@ -1,0 +1,25 @@
+# Fly.io: TLS terminated by Fly's edge. From repo root:
+#   fly deploy --config tools/relay/deploy/fly.toml --dockerfile tools/relay/deploy/Dockerfile
+#   fly secrets set RELAY_PAIR_CODE=... (>=12 chars)
+app = "lumatrail-relay"
+primary_region = "bom"
+
+[build]
+  dockerfile = "tools/relay/deploy/Dockerfile"
+
+[env]
+  RELAY_MODE = "cloud"
+  RELAY_BEHIND_TLS_PROXY = "1"
+  PORT = "8799"
+
+[http_service]
+  internal_port = 8799
+  force_https = true
+  auto_stop_machines = true
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"

@@ -3,7 +3,7 @@
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
 import { requestOutputLimit, streamTurn } from '@src/llm';
-import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
+import type { ModelMessage, ToolCallRequest, ToolDefinition, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
 import type {
   CheckpointRecord,
@@ -51,6 +51,21 @@ import {
 } from '../lumatrail/evidence';
 import type { ObservedText } from '../lumatrail/evidence';
 import type { ConsentCallInfo, ConsentScope } from './consent-categories';
+import { isFallbackEligible } from '../lumatrail/model-fallback';
+import type { FailureInfo } from '../lumatrail/model-fallback';
+
+/** Context handed to the worker's fallback router for one failed turn. */
+export interface FallbackTurnContext {
+  categories: readonly DataClass[];
+  messages: ModelMessage[];
+  tools: Record<string, ToolDefinition>;
+  system: string;
+  signal: AbortSignal;
+  onTextDelta: (delta: string) => void;
+  failure: FailureInfo;
+}
+export type FallbackTurnOutcome =
+  { reply: TurnResult; providerId: string; model: string; label: string } | { stopped: string } | null;
 
 /**
  * Every tool result is capped; a cut keeps a boundary's end marker and says
@@ -126,6 +141,24 @@ export interface LoopOptions {
   consentCheck?: (info: ConsentCallInfo) => Promise<void>;
   /** Categories outside the approved scope, left out of every request. */
   consentScope?: () => ConsentScope;
+  /**
+   * User-configured model fallback (build .18). Present only when the
+   * user enabled a chain in Settings. The worker router re-checks
+   * consent per exact fallback destination before sending; a refused
+   * destination stops the chain and is reported, never skipped silently.
+   */
+  modelFallback?: {
+    timeoutMs: number;
+    tryFallback: (ctx: FallbackTurnContext) => Promise<FallbackTurnOutcome>;
+  };
+  /** Local usage ledger hook: counts/tokens only, never keys or content. */
+  onModelUsage?: (event: {
+    providerId: string;
+    model: string;
+    ok: boolean;
+    inputTokens?: number;
+    outputTokens?: number;
+  }) => void;
   /** The conversation's mode, for the page header; only the user changes it. */
   mode?: () => PermissionMode;
   now?: () => Date;
@@ -1440,21 +1473,105 @@ export class AgentLoop {
     emit({ type: 'message_start', id });
     let text = '';
     const { reasoning, noneRetry } = turnEffort(model);
-    const reply = await streamTurn({
+    const toolDefs = Object.fromEntries(
+      tools.map(t => [t.name, { description: t.description, parameters: t.parameters }]),
+    );
+    const onTextDelta = (delta: string) => {
+      text += delta;
+      emit({ type: 'message_update', id, text });
+    };
+    // Optional per-attempt timeout, only when the user configured a
+    // fallback chain with one. A timeout before anything streamed is a
+    // fallback-eligible failure; the user's own Stop is not.
+    const fb = this.options.modelFallback;
+    let timedOut = false;
+    let attemptSignal = signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (fb && fb.timeoutMs > 0) {
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, fb.timeoutMs);
+      attemptSignal = controller.signal;
+    }
+    let replyModelRef = model.ref;
+    let reply = await streamTurn({
       chat: model.chat,
       system: this.options.system,
       messages,
-      tools: Object.fromEntries(tools.map(t => [t.name, { description: t.description, parameters: t.parameters }])),
+      tools: toolDefs,
       maxOutputTokens: requestOutputLimit(model.profile),
       reasoning,
       noneRetry,
       beforeAttempt: checkConsent,
-      signal,
-      onTextDelta: delta => {
-        text += delta;
-        emit({ type: 'message_update', id, text });
-      },
+      signal: attemptSignal,
+      onTextDelta,
     });
+    if (timer) clearTimeout(timer);
+    this.options.onModelUsage?.({
+      providerId: model.ref.providerId,
+      model: model.ref.model,
+      ok: !reply.error && reply.finish !== 'aborted',
+      inputTokens: reply.usage?.input,
+      outputTokens: reply.usage?.output,
+    });
+    // Fallback: only on billing/rate/server/network/timeout failure,
+    // only when nothing streamed (a partial reply is never replayed to
+    // another destination), and only through the user's chain with a
+    // fresh consent check per destination inside the router.
+    const failure: FailureInfo =
+      timedOut && !signal.aborted
+        ? { timedOut: true, message: 'model call timed out' }
+        : { status: reply.error?.status, network: reply.error?.network, message: reply.error?.message };
+    if (
+      fb &&
+      !signal.aborted &&
+      !text &&
+      reply.toolCalls.length === 0 &&
+      (timedOut || reply.error) &&
+      !reply.error?.overflow &&
+      isFallbackEligible(failure)
+    ) {
+      const outcome = await fb
+        .tryFallback({
+          categories,
+          messages,
+          tools: toolDefs,
+          system: this.options.system,
+          signal,
+          onTextDelta,
+          failure,
+        })
+        .catch(() => null);
+      if (outcome && 'reply' in outcome) {
+        reply = outcome.reply;
+        replyModelRef = { providerId: outcome.providerId, model: outcome.model };
+        this.options.onModelUsage?.({
+          providerId: outcome.providerId,
+          model: outcome.model,
+          ok: !reply.error && reply.finish !== 'aborted',
+          inputTokens: reply.usage?.input,
+          outputTokens: reply.usage?.output,
+        });
+        await this.#noteOnce(
+          'model-fallback',
+          `The chosen model failed (${failure.status ?? (failure.timedOut ? 'timeout' : 'network')}); ` +
+            `continued with your fallback ${outcome.label}.`,
+        );
+      } else if (outcome && 'stopped' in outcome) {
+        await this.#noteOnce('model-fallback-stopped', outcome.stopped);
+      }
+    } else if (timedOut && !signal.aborted && reply.finish === 'aborted') {
+      // Timed out with no fallback available: report as an error, not a Stop.
+      reply = {
+        ...reply,
+        finish: 'error',
+        error: { message: 'The model call timed out.', overflow: false, network: true },
+      };
+    }
     learnFrom(model, reply);
     if (reply.reasoningDropped) await this.#noteDropped();
     if (reply.imagesDropped) await this.#noteOnce('images', IMAGES_DROPPED);
@@ -1482,7 +1599,7 @@ export class AgentLoop {
         {
           id,
           meta: {
-            model: model.ref,
+            model: replyModelRef,
             ...(sent && !reply.reasoningDropped ? { reasoning: sent } : {}),
             usage: reply.usage ? { ...ZERO_USAGE, ...reply.usage } : undefined,
             durationMs: reply.durationMs,

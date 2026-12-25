@@ -78,3 +78,15 @@
   server operator configures SMTP) proves identity only and cannot
   decrypt synced data. Saved-login passwords are never shown to anyone
   — no reveal, copy or plaintext export, only edit/delete.
+
+- **Model fallback (opt-in, off by default).** If you configure a fallback
+  chain in Settings, a failed model call may continue with the next model
+  in your chain — only after that destination passes the same provider
+  consent (remembered exact grant or the panel card). A local usage ledger
+  (request/token counts and estimates from prices you enter) stays in this
+  browser; no keys, prompts or replies are recorded in it.
+- **Cloud relay (opt-in).** The phone relay is LAN-only unless you deploy
+  it with TLS and tick explicit consent for that exact origin in Settings.
+  Phone chat/stop text and run status/result events then transit that
+  relay; approvals, consent, sign-in and payment stay in the panel. Push
+  notifications are disabled until VAPID keys are configured on the relay.
