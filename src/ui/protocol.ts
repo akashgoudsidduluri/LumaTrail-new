@@ -150,7 +150,15 @@ export type DisplayEntry =
 
 export interface OpenPrompt {
   id: string;
-  kind: 'write-card' | 'handover' | 'ask-takeover' | 'ask-input' | 'save-file' | 'confirm' | 'model-consent' | 'memory-proposal';
+  kind:
+    | 'write-card'
+    | 'handover'
+    | 'ask-takeover'
+    | 'ask-input'
+    | 'save-file'
+    | 'confirm'
+    | 'model-consent'
+    | 'memory-proposal';
   conversationId: string;
   tabId?: number;
   /** Everything the card shows; fixed titles and lines are the panel's own strings. */
@@ -255,3 +263,5 @@ export const DATA_REQUEST = 'nb.data';
 export const VAULT_REQUEST = 'lt.vault';
 /** Settings → Watches asks the worker to sync alarms or check one watch now. */
 export const WATCH_REQUEST = 'lt.watch';
+/** Settings -> Data -> Relay asks the worker to (re)sync the relay client. */
+export const RELAY_REQUEST = 'lt.relay';

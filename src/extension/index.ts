@@ -8,8 +8,9 @@ import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
-import { DATA_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
+import { DATA_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
 import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
+import { syncRelayClient } from './relay-client';
 import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
 
 export const runManager = new RunManager();
@@ -81,5 +82,15 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     r => reply(r),
     error => reply({ ok: false, error: String(error) }),
   );
+  return true;
+});
+
+// Desktop relay (Stage 6): outbound long-poll to user's local relay only.
+syncRelayClient(runManager);
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string };
+  if (m?.type !== RELAY_REQUEST || sender.id !== chrome.runtime.id) return;
+  syncRelayClient(runManager);
+  reply({ ok: true });
   return true;
 });
