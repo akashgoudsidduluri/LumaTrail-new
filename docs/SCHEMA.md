@@ -47,3 +47,18 @@ timeout — use PgBouncer/Neon pooler before scaling instances.
    production path. No live Postgres was available in the test VM —
    migrations are source-reviewed + file-store parity tested, not
    executed against Postgres here.
+
+## Skills applied (2026-12-25 production pass, migration 004)
+- **production-software-engineering** (master): modular monolith kept
+  (microservices/CQRS/saga/k8s deliberately not adopted — unjustified
+  at this scale), request-id + structured access logs (no bodies/
+  tokens/emails), `/ready` separate from `/health`, graceful SIGTERM
+  shutdown draining the pool.
+- **postgresql-table-design**: length CHECKs, FK/access-path indexes,
+  TEXT/TIMESTAMPTZ/JSONB choices reviewed.
+- **supabase**: RLS deny-all plus REVOKE of `anon`/`authenticated`
+  table grants when those roles exist; no service-role key in clients.
+- **api-design-principles**: additive machine-readable error `code`
+  beside the human string (no breaking change), sessions list capped.
+- **architecture-patterns**: ports/adapters already present as the
+  store adapter (Postgres/file); domain stays framework-free.

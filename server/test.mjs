@@ -160,6 +160,8 @@ for (let i = 0; i < 11; i++)
   lastStatus = (await call('POST', '/v1/login', { email: 'ratelimit@example.com', password: 'wrong-password' })).status;
 check('auth rate limit 429', lastStatus === 429);
 const healthRes = await fetch(base + '/health');
+check('ready endpoint', (await call('GET', '/ready')).json.ready === true);
+check('error code additive', (await call('GET', '/v1/blobs')).json.code === 'unauthorized');
 check('security headers', healthRes.headers.get('x-content-type-options') === 'nosniff'
   && healthRes.headers.get('cache-control') === 'no-store');
 check('logout', (await call('POST', '/v1/logout', {}, token)).status === 200);

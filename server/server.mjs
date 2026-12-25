@@ -55,7 +55,7 @@ if (process.env.DATABASE_URL) {
     });
     await pg.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
-    for (const f of ['001_init.sql', '002_auth.sql', '003_hardening.sql']) {
+    for (const f of ['001_init.sql', '002_auth.sql', '003_hardening.sql', '004_production.sql']) {
       const done = await pg.query('SELECT 1 FROM schema_migrations WHERE name=$1', [f]);
       if (done.rows.length) continue;
       const sql = readFileSync(new URL(`./migrations/${f}`, import.meta.url), 'utf8');
@@ -445,18 +445,34 @@ function validRecoveryWrap(w) {
 }
 
 const json = (res, status, body, headers = {}) => {
+  // Additive machine-readable code alongside the human error string
+  // (api-design: consistent errors without breaking existing clients).
+  const out = body && typeof body.error === 'string' && !body.code
+    ? { ...body, code: body.error.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) }
+    : body;
   res.writeHead(status, {
     'content-type': 'application/json',
     'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
+    ...(res.requestId ? { 'x-request-id': res.requestId } : {}),
     ...headers,
   });
-  res.end(JSON.stringify(body));
+  res.end(JSON.stringify(out));
 };
 const tooMany = (res, retryAfter) =>
   json(res, 429, { error: 'too many attempts, try again later' }, { 'retry-after': String(retryAfter) });
 
 export const server = createServer(async (req, res) => {
+  res.requestId = randomBytes(8).toString('hex');
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    // Structured access log: no bodies, no tokens, no emails.
+    console.log(JSON.stringify({
+      t: new Date().toISOString(), id: res.requestId, method: req.method,
+      path: String(req.url).split('?')[0], status: res.statusCode,
+      ms: Date.now() - startedAt,
+    }));
+  });
   try {
     const url = new URL(req.url, 'http://localhost');
     let raw = '';
@@ -467,6 +483,11 @@ export const server = createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/health')
       return json(res, 200, { ok: true, storage: pg ? 'postgres' : 'file-dev-fallback', ciphertextOnly: true });
+    if (req.method === 'GET' && url.pathname === '/ready') {
+      // Readiness != liveness: DB must answer before traffic is routed.
+      if (pg) await pg.query('SELECT 1');
+      return json(res, 200, { ready: true });
+    }
 
     if (req.method === 'GET' && url.pathname === '/v1/auth/methods')
       return json(res, 200, {
@@ -588,7 +609,7 @@ export const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/v1/sessions') {
       const list = await store.listSessions(accountId);
       return json(res, 200, {
-        sessions: list.map(s => ({
+        sessions: list.slice(0, 100).map(s => ({
           id: s.id, deviceLabel: s.deviceLabel, createdAt: s.createdAt,
           lastSeenAt: s.lastSeenAt, expiresAt: s.expiresAt,
           current: s.tokenHash === session.tokenHash,
@@ -668,4 +689,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   server.listen(PORT, () => console.log(`lumatrail-sync on :${PORT}`));
   const timer = setInterval(() => store.cleanup().catch(() => undefined), 3600_000);
   timer.unref();
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.on(signal, () => {
+      server.close(async () => {
+        if (pg) await pg.end().catch(() => undefined);
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(1), 10_000).unref();
+    });
+  }
 }
