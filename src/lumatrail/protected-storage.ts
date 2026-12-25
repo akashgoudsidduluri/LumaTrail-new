@@ -7,7 +7,9 @@
  * storage. Simulated evidence only: it stores nothing, ever.
  */
 
-export const PROTECTED_STORAGE_ENABLED = false;
+/** Experimental vault exists (vault.ts); still unaudited, opt-in only. */
+export const PROTECTED_STORAGE_ENABLED = false; // legacy mock gate stays off
+export const EXPERIMENTAL_VAULT_ENABLED = true;
 export const LONG_TERM_MEMORY_ENABLED = false;
 
 export class ProtectedStorageDisabledError extends Error {

@@ -5,7 +5,6 @@ import {
   capabilityOf,
   findModel,
   getLive,
-  keysStorage,
   learnFacts,
   learnt,
   LOCAL_KINDS,
@@ -15,6 +14,7 @@ import {
 } from '@src/store/settings';
 import type { LivePair } from '@src/store/types';
 import type { ResolvedModel } from '@src/agent/run';
+import { resolveProviderKey } from '@src/store/vault';
 
 export class ModelUnavailable extends Error {}
 
@@ -77,7 +77,13 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
   if (found.model.noToolCalling) {
     throw new ModelUnavailable(`${ref.model} did not pass the tool-calling test and cannot run the agent.`);
   }
-  const keys = await keysStorage.get();
+  const resolvedKey = await resolveProviderKey(found.provider.id);
+  if (resolvedKey.vaultLocked) {
+    throw new ModelUnavailable(
+      "This provider's API key is in the experimental vault, which is locked. Unlock it in Settings \u2192 Memory, then retry.",
+    );
+  }
+  const keys = { [found.provider.id]: resolvedKey.key ?? '' };
   // Ollama and LM Studio are asked again at the start of each run: the window a server loads can change. A server that
   // answers and has not loaded the model clears the loaded mark, so an old loaded number never raises the window; a slow
   // or silent server keeps what was found before.

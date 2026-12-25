@@ -43,15 +43,22 @@
 - **Storage.** Settings, provider configs, API keys and history are stored in
   this Chrome profile (`chrome.storage.local`, IndexedDB, session storage).
   This is ordinary browser storage, **not** a device-protected vault. Use a
-  dedicated clean profile; avoid real keys in development builds. Deleting a
+  dedicated clean profile; avoid real keys in development builds.
+- **Experimental vault (opt-in, unaudited).** Settings → Memory can move
+  provider API keys into a passphrase-encrypted local vault (AES-GCM,
+  PBKDF2; ciphertext only in storage, manual unlock, 5-minute auto-lock,
+  erase any time). It is **not** a password-manager replacement and has
+  had no security audit — keep real passwords in your browser's password
+  manager. Vault contents are never sent to a model. Deleting a
   conversation or "delete everything" removes local records; exports you saved
   are your files.
 - **Memory** that the agent writes itself is off/not in this release; only
   what you write in Settings → Memory is kept: your profile name and
   custom instructions, stored locally, never inferred from chats or
   pages. The profile name is sent only when its consent box is checked;
-  clear the field to erase it. Earlier messages are erased by deleting
-  their conversation.
+  clear the field to erase it. Settings → Memory also lists each
+  conversation's user-written messages, exports memory redacted, and
+  erases one or all conversations plus profile/instructions.
 - **Permissions.** The agent needs broad access to act in your tabs
   (debugger, tabs, scripting, host access) — treat the development build as
   privileged and run it in a clean profile. The standalone reader asks only

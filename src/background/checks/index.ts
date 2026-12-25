@@ -66,3 +66,4 @@ import './next-phase-privacy';
 import './memory-ux';
 import './phase2';
 import './stage2';
+import './stage3';

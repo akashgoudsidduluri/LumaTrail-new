@@ -251,3 +251,5 @@ export type PanelEvent = PanelEventBody & { seq: number; conversationId: string 
  * `{ type: DATA_REQUEST, op: 'delete-all' }`, answered with `{ ok: true }`.
  */
 export const DATA_REQUEST = 'nb.data';
+/** Vault unlock/lock/status for the worker session: `{type, op, passphrase?}` (same-extension only). */
+export const VAULT_REQUEST = 'lt.vault';

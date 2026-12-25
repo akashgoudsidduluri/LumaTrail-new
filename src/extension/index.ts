@@ -8,7 +8,8 @@ import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
-import { DATA_REQUEST } from '@src/ui/protocol';
+import { DATA_REQUEST, VAULT_REQUEST } from '@src/ui/protocol';
+import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
 
 export const runManager = new RunManager();
 listenForPanels(runManager);
@@ -46,3 +47,27 @@ void runManager.restore().catch(error => console.error('[runs] restore failed', 
 void upgradeFromOldVersion().catch(error => console.error('[upgrade] move failed', error));
 // LumaTrail: no analytics, no survey, no uninstall page. The uninstall URL is explicitly cleared.
 setUninstallPage();
+
+// Experimental vault: options page unlocks the worker session (passphrase
+// transits only inside this extension, never stored or logged).
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string; op?: string; passphrase?: string };
+  if (m?.type !== VAULT_REQUEST || sender.id !== chrome.runtime.id) return;
+  const done = (async () => {
+    if (m.op === 'unlock') return { ok: true, names: await unlockVault(m.passphrase ?? '') };
+    if (m.op === 'lock') {
+      lockVault();
+      return { ok: true };
+    }
+    if (m.op === 'status') {
+      const record = await readVaultRecord();
+      return { ok: true, exists: !!record, unlocked: vaultSession.unlocked, names: record?.entryNames ?? [] };
+    }
+    throw new Error('unknown vault request');
+  })();
+  done.then(
+    r => reply(r),
+    error => reply({ ok: false, error: String(error) }),
+  );
+  return true;
+});

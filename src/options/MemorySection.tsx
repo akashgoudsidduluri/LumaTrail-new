@@ -8,6 +8,8 @@ import { CUSTOM_INSTRUCTIONS_MAX } from '@src/store/types';
 import { useStorage } from '@src/ui/hooks';
 import { t } from '@src/ui/i18n';
 import { SettingsCard } from './SettingsCard';
+import { VaultCard } from './VaultCard';
+import { MemoryControls } from './MemoryControls';
 
 /**
  * Custom instructions: edited here only, kept as typed and saved after a pause or on leaving the field, so the stored
@@ -105,6 +107,8 @@ export function MemorySection() {
       <h2 className="sr-only">{t('settings.nav.memory')}</h2>
       <ProfileName />
       <CustomInstructions />
+      <VaultCard />
+      <MemoryControls />
     </div>
   );
 }
