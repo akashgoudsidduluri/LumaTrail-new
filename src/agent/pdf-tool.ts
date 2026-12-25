@@ -17,11 +17,10 @@ export const SAVE_PDF_TOOL: AgentTool = {
   parameters: {
     type: 'object',
     properties: {
-      filename: { type: 'string', description: 'Plain .pdf file name' },
-      title: { type: 'string', description: 'Document title' },
+      filename: { type: 'string' },
+      title: { type: 'string' },
       content: {
         type: 'string',
-        description: 'Whole document, Markdown-ish text',
       },
     },
     required: ['filename', 'title', 'content'],

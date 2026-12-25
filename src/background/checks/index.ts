@@ -75,3 +75,4 @@ import './stage8-sync';
 import './vault-login';
 import './stage9-auth';
 import './account-entry';
+import './chat-watch';

@@ -14,14 +14,13 @@ export const PROPOSE_MEMORY_TOOL: AgentTool = {
   parameters: {
     type: 'object',
     properties: {
-      fact: { type: 'string', description: 'One short sentence, e.g. "Prefers dark themes in generated UI."' },
+      fact: { type: 'string' },
       source: {
         type: 'string',
         enum: ['user-message'],
-        description: 'User-stated only.',
       },
       scope: { type: 'string', enum: ['global', 'preferences', 'projects', 'people'] },
-      expiresInDays: { type: 'number', description: 'Expiry days (default 180).' },
+      expiresInDays: { type: 'number' },
     },
     required: ['fact', 'source'],
     additionalProperties: false,

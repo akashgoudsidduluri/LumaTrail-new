@@ -434,6 +434,24 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
   );
 }
 
+function WatchConfirmCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const d = prompt.data;
+  return (
+    <Frame title="Create this watch?" tone="yours">
+      <Line>{plain(d.name)}</Line>
+      <Line muted>{plain(d.scope)}</Line>
+      <Buttons>
+        <button type="button" className={primary} onClick={() => answer('approve')}>
+          Create watch
+        </button>
+        <button type="button" className={secondary} onClick={() => answer('decline')}>
+          Cancel
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
 function VaultLoginCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
   const logins = Array.isArray(d.logins) ? (d.logins as { id: string; maskedUsername: string }[]) : [];
@@ -499,6 +517,8 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <VaultLoginCard key={p.id} prompt={p} answer={reply} />;
           case 'vault-logout':
             return <VaultLogoutCard key={p.id} prompt={p} answer={reply} />;
+          case 'watch-confirm':
+            return <WatchConfirmCard key={p.id} prompt={p} answer={reply} />;
           default:
             return null;
         }

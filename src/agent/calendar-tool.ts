@@ -7,12 +7,12 @@ export const CALENDAR_FREEBUSY_TOOL: AgentTool = {
   name: 'calendar_freebusy',
   source: 'agent',
   group: 'working',
-  description: 'Google Calendar busy/free between ISO times (max 31d); busy blocks only.',
+  description: 'Calendar busy/free only.',
   parameters: {
     type: 'object',
     properties: {
-      start: { type: 'string', description: 'ISO start' },
-      end: { type: 'string', description: 'ISO end' },
+      start: { type: 'string' },
+      end: { type: 'string' },
     },
     required: ['start', 'end'],
     additionalProperties: false,

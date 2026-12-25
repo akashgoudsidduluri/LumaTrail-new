@@ -102,6 +102,10 @@ function toolGuide(tools: string[]): string {
       '- vault_login/logout: approval fill; OTP=user.',
     );
   if (has('calendar_freebusy')) lines.push('- calendar_freebusy: busy/free only.');
+  if (has('create_watch'))
+    lines.push(
+      '- watch: chat watches, omit url=current tab.',
+    );
   if (has('save_pdf'))
     lines.push(
       '- save_pdf: on-device PDF, preview approval.',

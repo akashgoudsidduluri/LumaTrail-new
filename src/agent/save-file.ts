@@ -23,8 +23,8 @@ export const SAVE_FILE_TOOL: AgentTool = {
   parameters: {
     type: 'object',
     properties: {
-      filename: { type: 'string', description: 'A plain file name ending in .csv, .md, .json, .txt or .html' },
-      content: { type: 'string', description: 'The whole text of the file' },
+      filename: { type: 'string' },
+      content: { type: 'string' },
       mimeType: { type: 'string', enum: Object.values(SAVE_TYPES) },
     },
     required: ['filename', 'content', 'mimeType'],

@@ -113,13 +113,12 @@ export const READ_ATTACHMENT_TOOL: AgentTool = {
   parameters: {
     type: 'object',
     properties: {
-      id: { type: 'string', description: 'The attachment id' },
-      offset: { type: 'integer', minimum: 0, description: 'Character offset to start at (default 0)' },
+      id: { type: 'string' },
+      offset: { type: 'integer', minimum: 0 },
       maxChars: {
         type: 'integer',
         minimum: 500,
         maximum: 7000,
-        description: 'At most this many characters (default 6000)',
       },
     },
     required: ['id'],

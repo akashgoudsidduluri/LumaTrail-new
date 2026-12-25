@@ -24,8 +24,8 @@ export const CREATE_BRIEF_TOOL: AgentTool = {
   parameters: {
     type: 'object',
     properties: {
-      filename: { type: 'string', description: 'A plain file name ending in .md, such as privacy-brief.md' },
-      title: { type: 'string', description: 'The brief title' },
+      filename: { type: 'string' },
+      title: { type: 'string' },
       sections: {
         type: 'array',
         minItems: 1,
@@ -41,23 +41,20 @@ export const CREATE_BRIEF_TOOL: AgentTool = {
               items: {
                 type: 'object',
                 properties: {
-                  text: { type: 'string', description: 'One concise claim, in your own words' },
+                  text: { type: 'string' },
                   sourceIds: {
                     type: 'array',
                     items: { type: 'string' },
-                    description: 'Ids of the supplied sources that support this claim',
                   },
                   unit: {
                     type: 'string',
-                    description: 'Unit of any number in the claim, exactly as observed; omit if unknown',
                   },
-                  variant: { type: 'string', description: 'Product/model variant the claim is about; omit if unknown' },
-                  date: { type: 'string', description: 'Date the claim applies to, as observed; omit if unknown' },
+                  variant: { type: 'string' },
+                  date: { type: 'string' },
                   location: {
                     type: 'string',
-                    description: 'Location the claim applies to, as observed; omit if unknown',
                   },
-                  item: { type: 'string', description: 'Exact item the claim is about; omit if unknown' },
+                  item: { type: 'string' },
                 },
                 required: ['text', 'sourceIds'],
                 additionalProperties: false,
@@ -75,12 +72,11 @@ export const CREATE_BRIEF_TOOL: AgentTool = {
         items: {
           type: 'object',
           properties: {
-            id: { type: 'string', description: 'Short id claims cite, such as S1' },
-            title: { type: 'string', description: 'The source title as shown on the page' },
-            url: { type: 'string', description: 'The URL you visited' },
+            id: { type: 'string' },
+            title: { type: 'string' },
+            url: { type: 'string' },
             excerpt: {
               type: 'string',
-              description: 'A short exact quote from the page that supports your claims (one or two sentences)',
             },
           },
           required: ['id', 'title', 'url', 'excerpt'],

@@ -45,12 +45,12 @@ defineCheck({
       const stored = await chrome.storage.local.get('lumatrail-account-card-dismissed');
       report.dismissPersisted = stored['lumatrail-account-card-dismissed'] === true;
 
+      report.advancedCollapsed = body.includes('Advanced: sync server');
       await panel(id, 'click', { label: 'Sign in' });
-      await sleep(800);
-      const tabs = await chrome.tabs.query({});
-      const options = tabs.find(t => t.url?.includes('/options.html#data'));
-      report.opensSettingsData = !!options;
-      if (options?.id) await chrome.tabs.remove(options.id).catch(() => undefined);
+      await sleep(500);
+      const reopened = (await panel(id, 'read')).body;
+      report.headerReopensCardInPanel = reopened.includes('Sign in to sync across devices (optional)');
+      report.emailFormInline = reopened.includes('Email sign-in') && reopened.includes('Create account');
 
       const ok = Object.entries(report).every(([k, v]) => k === 'image' || v === true);
       if (!ok) throw new Error(`account-entry failed: ${JSON.stringify({ ...report, image: undefined })}`);

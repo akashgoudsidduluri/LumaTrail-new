@@ -87,6 +87,10 @@ import { outcomeStore } from './outcomes';
 import { rememberedConsentStore } from './consent-store';
 import { checkMemoryProposal, memoryPromptBlock, newMemoryFact } from '@src/lumatrail/long-term-memory';
 import { addMemoryFact, listMemoryFacts, LONG_TERM_MEMORY_KEY } from '@src/store/long-term-memory';
+import { newWatch, validateWatchInput, watchConsentScope, WATCH_MAX_COUNT } from '@src/lumatrail/watch';
+import type { WatchConditionKind } from '@src/lumatrail/watch';
+import { eraseWatch, listWatches, upsertWatch } from '@src/store/watches';
+import { syncWatchAlarms } from './watch-runner';
 import {
   buildConsentProposal,
   ConsentGate,
@@ -1224,6 +1228,75 @@ export class RunManager {
       await addMemoryFact(fact);
       return {
         text: `propose_memory · approved and stored (${fact.scope}, expires ${new Date(fact.expiresAt).toISOString().slice(0, 10)}). It is sent to models only when the consent card's memory box is checked.`,
+        isError: false,
+      };
+    }
+
+
+    if (call.toolName === 'watch') {
+      const describe = (w: Awaited<ReturnType<typeof listWatches>>[number]) =>
+        `${w.id} · ${w.name} · ${w.state} · ${w.condition.kind}` +
+        `${w.condition.threshold !== undefined ? ' below ' + w.condition.threshold : ''}` +
+        `${w.condition.text ? ' contains "' + w.condition.text + '"' : ''} · every ${w.intervalMinutes}m · ${w.url}` +
+        `${w.lastStatus ? ' · last: ' + w.lastStatus + (w.lastValue ? ' (' + w.lastValue + ')' : '') : ''}`;
+      if (args.action === 'list') {
+        const watches = await listWatches();
+        return {
+          text: watches.length ? `watch · ${watches.length} watch(es):\n${watches.map(describe).join('\n')}` : 'watch · no watches yet.',
+          isError: false,
+        };
+      }
+      if (args.action !== 'create') {
+        const key = String(args.idOrName ?? '').trim().toLowerCase();
+        const watches = await listWatches();
+        const watch = watches.find(w => w.id.toLowerCase() === key) ?? watches.find(w => w.name.toLowerCase() === key);
+        if (!watch) return { text: `error WATCH_NOT_FOUND\nNo watch matching "${args.idOrName}". Use watch list.`, isError: true };
+        if (args.action === 'delete') {
+          await eraseWatch(watch.id);
+          await syncWatchAlarms();
+          return { text: `watch · deleted "${watch.name}".`, isError: false };
+        }
+        const paused = args.action !== 'resume';
+        watch.state = paused ? 'paused' : 'active';
+        await upsertWatch(watch);
+        await syncWatchAlarms();
+        return { text: `watch · "${watch.name}" is now ${watch.state}.`, isError: false };
+      }
+      // create_watch: current tab when url omitted; confirm card always.
+      const tabs = await this.scope.scopeTabs(conversationId).catch(() => []);
+      const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : tabs[0]?.url ?? '';
+      const name =
+        typeof args.name === 'string' && args.name.trim()
+          ? args.name.trim()
+          : tabs[0]?.title?.slice(0, 80) || 'Watch';
+      const valid = validateWatchInput({
+        name,
+        url,
+        condition: {
+          kind: String(args.conditionKind ?? '') as WatchConditionKind,
+          threshold: typeof args.threshold === 'number' ? args.threshold : undefined,
+          text: typeof args.text === 'string' ? args.text : undefined,
+        },
+        intervalMinutes: typeof args.intervalMinutes === 'number' ? args.intervalMinutes : 60,
+        lifetimeDays: typeof args.lifetimeDays === 'number' ? args.lifetimeDays : 7,
+        maxRuns: typeof args.maxRuns === 'number' ? args.maxRuns : 100,
+      });
+      if (!valid.ok) return { text: `error INVALID_ARGUMENT (no watch created)\n${valid.error}`, isError: true };
+      if ((await listWatches()).length >= WATCH_MAX_COUNT)
+        return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
+      const answer = await this.broker.open<'approve' | 'decline'>(
+        conversationId,
+        'watch-confirm',
+        { name: valid.input.name, url: valid.input.url, scope: watchConsentScope(valid.input) },
+        signal,
+      );
+      if (answer !== 'approve')
+        return { text: 'watch · the user declined; no watch was created.', isError: true };
+      const watch = newWatch(valid.input);
+      await upsertWatch(watch);
+      await syncWatchAlarms();
+      return {
+        text: `watch · created and active: ${describe(watch)}. Tell the user it is watching and can be paused/deleted in chat.`,
         isError: false,
       };
     }

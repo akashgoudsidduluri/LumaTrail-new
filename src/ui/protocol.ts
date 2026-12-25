@@ -160,7 +160,8 @@ export interface OpenPrompt {
     | 'model-consent'
     | 'memory-proposal'
     | 'vault-login'
-    | 'vault-logout';
+    | 'vault-logout'
+    | 'watch-confirm';
   conversationId: string;
   tabId?: number;
   /** Everything the card shows; fixed titles and lines are the panel's own strings. */

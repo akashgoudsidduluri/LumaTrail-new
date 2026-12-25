@@ -88,9 +88,16 @@ export function DataSection() {
       <PreviousCard onDeleted={measure} />
       <PrivacyCard />
       <ConnectorsCard />
-      <SyncCard />
-      <WatchesCard />
-      <RelayCard />
+      <details className="flex flex-col gap-6">
+        <summary className="cursor-pointer text-sm font-medium">
+          Advanced: sync, watches & relay forms (chat does these now — ask in the panel)
+        </summary>
+        <div className="mt-4 flex flex-col gap-6">
+          <SyncCard />
+          <WatchesCard />
+          <RelayCard />
+        </div>
+      </details>
       <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">
         {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
         {confirming ? (

@@ -10,6 +10,7 @@ import { PROPOSE_MEMORY_TOOL } from './memory-tool';
 import { VAULT_LOGIN_TOOL, VAULT_LOGOUT_TOOL } from './vault-login-tool';
 import { CALENDAR_FREEBUSY_TOOL } from './calendar-tool';
 import { CONNECTOR_TOOLS } from './connector-tools';
+import { WATCH_TOOLS } from './watch-tools';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
 
@@ -129,6 +130,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
     VAULT_LOGOUT_TOOL,
     CALENDAR_FREEBUSY_TOOL,
     ...CONNECTOR_TOOLS,
+    ...WATCH_TOOLS,
     ...agentTools,
   ];
 }
@@ -160,7 +162,8 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
     tool === 'vault_login' ||
     tool === 'vault_logout' ||
     tool === 'calendar_freebusy' ||
-    tool === 'gmail_search' || tool === 'drive_search' || tool === 'drive_read' || tool === 'github_repo'
+    tool === 'gmail_search' || tool === 'drive_search' || tool === 'drive_read' || tool === 'github_repo' ||
+    tool === 'watch'
   )
     return 'state';
   if (tool === 'read_attachment') return 'read';
