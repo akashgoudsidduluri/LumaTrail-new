@@ -7,19 +7,19 @@ describe('adaptive control prompt guidance', () => {
   const prompt = agentSystemPrompt({ tools: ['snapshot', 'click', 'scroll', 'ask_user', 'done'] });
 
   it('covers virtual dropdowns: expand, observe, choose in the popup, verify value and closed state', () => {
-    expect(prompt).toContain('dropdown or combobox that opens a popup list');
-    expect(prompt).toContain('verify the control shows the chosen value and the popup has closed');
+    expect(prompt).toContain('Dropdowns: expand, observe');
+    expect(prompt).toContain('verify value + popup closed');
   });
 
   it('covers long/virtualized lists: bounded scroll, dedupe stable records, partial coverage', () => {
-    expect(prompt).toContain('bounded increments');
-    expect(prompt).toContain('deduplicate records by their stable text');
-    expect(prompt).toContain('never present the rendered window as the whole list');
+    expect(prompt).toContain('Scroll bounded');
+    expect(prompt).toContain('deduplicate');
+    expect(prompt).toContain('report partial coverage honestly');
   });
 
   it('covers canvas/unlabeled widgets: no position guessing, screenshot only if permitted, else ask_user', () => {
-    expect(prompt).toContain('Canvas regions and controls with no accessible name');
-    expect(prompt).toContain('Do not guess what they do or click by position');
-    expect(prompt).toContain('ask_user, kind "takeover"');
+    expect(prompt).toContain('Canvas/unlabeled controls');
+    expect(prompt).toContain('never guess/click by position');
+    expect(prompt).toContain('ask_user takeover');
   });
 });

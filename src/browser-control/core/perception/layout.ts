@@ -2,6 +2,8 @@
 // It finds what the accessibility tree leaves out (a clickable div is a nameless generic node there) and gives
 // geometry to the window and the budget. Live input values in the snapshot are never printed.
 
+import { stripVolatile } from './volatile';
+
 /** The computed styles requested, in this order (about ten). */
 export const LAYOUT_STYLES = [
   'display',
@@ -157,7 +159,7 @@ export function decodeSnapshot(snapshot: RawSnapshot, scale = 1): LayoutDocument
           if (inShadow.has(i) === own) out = (out + str(n.nodeValue?.[i])).replace(/\s+/g, ' ').trimStart();
         } else for (const c of ownTree(i).reverse()) stack.push(c);
       }
-      return out.trim().slice(0, max);
+      return stripVolatile(out).slice(0, max);
     };
     const textCache = new Map<string, string>();
     const textOf = (root: number, separator: string): string => {

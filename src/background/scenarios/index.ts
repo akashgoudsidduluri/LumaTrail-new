@@ -26,3 +26,4 @@ import './set-g-loop';
 import './set-i';
 import './set-u';
 import './set-lumatrail';
+import './obscured-recovery';

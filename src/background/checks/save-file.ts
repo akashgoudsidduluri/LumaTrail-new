@@ -135,3 +135,92 @@ defineCheck({
     }
   },
 });
+
+defineCheck({
+  name: 'panel-pdf',
+  title: 'save_pdf preview, approval and real PDF download',
+  description: 'Scripted save_pdf: preview card, Save, download completes with application/pdf and %PDF-sized bytes.',
+  async run() {
+    const { generatePdf } = await import('@src/lumatrail/pdf');
+    await seedFixtureModel();
+    const page = await chrome.tabs.create({ url: `${FIXTURE_ORIGIN}/c-text.html`, active: false });
+    await waitForLoad(page.id!);
+    const view = await chrome.tabs.create({
+      url: chrome.runtime.getURL(`/sidepanel.html#tab=${page.id}`),
+      active: true,
+    });
+    await waitForLoad(view.id!);
+    await sleep(600);
+    const id = page.id!;
+    const saved: number[] = [];
+    const listener = (item: chrome.downloads.DownloadItem) => saved.push(item.id);
+    chrome.downloads.onCreated.addListener(listener);
+    const title = 'LumaTrail check report';
+    const content =
+      '## What it is\n\nA privacy-first browser agent.\n\n- Ask mode by default\n- Real PDF, generated on device';
+    try {
+      await scriptReplies([
+        { toolCalls: [{ name: 'save_pdf', input: { filename: 'nb-check-report.pdf', title, content } }] },
+        { text: 'Saved the PDF.' },
+      ]);
+      await panel(id, 'type-send', { text: 'Give me a PDF report' });
+      // Consent card first (recorded harness decision), then the save preview.
+      for (let i = 0; i < 40; i++) {
+        const body = (await panel(id, 'read')).body;
+        if (body.includes('Send to this model?')) {
+          await panel(id, 'click', { label: 'Allow once' });
+          break;
+        }
+        if (body.includes('Save this file?')) break;
+        await sleep(150);
+      }
+      let card = '';
+      for (let i = 0; i < 60 && !card.includes('Save this file?'); i++) {
+        await sleep(150);
+        card = (await panel(id, 'read')).body;
+        if (card.includes('Send to this model?')) await panel(id, 'click', { label: 'Allow once' });
+      }
+      const image = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });
+      let clickResult: { ok?: boolean } = {};
+      for (let i = 0; i < 20 && !clickResult.ok; i++) {
+        clickResult = await panel(id, 'click', { label: 'Save' });
+        await sleep(500);
+      }
+      const done = await waitForText(id, 'Saved the PDF.').catch(async () => {
+        throw new Error(`click=${JSON.stringify(clickResult)} body=${(await panel(id, 'read')).body.slice(0, 400)}`);
+      });
+      const expected = generatePdf({ title, content });
+      const items = await Promise.all(saved.map(async d => (await chrome.downloads.search({ id: d }))[0]));
+      const item = items[0];
+      const report = {
+        cardShown: card.includes('Save this file?') && card.includes('nb-check-report.pdf'),
+        previewReadable: card.includes('privacy-first browser agent'),
+        saved: /Saved nb-check-report\.pdf/.test(done.transcript),
+        downloadComplete: item?.state === 'complete',
+        mime: item?.mime,
+        fileSize: item?.fileSize,
+        expectedBytes: expected.bytes,
+        sizeMatches: item?.fileSize === expected.bytes,
+        header: expected.content.slice(0, 5),
+        clickResult,
+        pages: expected.pages,
+        image,
+      };
+      const failed =
+        !report.cardShown ||
+        !report.previewReadable ||
+        !report.saved ||
+        !report.downloadComplete ||
+        !report.sizeMatches ||
+        report.header !== '%PDF-' ||
+        report.pages < 1;
+      if (failed) throw new Error(JSON.stringify({ ...report, image: undefined, card: card.slice(0, 500) }));
+      return report;
+    } finally {
+      chrome.downloads.onCreated.removeListener(listener);
+      for (const d of saved) await remove(d);
+      await chrome.tabs.remove(view.id!).catch(() => undefined);
+      await chrome.tabs.remove(page.id!).catch(() => undefined);
+    }
+  },
+});

@@ -119,6 +119,50 @@ export function canvasNotice(count: number): string {
   );
 }
 
+/**
+ * Sponsored/carousel modules whose contents rotate: refs inside them churn between observations (the Amazon
+ * lesson: chasing a carousel card burned the turn budget). Detected from declared attributes only — roledescription,
+ * aria-label, class/id/data markers naming sponsored or carousel content. Counts topmost modules, not children.
+ */
+export function churnModulesIn(doc: LayoutDocument): number {
+  const marked = new Set<number>();
+  for (const node of doc.byIndex) {
+    if (!node || node.tag === '#text' || !node.bounds) continue;
+    const hay = [
+      node.attrs['aria-roledescription'],
+      node.attrs['aria-label'],
+      node.attrs.class,
+      node.attrs.id,
+      node.attrs['data-component-type'],
+      node.attrs['data-testid'],
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (/carousel|sponsored/i.test(hay)) marked.add(node.index);
+  }
+  let top = 0;
+  for (const index of marked) {
+    let nested = false;
+    for (let p = doc.byIndex[index]?.parent ?? -1; p >= 0; p = doc.byIndex[p]?.parent ?? -1) {
+      if (marked.has(p)) {
+        nested = true;
+        break;
+      }
+    }
+    if (!nested) top++;
+  }
+  return top;
+}
+
+/** The model-facing notice for rotating sponsored/carousel modules. */
+export function churnNotice(count: number): string {
+  return (
+    `… ${count} sponsored/carousel module${count > 1 ? 's' : ''} on the page rotate${count > 1 ? '' : 's'}: ` +
+    'refs inside them churn between observations. Prefer the stable main results; take a direct product/item link ' +
+    'early instead of chasing a rotating card, and re-observe once after a stale ref, then navigate direct.'
+  );
+}
+
 /** The model-facing notice for actionable elements the page gives no accessible name. */
 export function unlabeledNotice(count: number): string {
   return (

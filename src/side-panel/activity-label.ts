@@ -45,6 +45,7 @@ const LABELS: Record<string, MessageKey> = {
   read_attachment: 'act.readAttachment',
   save_file: 'act.saveFile',
   create_brief: 'act.createBrief',
+  save_pdf: 'act.savePdf',
 };
 
 const ALLOWED: Record<string, MessageKey> = {

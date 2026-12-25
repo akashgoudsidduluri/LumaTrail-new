@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { RefRegistry } from '../refs';
 import type { AXNode } from '../perception/ax';
 import type { Capture } from '../perception/capture';
-import { dedupeOmissions, omissionFor, virtualOmissionsIn } from '../perception/coverage';
+import { churnModulesIn, churnNotice, dedupeOmissions, omissionFor, virtualOmissionsIn } from '../perception/coverage';
 import type { LayoutDocument, LayoutNode } from '../perception/layout';
 import { buildObservation } from '../perception/observe';
 
@@ -159,5 +159,38 @@ describe('omission helpers', () => {
     const omission = omissionFor('listbox "X"', [item], 9)!;
     expect(omission).toEqual({ container: 'listbox "X"', shown: 1, total: 9, range: [1, 1] });
     expect(dedupeOmissions([omission, { ...omission }])).toHaveLength(1);
+  });
+});
+
+describe('sponsored/carousel churn modules', () => {
+  const node = (index: number, parent: number, attrs: Record<string, string>): LayoutNode => ({
+    index,
+    backendNodeId: index,
+    parent,
+    tag: 'div',
+    attrs,
+    bounds: [0, 0, 100, 20],
+    client: [0, 0, 100, 20],
+    styles: {},
+    clickable: false,
+    scrollable: false,
+    checked: false,
+  });
+  it('counts topmost sponsored/carousel modules only, not their children', () => {
+    const doc = {
+      byIndex: [
+        node(0, -1, { 'aria-roledescription': 'carousel', 'aria-label': 'Sponsored products' }),
+        node(1, 0, { class: 'sponsored-card' }),
+        node(2, -1, { 'data-component-type': 'sponsored-result' }),
+        node(3, -1, { class: 'main-results' }),
+      ],
+    } as unknown as LayoutDocument;
+    expect(churnModulesIn(doc)).toBe(2);
+    expect(churnNotice(2)).toContain('refs inside them churn');
+    expect(churnNotice(1)).toContain('direct product/item link');
+  });
+  it('claims nothing on a plain results page', () => {
+    const doc = { byIndex: [node(0, -1, { class: 'results' })] } as unknown as LayoutDocument;
+    expect(churnModulesIn(doc)).toBe(0);
   });
 });

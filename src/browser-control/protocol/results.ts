@@ -43,6 +43,8 @@ export interface ActionReceipt {
    * `name` is the suggested file name, `url` where it comes from.
    */
   downloads?: Array<{ name: string; url: string }>;
+  /** Pre-dispatch obscured recovery (centring / safe dismiss), naming the obscurer. */
+  recovery?: string;
 }
 
 /**

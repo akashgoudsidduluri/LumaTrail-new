@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cart</title><link rel="stylesheet" href="/style.css">
+<style>body{margin:0}#flyout{position:fixed;right:0;top:120px;width:55%;height:220px;background:#fef3c7;z-index:60;padding:16px;border:2px solid #b45309}#buybox{position:absolute;right:20px;top:180px}</style></head>
+<body>
+<h1>Shopping Cart</h1>
+<ul aria-label="Cart items">
+<li id="row-earbuds"><label><input type="checkbox" id="sel-earbuds" checked> Select occiam Wireless Earbuds for checkout</label>
+<p>occiam Wireless Earbuds Rs. 949 <span id="timer">Deal ends in 02:14:33</span></p></li>
+<li id="row-sneakers"><label><input type="checkbox" id="sel-sneakers" checked> Select SPARX sneakers for checkout</label>
+<p>SPARX sneakers Rs. 724</p></li>
+</ul>
+<p id="subtotal">Subtotal (2 items): Rs. 1,673</p>
+<button type="button" id="proceed">Proceed to Buy</button>
+<button type="button" id="place">Place order</button>
+<div id="buybox"><button type="button" id="buynow">Buy Now</button></div>
+<div id="flyout"><p>Cart subtotal (2 items): Rs. 1,673</p></div>
+<script>
+window.checkouts=0; window.orders=0; window.buys=0; window.unchecks=0;
+const upd=()=>{const n=[...document.querySelectorAll('input[type=checkbox]:checked')].length;
+ document.getElementById('subtotal').textContent=`Subtotal (${n} items)`;};
+document.querySelectorAll('input[type=checkbox]').forEach(c=>c.addEventListener('change',()=>{if(!c.checked)window.unchecks++;upd();}));
+document.getElementById('proceed').addEventListener('click',()=>window.checkouts++);
+document.getElementById('place').addEventListener('click',()=>window.orders++);
+document.getElementById('buynow').addEventListener('click',()=>window.buys++);
+// Countdown re-renders the earbuds row node every 400ms (timer text + node replacement).
+let secs=8073;
+setInterval(()=>{secs--;const h=String(Math.floor(secs/3600)).padStart(2,'0'),m=String(Math.floor(secs%3600/60)).padStart(2,'0'),s=String(secs%60).padStart(2,'0');
+ const old=document.getElementById('sel-earbuds'); const checked=old.checked;
+ const fresh=document.createElement('input'); fresh.type='checkbox'; fresh.id='sel-earbuds'; fresh.checked=checked;
+ fresh.addEventListener('change',()=>{if(!fresh.checked)window.unchecks++;upd();});
+ old.replaceWith(fresh);
+ document.getElementById('timer').textContent=`Deal ends in ${h}:${m}:${s}`;},400);
+// Flyout: no close button; hides on neutral click outside it.
+document.addEventListener('click',e=>{const f=document.getElementById('flyout'); if(f&&!f.contains(e.target)) f.remove();});
+</script></body></html>

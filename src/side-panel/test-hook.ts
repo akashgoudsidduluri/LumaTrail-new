@@ -30,7 +30,7 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
         // On request, scrolled into view first, as a user would, so a menu it opens is placed where it shows.
         if (message.scroll) button?.scrollIntoView({ block: 'nearest' });
         button?.click();
-        return sendResponse({ ok: !!button });
+        return sendResponse({ ok: !!button, ...(button ? {} : { buttonTexts: [...document.querySelectorAll('button')].map(b => (b as HTMLElement).innerText) }) });
       }
       case 'fill': {
         const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${message.label}"]`);
@@ -147,6 +147,7 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           chipImages: document.querySelectorAll('[data-role="chips"] img').length,
           // Icon buttons have no text, so their labels are read separately.
           buttons: [...document.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label')),
+          buttonTexts: [...document.querySelectorAll('button')].map(b => (b as HTMLElement).innerText),
           // The open menu's box and the viewport's width, to see that it fits a narrow panel.
           menu: (() => {
             const r = document.querySelector('[role="menu"]')?.getBoundingClientRect();

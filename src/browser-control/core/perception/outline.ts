@@ -12,7 +12,7 @@ import type { LayoutDocument } from './layout';
 import { enrichFrame } from './enrich';
 import { siteOf } from '../site';
 import type { VirtualOmission } from './coverage';
-import { virtualOmissionsIn } from './coverage';
+import { churnModulesIn, virtualOmissionsIn } from './coverage';
 
 /** Roles that get a ref (agent-browser's interactive roles, plus Chrome's role for <summary>). */
 export const INTERACTIVE_ROLES = new Set([
@@ -554,6 +554,8 @@ export function stitchFrames(capture: Capture): {
   canvas: number;
   /** Virtualized containers showing fewer records than their declared total. */
   virtual: VirtualOmission[];
+  /** Sponsored/carousel modules whose refs churn between observations. */
+  churn: number;
   /** The values the outline masks, for the result filter. */
   secrets: string[];
   /** A captured frame is a sensitive sign-in view: screenshots of the tab are refused (C1). */
@@ -561,13 +563,17 @@ export function stitchFrames(capture: Capture): {
 } {
   const depthStats: TreeStats = { deepCut: 0, unknownMasked: 0, secrets: [], sensitiveSignIn: 0 };
   const virtual: VirtualOmission[] = [];
+  let churn = 0;
   const trees = new Map<string, ONode[]>();
   const layout = decodeLayout(capture);
   const summary: LayoutSummary = { frames: 0, added: 0, promoted: 0 };
   for (const frame of capture.frames) {
     if (frame.status !== 'captured') continue;
     const doc = layout.get(frame.frameId);
-    if (doc) virtual.push(...virtualOmissionsIn(doc));
+    if (doc) {
+      virtual.push(...virtualOmissionsIn(doc));
+      churn += churnModulesIn(doc);
+    }
     const signInBefore = depthStats.sensitiveSignIn ?? 0;
     let tree = buildFrameTree({ ...frame, fields: completeFieldFacts(frame, doc) }, depthStats);
     if (doc) {
@@ -643,6 +649,7 @@ export function stitchFrames(capture: Capture): {
     unknownMasked: depthStats.unknownMasked ?? 0,
     canvas: depthStats.canvas ?? 0,
     virtual,
+    churn,
     secrets: depthStats.secrets ?? [],
     sensitiveSignIn: (depthStats.sensitiveSignIn ?? 0) > 0,
   };

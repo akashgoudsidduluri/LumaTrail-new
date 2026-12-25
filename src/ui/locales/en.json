@@ -216,6 +216,7 @@
   "act.readAttachment": "Read an attachment",
   "act.saveFile": "Saved a file",
   "act.createBrief": "Created a cited brief",
+  "act.savePdf": "Saved a PDF",
   "act.other": "{tool}",
   "act.navigate": "Went to {url}",
   "act.tabOpen": "Opened a tab: {url}",

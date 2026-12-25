@@ -3,8 +3,9 @@
 Privacy-first Chrome browser agent. Ask it to do a task in your browser; it
 reads pages, clicks and types — with you deciding how much it may change on
 its own. **Ask mode is the default**: detected writes (submit/send/delete/
-upload) ask first, and payments, sign-in, passwords and codes are always
-your step, never the agent's.
+upload, proceed-to-checkout/order) ask first; add-to-cart and cart
+selection/quantity are reversible and need no card. Payments, sign-in, passwords and codes are always your step, never
+the agent's.
 
 Two builds:
 

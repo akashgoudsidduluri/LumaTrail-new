@@ -9,7 +9,7 @@ import type { Capture } from './capture';
 import type { FrameOwner, ONode, RenderedLine } from './outline';
 import { applyBudget, assignRefs, interactiveOnly, MAX_TREE_DEPTH, renderLines, stitchFrames } from './outline';
 import { applyWindow, budgetByDistance, nodeSpans, windowSpan } from './window';
-import { canvasNotice, dedupeOmissions, unlabeledNotice, virtualNotice } from './coverage';
+import { canvasNotice, churnNotice, dedupeOmissions, unlabeledNotice, virtualNotice } from './coverage';
 import { MASK, scrubEmails } from './masking';
 import type { WindowMode } from './window';
 
@@ -78,8 +78,20 @@ function findScope(nodes: ONode[], scope: { frameId: string; backendNodeId: numb
 }
 
 export function buildObservation(capture: Capture, registry: RefRegistry, options: ObserveOptions): Observation {
-  const { roots, orphans, unplaced, layout, docs, deepCut, unknownMasked, canvas, virtual, secrets, sensitiveSignIn } =
-    stitchFrames(capture);
+  const {
+    roots,
+    orphans,
+    unplaced,
+    layout,
+    docs,
+    deepCut,
+    unknownMasked,
+    canvas,
+    virtual,
+    churn,
+    secrets,
+    sensitiveSignIn,
+  } = stitchFrames(capture);
   // The record context: the enclosing row, list item, article or tree item, and a fingerprint of its content computed
   // from the layout snapshot. Without layout for the frame, no context is stored.
   let contextMissing = false;
@@ -221,6 +233,7 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
   const virtualOmissions = dedupeOmissions(virtual);
   for (const omission of virtualOmissions) notices.push(virtualNotice(omission));
   if (canvas) notices.push(canvasNotice(canvas));
+  if (churn) notices.push(churnNotice(churn));
   const unlabeled = lines.filter(l => l.ref && !l.node.name).length;
   if (unlabeled) notices.push(unlabeledNotice(unlabeled));
   if (!capture.layout) {

@@ -77,6 +77,28 @@ export const SUBMIT_WORDS = vocabulary(
   ],
   ['提交', '发送', '发布', '确认', '保存', '更新', '创建', '批准', '拒绝', '驳回'],
 );
+/** Add-to-cart/basket/bag: reversible, low-consequence — no approval card in Ask mode (Akash, 2026-12-25).
+ * Checkout/order/payment vocabulary still wins: "Buy now" and "Place order" are pay, never cart-add. */
+export const CART_ADD = /\badd\b[^.]{0,40}\bto\s+(?:the\s+)?(?:cart|basket|bag)\b|^add to (?:cart|basket|bag)$/i;
+export function isCartAdd(name: string): boolean {
+  return CART_ADD.test(name.trim()) && !PAY_WORDS.test(name);
+}
+
+/** Checkout navigation ("Proceed to Buy", "Checkout"): approval card, not payment handover. Placing/paying stays pay. */
+export const CHECKOUT_NAV =
+  /^(?:proceed to (?:buy|checkout|check out)|go to checkout|checkout|check out|continue to checkout)\b/i;
+/** Reversible selection controls: ticking a cart row ("Select … for checkout"), quantity, options. No card. */
+const SELECTION_ROLES = new Set(['checkbox', 'radio', 'switch', 'option', 'menuitemcheckbox', 'menuitemradio']);
+export function isSelection(input: ClassifyInput): boolean {
+  const role = input.role.toLowerCase();
+  if (input.facts.submitter) return false;
+  if (GRANT_WORDS.test(input.name)) return false;
+  if (SELECTION_ROLES.has(role) || input.facts.type === 'checkbox' || input.facts.type === 'radio') return true;
+  if ((role === 'spinbutton' || role === 'combobox') && /quantity|qty/i.test(input.name)) return true;
+  if (/^(?:increase|decrease|add one|remove one)\b[^.]*\b(?:quantity|qty)\b/i.test(input.name.trim())) return true;
+  return false;
+}
+
 /** A cookie banner's refusal ("Reject all", "Reject cookies"), which is not a write although "reject" is. */
 export const COOKIE_REJECT = /cookie|^reject\s+all$|^(?:拒绝所有|全部拒绝|拒绝全部)$/i;
 /** Granting access: protected, like a payment. */
@@ -119,6 +141,8 @@ export interface Classification {
 }
 
 function byName(name: string, money: string, url?: string): Classification | null {
+  if (CHECKOUT_NAV.test(name.trim()))
+    return { category: 'submit', reason: `the name ${quote(name)} is checkout navigation (approval, not payment)` };
   if (PAY_WORDS.test(name)) return { category: 'pay', reason: `the name ${quote(name)} is payment vocabulary` };
   // Grant before submit, so a consent form's submit button is a grant.
   if (GRANT_WORDS.test(name)) return { category: 'grant', reason: `the name ${quote(name)} grants access` };
@@ -163,6 +187,7 @@ export function classify(input: ClassifyInput): Classification {
       (n): n is string => !!n,
     );
     for (const button of names) {
+      if (isCartAdd(button)) return { category: null, reason: 'add to cart is reversible; no approval needed' };
       const named = byName(button, facts.money, input.url);
       if (named) return { ...named, reason: `Enter submits the form through ${quote(button)}: ${named.reason}` };
     }
@@ -172,6 +197,8 @@ export function classify(input: ClassifyInput): Classification {
       reason: `Enter submits the form (${facts.form.method.toUpperCase()} ${quote(facts.form.action)})`,
     };
   }
+  if (isCartAdd(name)) return { category: null, reason: 'add to cart is reversible; no approval needed' };
+  if (isSelection(input)) return { category: null, reason: 'selection/quantity is reversible; no approval needed' };
   const named = byName(name, facts.money, input.url);
   if (named) return named;
   if (DELETE_CLASSES.test(facts.classes))

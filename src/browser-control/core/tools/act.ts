@@ -132,6 +132,7 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
         navigation: evidence.navigation,
         newTab: evidence.newTab,
         ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
+        ...(actionable.recovery ? { recovery: actionable.recovery } : {}),
         ...sensitivity(gate),
       };
       return withPageState(ctx, args.observe, { receipt, data: { point: actionable.point } });
@@ -169,6 +170,7 @@ export async function hover(ctx: ToolContext, args: HoverArgs): Promise<ToolOutc
       dispatched: outcome.dispatched,
       effect: evidence.effect,
       postcondition: evidence.postcondition,
+      ...(actionable.recovery ? { recovery: actionable.recovery } : {}),
     };
     return withPageState(ctx, args.observe, { receipt, data: { point: actionable.point } });
   });
@@ -203,11 +205,17 @@ export async function scroll(ctx: ToolContext, args: ScrollArgs): Promise<ToolOu
   // Scrolling to an element: bring it into view.
   if (args.to && typeof args.to === 'object') {
     return withTarget(ctx, args.to, async target => {
-      const { cdp } = await ctx.attach();
       ctx.tab().actionSeq++;
-      await cdp.send(target.frame.sessionId, 'DOM.scrollIntoViewIfNeeded', {
-        backendNodeId: target.record.backendNodeId,
-      });
+      // Centre, not minimal scroll: a sticky header/footer then rarely still covers the element.
+      await ctx
+        .tab()
+        .probe!.call(target.frame, target.objectId, 'scrollCenter')
+        .catch(async () => {
+          const { cdp } = await ctx.attach();
+          await cdp.send(target.frame.sessionId, 'DOM.scrollIntoViewIfNeeded', {
+            backendNodeId: target.record.backendNodeId,
+          });
+        });
       const receipt: ActionReceipt = {
         action: 'scroll',
         target: `to [${target.record.ref}] ${target.description}`,

@@ -18,7 +18,7 @@ import { withEvidence } from '../interaction/evidence';
 import { focusedElement, preflightNavigation } from '../interaction/preflight';
 import { afterInput, assertJudged, confirmGate, gateTarget } from '../interaction/gate';
 import type { GateResult } from '../interaction/gate';
-import { dispatchedKey, keyMode, splitChord, typedMode } from '../interaction/keys';
+import { dispatchedKey, isCartIntent, isSiteShortcut, keyMode, splitChord, typedMode } from '../interaction/keys';
 import type { KeyMode } from '../interaction/keys';
 import type { FrameRecord } from '../ports';
 import { checkCancelled } from '../controller';
@@ -526,6 +526,7 @@ async function gateOn(
   intent: string | undefined,
   needs: { pointer: boolean; editable?: boolean; budgetMs?: number },
   textInput = false,
+  fixed?: { category: 'submit'; categoryReason: string },
 ): Promise<{ target: ResolvedTarget; gate: GateResult }> {
   const prepare = async (t: ResolvedTarget) => {
     await waitForActionable(ctx, t, needs);
@@ -533,7 +534,12 @@ async function gateOn(
     if (mode === 'enter') await preflightNavigation(ctx, t.frame, t.objectId, 'enter', t.description);
     return { target: t };
   };
-  const { state, gate } = await gateTarget(ctx, await prepare(target), { action, mode, intent, textInput }, prepare);
+  const { state, gate } = await gateTarget(
+    ctx,
+    await prepare(target),
+    { action, mode, intent, textInput, ...fixed },
+    prepare,
+  );
   return { target: state.target, gate };
 }
 
@@ -556,12 +562,17 @@ async function gateFocused(
   modeOf: (state: ProbeState) => KeyMode,
   intent: string | undefined,
   textInput = false,
+  shortcutOf?: (state: ProbeState) => boolean,
+  shortcutReason?: string,
 ): Promise<{ gate: GateResult; focused: FocusedKey | null }> {
   const focused = await focusedElement(ctx);
   if (!focused) {
     const gate = await confirmGate(ctx, {
       action,
       mode: 'none',
+      ...(shortcutOf?.({ tag: 'body', type: '' } as ProbeState)
+        ? { category: 'submit' as const, categoryReason: shortcutReason }
+        : {}),
       frame: (await (await ctx.attach()).topology.frames())[0],
       objectId: '',
       name: '',
@@ -579,6 +590,9 @@ async function gateFocused(
     const gate = await confirmGate(ctx, {
       action,
       mode: modeOf(state),
+      ...(modeOf(state) === 'none' && shortcutOf?.(state)
+        ? { category: 'submit' as const, categoryReason: shortcutReason }
+        : {}),
       frame: focused.frame,
       objectId: focused.objectId,
       name,
@@ -946,6 +960,7 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
     await preflightKeys(ctx, target, modeOf);
     let gate: GateResult;
     let judged: FocusedKey | null = null;
+    const shortcutReason = `site keyboard shortcut ${args.keys} can trigger a page action (such as add to cart) without a button click`;
     if (target) {
       const state = await stateOf(ctx, target);
       const gated = await gateOn(
@@ -959,6 +974,9 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
           budgetMs: args.timeoutMs,
         },
         printable(args.keys),
+        modeOf(state) === 'none' && isSiteShortcut(args.keys, state) && !isCartIntent(args.intent)
+          ? { category: 'submit', categoryReason: shortcutReason }
+          : undefined,
       );
       gate = gated.gate;
       if (gated.target !== target) {
@@ -967,7 +985,15 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
       }
       await focus(target);
     } else {
-      const gated = await gateFocused(ctx, `press ${args.keys}`, modeOf, args.intent, printable(args.keys));
+      const gated = await gateFocused(
+        ctx,
+        `press ${args.keys}`,
+        modeOf,
+        args.intent,
+        printable(args.keys),
+        state => isSiteShortcut(args.keys, state) && !isCartIntent(args.intent),
+        shortcutReason,
+      );
       gate = gated.gate;
       judged = gated.focused;
     }

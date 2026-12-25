@@ -62,6 +62,8 @@ import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
 import { checkSave } from '@src/agent/save-file';
 import { buildBrief, checkBrief } from '@src/agent/document-tool';
+import { checkPdf } from '@src/agent/pdf-tool';
+import { generatePdf } from '@src/lumatrail/pdf';
 import { conversationMarkdown, exportName } from '@src/agent/export';
 import { isBlockedSite, quote } from '@src/browser-control';
 import { clearShortcuts, isStartUrl } from '@src/store/shortcuts';
@@ -1119,6 +1121,32 @@ export class RunManager {
         isError: false,
       };
     }
+    if (call.toolName === 'save_pdf') {
+      const pdfCheck = checkPdf(args);
+      if (!pdfCheck.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${pdfCheck.reason}`, isError: true };
+      let pdf;
+      try {
+        pdf = generatePdf({ title: pdfCheck.title, content: pdfCheck.content });
+      } catch (error) {
+        return { text: `error INVALID_ARGUMENT (nothing saved)\n${(error as Error).message}`, isError: true };
+      }
+      const saved = await this.#saveApproved(
+        conversationId,
+        { filename: pdfCheck.filename, content: pdf.content, mimeType: 'application/pdf' },
+        signal,
+        {
+          forceAsk: true,
+          summary: `PDF · ${pdf.pages} page(s)${pdf.redactions ? ` · ${pdf.redactions} redaction(s)` : ''}`,
+          previewText: `# ${pdfCheck.title}\n\n${pdfCheck.content}`,
+          prechecked: { filename: pdfCheck.filename, mimeType: 'application/pdf', bytes: pdf.bytes },
+        },
+      );
+      if (saved.isError) return { text: saved.text.replace(/^save_file/, 'save_pdf'), isError: true };
+      return {
+        text: `${saved.text.replace(/^save_file/, 'save_pdf')} PDF: ${pdf.pages} page(s), generated on this device.`,
+        isError: false,
+      };
+    }
     if (call.toolName !== 'save_file') return { text: `error: ${call.toolName} is not available.`, isError: true };
     return this.#saveApproved(
       conversationId,
@@ -1133,10 +1161,18 @@ export class RunManager {
     conversationId: string,
     file: { filename: unknown; content: unknown; mimeType: unknown },
     signal: AbortSignal,
-    options: { forceAsk?: boolean; summary?: string },
+    options: {
+      forceAsk?: boolean;
+      summary?: string;
+      /** Preview shown instead of the raw content (PDF bytes are not readable). */
+      previewText?: string;
+      /** Already-validated name/type/size, for generated binary files. */
+      prechecked?: { filename: string; mimeType: string; bytes: number };
+    },
   ): Promise<{ text: string; isError: boolean }> {
-    const check = checkSave(file as Record<string, unknown>);
-    if (!check.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${check.reason}`, isError: true };
+    const rawCheck = options.prechecked ? { ok: true as const, ...options.prechecked } : checkSave(file as Record<string, unknown>);
+    if (!rawCheck.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${rawCheck.reason}`, isError: true };
+    const check = rawCheck;
     const content = String(file.content);
     let saveAs = false;
     const canSave = () => chrome.permissions.contains({ permissions: ['downloads'] }).catch(() => false);
@@ -1150,7 +1186,7 @@ export class RunManager {
           bytes: check.bytes,
           // The whole brief (bounded) so the approval is on what will be
           // saved, not a stub; plain files get a generous preview too.
-          preview: content.slice(0, options.forceAsk ? 12_000 : 4_000),
+          preview: (options.previewText ?? content).slice(0, options.forceAsk ? 12_000 : 4_000),
           ...(options.summary ? { summary: options.summary } : {}),
         },
         signal,

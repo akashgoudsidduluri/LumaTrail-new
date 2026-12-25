@@ -148,9 +148,23 @@ export interface PageFacts {
   layers: string[];
 }
 
+/** What covers a click point: a modal layer, a sticky/fixed bar, or ordinary page content. */
+export interface ObscurerFacts {
+  kind: 'modal' | 'sticky' | 'fixed' | 'other';
+  /** The obscuring container, described (tag/id/classes/text). */
+  label: string;
+  /** A consent/cookie container: its controls are the user's choice, never auto-dismissed. */
+  consent: boolean;
+}
+
 export interface ProbeApi {
   version: number;
   state(el: Element): ProbeState;
+  /** Scrolls the element to the centre of the viewport (sticky bars then rarely cover it). */
+  scrollCenter(el: Element): void;
+  obscurerFacts(hit: Node): ObscurerFacts;
+  /** A safe dismiss control inside the obscurer (close/no-thanks), or null. Never a consent control. */
+  safeDismissFor(hit: Node): Element | null;
   textDigest(el: Element, max?: number): string;
   nameSources(el: Element): string;
   mutations(): number;
@@ -337,6 +351,12 @@ export function probeMain(): void {
       e.getAttribute('title') ||
       ''
     ).trim();
+
+  /** A cookie/consent container, by its own label, id or classes: its controls are the user's choice. */
+  const consentish = (el: Element): boolean =>
+    /cookie|consent|gdpr|privacy[-_ ]?(banner|notice|choice)/i.test(
+      `${el.getAttribute('aria-label') ?? ''} ${el.id} ${typeof el.className === 'string' ? el.className : ''}`,
+    );
 
   const POINTER_EVENTS = [
     'pointerdown',
@@ -852,7 +872,15 @@ export function probeMain(): void {
       // same steps as the capture's digest (`digestOf` in layout.ts), so indentation cannot make the two differ.
       for (let n = walker.nextNode(); n && out.length <= max; n = walker.nextNode())
         out = (out + (n.nodeValue ?? '')).replace(/\s+/g, ' ').trimStart();
-      return out.trim().slice(0, max);
+      // Volatile timer/clock text stripped, matching capture's stripVolatile: identity survives countdowns.
+      return out
+        .replace(/\b(?:ends?|expires?|left|remaining|hurry)[^.]{0,30}?\b\d{1,3}(?::\d{2}){1,2}\b/gi, ' ')
+        .replace(/\b\d{1,3}:\d{2}(?::\d{2})?\b/g, ' ')
+        .replace(/\b\d+\s*(?:h|hr|hrs|hours?)\s*\d*\s*(?:m|min|mins|minutes?)?\s*(?:left|remaining)?\b/gi, ' ')
+        .replace(/\b\d+\s*(?:m|min|mins|minutes?)\s*\d*\s*(?:s|sec|secs|seconds?)?\s*(?:left|remaining)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, max);
     },
 
     /**
@@ -901,6 +929,70 @@ export function probeMain(): void {
         if (n === hit) return { accepted: false, kind: 'ancestor' as const };
       }
       return { accepted: false, kind: 'other' as const };
+    },
+
+    scrollCenter(el: Element) {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    },
+
+    /**
+     * Classifies what covers a point. A dialog/modal layer is never bypassed; a sticky/fixed bar usually stops
+     * covering once the target is centred; consent/cookie containers are the user's choice.
+     */
+    obscurerFacts(hit: Node) {
+      let sticky: Element | null = null;
+      let fixed: Element | null = null;
+      for (let n: Node | null = hit; n; n = composedParent(n)) {
+        if (n.nodeType !== 1) continue;
+        const el = n as Element;
+        const role = el.getAttribute('role');
+        if (
+          el.tagName === 'DIALOG' ||
+          role === 'dialog' ||
+          role === 'alertdialog' ||
+          el.getAttribute('aria-modal') === 'true'
+        ) {
+          return { kind: 'modal' as const, label: api.describe(el), consent: consentish(el) };
+        }
+        const pos = getComputedStyle(el).position;
+        if (!sticky && pos === 'sticky') sticky = el;
+        if (!fixed && pos === 'fixed') fixed = el;
+      }
+      const box = fixed ?? sticky;
+      if (box)
+        return {
+          kind: fixed ? ('fixed' as const) : ('sticky' as const),
+          label: api.describe(box),
+          consent: consentish(box),
+        };
+      return { kind: 'other' as const, label: api.describe(hit), consent: false };
+    },
+
+    /**
+     * The one safe way past a non-modal overlay: its own close/no-thanks control. Consent containers return null
+     * (choosing is the user's), and accept/agree/allow/subscribe-style controls never qualify.
+     */
+    safeDismissFor(hit: Node) {
+      const facts = api.obscurerFacts(hit);
+      if (facts.kind === 'modal' || facts.consent) return null;
+      let box: Element | null = null;
+      for (let n: Node | null = hit; n && !box; n = composedParent(n)) {
+        if (n.nodeType !== 1) continue;
+        const el = n as Element;
+        const pos = getComputedStyle(el).position;
+        if (pos === 'fixed' || pos === 'sticky') box = el;
+      }
+      if (!box) return null;
+      if (consentish(box)) return null;
+      const SAFE = /^(close|dismiss|no thanks|not now|maybe later|×|✕|✖|x)$/i;
+      const NEVER = /accept|agree|allow|consent|subscribe|sign|yes|ok|got it|enable|turn on/i;
+      for (const el of box.querySelectorAll('button, a, [role="button"]')) {
+        const name = (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ');
+        if (!SAFE.test(name) || NEVER.test(name)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden') return el;
+      }
+      return null;
     },
 
     /**

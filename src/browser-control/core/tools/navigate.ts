@@ -53,6 +53,18 @@ function trackReadiness(cdp: CdpPort, mainFrameId: () => string, start: number) 
   };
 }
 
+const BLOCKED_SCHEMES = ['chrome://', 'chrome-extension://', 'file:', 'data:', 'javascript:', 'vbscript:'];
+
+/** Typed refusal for a blocked scheme, with the way out named so the model does not retry variants. */
+function notAllowed(target: string, suffix: string): LayerError {
+  const scheme = BLOCKED_SCHEMES.find(s => target.toLowerCase().startsWith(s));
+  const guidance = scheme
+    ? ` Addresses starting ${scheme} are always refused; do not retry scheme variants. ` +
+      'To give the user a file use the save_pdf/save_file tools; browser pages such as downloads or settings are for the user to open.'
+    : '';
+  return new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed.${guidance} ${suffix}`, { delivered: false });
+}
+
 function policyError(events: PolicyEvent[], currentUrl: string): LayerError {
   const lines = events.map(e => e.detail);
   if (events.some(e => e.layer === 3))
@@ -143,7 +155,7 @@ export async function navigate(ctx: ToolContext, args: NavigateArgs): Promise<To
   // Layer 1: the destination is checked before any command is sent.
   if (args.url) {
     target = parseUrl(args.url);
-    if (!allowed(target)) throw new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed. Nothing was sent.`);
+    if (!allowed(target)) throw notAllowed(target, 'Nothing was sent.');
   }
   let attachment: TabAttachment;
   try {
@@ -160,10 +172,10 @@ export async function navigate(ctx: ToolContext, args: NavigateArgs): Promise<To
     const entry = history.entries[history.currentIndex + (args.action === 'back' ? -1 : 1)];
     if (!entry) throw new LayerError('INVALID_ARGUMENT', `There is no page to go ${args.action} to`);
     target = entry.url;
-    if (!allowed(target)) throw new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed. Nothing was sent.`);
+    if (!allowed(target)) throw notAllowed(target, 'Nothing was sent.');
   } else if (args.action === 'reload') {
     target = (await ctx.controller.host.tabs.get(tab.tabId))?.url ?? '';
-    if (!allowed(target)) throw new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed. Nothing was sent.`);
+    if (!allowed(target)) throw notAllowed(target, 'Nothing was sent.');
   }
   const page = attachment.page;
   const result = await runNavigation(ctx, attachment, () =>
@@ -234,7 +246,7 @@ export async function openTab(ctx: ToolContext, args: TabsArgs): Promise<ToolOut
   const url = args.url ? parseUrl(args.url) : SAFE_URL;
   // Layer 1: the new tab belongs to this session only, so its policy decides.
   if (!allows(ctx.session.urlPolicy, url)) {
-    throw new LayerError('URL_NOT_ALLOWED', `${quote(url)} is not allowed. No tab was opened.`);
+    throw notAllowed(url, 'No tab was opened.');
   }
   // In the background unless the host shows it, next to the tab the session works in.
   const tab = await ctx.controller.host.tabs.open(SAFE_URL, {

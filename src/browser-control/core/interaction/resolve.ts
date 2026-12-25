@@ -14,6 +14,7 @@ import { observeTab, recentObservation } from '../tools/observe';
 import { NodeArg } from '../probe-client';
 import { fingerprint } from '../hash';
 import { quote } from '../text';
+import { stripVolatile } from '../perception/volatile';
 
 export interface ResolvedTarget {
   record: RefRecord;
@@ -138,7 +139,36 @@ export async function resolveTarget(
       `This target form needs the "${capability}" capability, which this version does not have`,
     );
   }
-  return resolveRecord(ctx, record, via);
+  try {
+    return await resolveRecord(ctx, record, via);
+  } catch (error) {
+    // One-shot re-resolve: a timer row re-rendered and replaced the node. Same role + stable (volatile-stripped)
+    // label + same nth among matches, from a fresh observation the session is shown. Anything else fails closed.
+    if (via !== 'ref' || !(error instanceof LayerError) || !['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code))
+      throw error;
+    const fresh = await observeTab(ctx).catch(() => null);
+    if (!fresh) throw error;
+    const wantRole = record.print.role.toLowerCase();
+    const wantName = stripVolatile(record.print.name);
+    const matches: ONode[] = [];
+    walk(fresh.tree, n => {
+      if (
+        n.ref &&
+        n.frameId === record.frameId &&
+        n.rawRole.toLowerCase() === wantRole &&
+        stripVolatile(n.rawName ?? n.name) === wantName
+      )
+        matches.push(n);
+    });
+    const pick =
+      record.print.nth !== null && matches.length > 1
+        ? matches[record.print.nth]
+        : matches.length === 1
+          ? matches[0]
+          : undefined;
+    if (!pick?.ref || pick.backendNodeId === record.backendNodeId) throw error;
+    return resolveRecord(ctx, asShown(ctx, fresh, pick.ref), via);
+  }
 }
 
 /** Resolves and revalidates a known record (also used again after the user approved an action). */
@@ -333,7 +363,7 @@ async function revalidate(
   }
   // Any change counts, a name that appears on an unnamed element included: the gate classifies the name shown. The
   // comparison is with Chrome's name at capture, exactly, also when it was printed with a masked value replaced.
-  if (live.role !== record.print.role || live.name !== record.print.name) {
+  if (live.role !== record.print.role || stripVolatile(live.name) !== stripVolatile(record.print.name)) {
     // The live name is quoted as Chrome gives it; a value the tab's observations mask is replaced in it by the
     // result filter, like everywhere else.
     throw new LayerError(

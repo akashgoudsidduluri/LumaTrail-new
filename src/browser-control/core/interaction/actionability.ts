@@ -1,7 +1,7 @@
 // Actionability: Playwright's checks, done with CDP, with the hit test repeated up the frame chain.
 // Every retry happens here, before anything is dispatched.
 import { LayerError } from '../../protocol/errors';
-import type { ProbeState, HitVerdict } from '../../probe';
+import type { ProbeState, HitVerdict, ObscurerFacts } from '../../probe';
 import type { ToolContext } from '../controller';
 import { checkCancelled } from '../controller';
 import type { FrameRecord } from '../ports';
@@ -40,6 +40,8 @@ export interface Actionable {
   chain: ChainStep[];
   quad: Quad;
   state: ProbeState;
+  /** Obscured recovery that ran before dispatch (centring / safe dismiss), naming the obscurer. */
+  recovery?: string;
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -49,18 +51,179 @@ export async function waitForActionable(ctx: ToolContext, target: ResolvedTarget
   const budget = needs.budgetMs ?? ACTIONABILITY_BUDGET_MS;
   const start = performance.now();
   let attempt = 0;
+  // Obscured recovery, each stage once, all before dispatch: centre the target (sticky/fixed bars stop covering
+  // it), then dismiss a non-modal overlay through its own safe close control. Modal and consent layers are never
+  // bypassed or dismissed: they stay OBSCURED for the user/model to deal with explicitly.
+  let centred = false;
+  let dismissed = false;
+  let flyoutTried = false;
+  const recovery: string[] = [];
   for (;;) {
     checkCancelled(ctx);
     try {
-      return await checkOnce(ctx, target, needs);
+      const actionable = await checkOnce(ctx, target, needs);
+      return recovery.length ? { ...actionable, recovery: recovery.join('; ') } : actionable;
     } catch (error) {
       if (!(error instanceof LayerError) || TERMINAL.has(error.code) || nestedHit(error)) throw error;
+      if (needs.pointer && error.code === 'OBSCURED' && obscuredKind(error) === 'other') {
+        const facts = obscurerFactsOf(error);
+        if (!facts || (facts.kind !== 'modal' && !facts.consent)) {
+          if (!centred) {
+            centred = true;
+            await centreTarget(ctx, target).catch(() => undefined);
+            recovery.push(`centred target clear of ${coveringOf(error)}`);
+            continue;
+          }
+          if (!dismissed) {
+            dismissed = true;
+            const note = await dismissObscurer(ctx, target, error).catch(() => null);
+            if (note) {
+              recovery.push(note);
+              continue;
+            }
+          }
+          if (!flyoutTried && facts?.kind === 'fixed') {
+            // Leftover cart flyout: hover out to a neutral corner, then click a hit-verified neutral point
+            // (body/html/generic only, never a control). Modal/consent never reach here.
+            flyoutTried = true;
+            const note = await dismissFlyout(ctx, target, error).catch(() => null);
+            if (note) {
+              recovery.push(note);
+              continue;
+            }
+          }
+        }
+      }
       const wait = SCHEDULE[Math.min(attempt + 1, SCHEDULE.length - 1)];
       if (performance.now() - start + wait > budget) throw error;
       attempt++;
       await sleep(wait);
     }
   }
+}
+
+function obscuredKind(error: LayerError): string | undefined {
+  return (error.details as { kind?: string } | undefined)?.kind;
+}
+function obscurerFactsOf(error: LayerError): ObscurerFacts | undefined {
+  return (error.details as { obscurer?: ObscurerFacts } | undefined)?.obscurer;
+}
+function coveringOf(error: LayerError): string {
+  return (error.details as { covering?: string } | undefined)?.covering ?? 'the covering element';
+}
+
+async function centreTarget(ctx: ToolContext, target: ResolvedTarget): Promise<void> {
+  const probe = ctx.tab().probe!;
+  await probe.call(target.frame, target.objectId, 'scrollCenter');
+  await sleep(150);
+}
+
+/**
+ * Dismisses a non-modal overlay through its own safe close/no-thanks control: the control is hit-verified, then
+ * clicked with real pointer input. Returns a receipt note, or null when there is no safe dismiss (modal, consent,
+ * or no qualifying control) — the OBSCURED error then stands. Never a JS click, never through a modal.
+ */
+async function dismissObscurer(ctx: ToolContext, target: ResolvedTarget, error: LayerError): Promise<string | null> {
+  const hitBackendNodeId = (error.details as { hitBackendNodeId?: number } | undefined)?.hitBackendNodeId;
+  if (hitBackendNodeId === undefined) return null;
+  const probe = ctx.tab().probe!;
+  const { cdp } = await ctx.attach();
+  const hitObject = await probe.resolve(target.frame, hitBackendNodeId);
+  let dismissBackendNodeId: number | null;
+  try {
+    dismissBackendNodeId = await probe.callForNode(target.frame, hitObject, 'safeDismissFor');
+  } finally {
+    await probe.release(target.frame, hitObject);
+  }
+  if (dismissBackendNodeId === null) return null;
+  const { quads } = await cdp.send<{ quads: Quad[] }>(target.frame.sessionId, 'DOM.getContentQuads', {
+    backendNodeId: dismissBackendNodeId,
+  });
+  const quad = quads.find(q => quadArea(q) > 0);
+  if (!quad) return null;
+  const local = quadCenter(quad);
+  // The dismiss control itself must be the hit at its centre, or something else would take the click.
+  const hit = await nodeAtViewportPoint(cdp, target.frame.sessionId, local);
+  if (!hit || hit.frameId !== target.frame.frameId) return null;
+  const dismissObject = await probe.resolve(target.frame, dismissBackendNodeId);
+  const hitObject2 = await probe.resolve(target.frame, hit.backendNodeId);
+  try {
+    const verdict = await probe.call<HitVerdict>(target.frame, dismissObject, 'hitAccepts', new NodeArg(hitObject2));
+    if (!verdict.accepted) return null;
+  } finally {
+    await probe.release(target.frame, dismissObject);
+    await probe.release(target.frame, hitObject2);
+  }
+  const chain = await chainToTop(cdp, target.frames, target.frame, local, root => probe.callGlobal(root, 'viewport'));
+  const point = chain[chain.length - 1].point;
+  ctx.tab().actionSeq++;
+  await cdp.send(undefined, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    clickCount: 1,
+  });
+  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: point.x,
+    y: point.y,
+    button: 'left',
+    clickCount: 1,
+  });
+  await sleep(300);
+  return `dismissed ${coveringOf(error)} via its safe close control`;
+}
+
+/** Hover-out + neutral click for a non-modal fixed flyout with no safe close control. */
+async function dismissFlyout(ctx: ToolContext, target: ResolvedTarget, error: LayerError): Promise<string | null> {
+  const { cdp } = await ctx.attach();
+  const probe = ctx.tab().probe!;
+  const viewport = await probe
+    .callGlobal<{ width: number; height: number }>(target.frame, 'viewport')
+    .catch(() => null);
+  if (!viewport) return null;
+  const corners = [
+    { x: 4, y: 4 },
+    { x: Math.max(4, viewport.width - 4), y: 4 },
+    { x: 4, y: Math.max(4, viewport.height - 4) },
+  ];
+  for (const corner of corners) {
+    await cdp.send(undefined, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: corner.x, y: corner.y });
+    await sleep(350);
+    // Neutral click only where the hit is a plain container, never a control/link/field.
+    const hit = await nodeAtViewportPoint(cdp, target.frame.sessionId, corner).catch(() => null);
+    if (!hit || hit.frameId !== target.frame.frameId) continue;
+    const hitObject = await probe.resolve(target.frame, hit.backendNodeId).catch(() => null);
+    if (!hitObject) continue;
+    try {
+      const facts = await probe.call<{ tag: string; type: string }>(target.frame, hitObject, 'state').catch(() => null);
+      const neutral =
+        facts && ['body', 'html', 'main', 'div', 'section', 'span'].includes(facts.tag.toLowerCase()) && !facts.type;
+      if (!neutral) continue;
+    } finally {
+      await probe.release(target.frame, hitObject);
+    }
+    ctx.tab().actionSeq++;
+    await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: corner.x,
+      y: corner.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: corner.x,
+      y: corner.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await sleep(300);
+    return `dismissed ${coveringOf(error)} via hover-out/neutral click (flyout)`;
+  }
+  return null;
 }
 
 /** A control inside the target is at its click point: part of the page's structure, not something to wait out. */
@@ -196,7 +359,17 @@ async function hitTest(
           verdict.kind === 'ancestor'
             ? `${target.description} does not take pointer events; its container ${covering} would receive the click.`
             : `${target.description} is covered by ${covering} at its click point.`;
-        throw new LayerError('OBSCURED', message, { details: { covering, kind: verdict.kind } });
+        const obscurer =
+          verdict.kind === 'other'
+            ? await probe.call<ObscurerFacts>(target.frame, hitObject, 'obscurerFacts').catch(() => undefined)
+            : undefined;
+        throw new LayerError('OBSCURED', message, {
+          details: { covering, kind: verdict.kind, obscurer, hitBackendNodeId: hit.backendNodeId },
+          hint:
+            obscurer?.kind === 'modal' || obscurer?.consent
+              ? 'A modal or consent layer covers the target. It is not bypassed or dismissed automatically: interact with it explicitly or hand it to the user.'
+              : undefined,
+        });
       }
     } finally {
       await probe.release(target.frame, hitObject);
@@ -206,7 +379,7 @@ async function hitTest(
       ? await nameCovering(ctx, hitFrame, hit.backendNodeId)
       : `an element in frame ${hit.frameId}`;
     throw new LayerError('OBSCURED', `${target.description} is covered by ${covering} at its click point.`, {
-      details: { covering },
+      details: { covering, kind: 'other' },
     });
   }
   // Up the chain: in each parent session, the converted point must hit the owner iframe element itself.
@@ -219,7 +392,7 @@ async function hitTest(
     const covering = up && frame ? await nameCovering(ctx, frame, up.backendNodeId) : 'nothing (outside the page)';
     const where = frame && frame.parentFrameId ? ` in frame ${quote(frame.url)}` : ' in the page';
     throw new LayerError('OBSCURED', `${target.description} is covered by ${covering}${where} at its click point.`, {
-      details: { covering, level: i + 1 },
+      details: { covering, kind: 'other', level: i + 1 },
     });
   }
 }

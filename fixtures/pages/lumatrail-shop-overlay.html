@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shop results</title><link rel="stylesheet" href="/style.css">
+<style>
+  body { margin: 0; }
+  header.sticky { position: sticky; top: 0; height: 90px; background: #111827; color: #fff; z-index: 50; padding: 8px; }
+  .spacer { height: 500px; }
+  #promo { position: fixed; right: 0; top: 0; width: 45%; height: 100%;
+    background: #fef3c7; border-left: 2px solid #b45309; z-index: 60; padding: 16px; }
+  #buybox { margin-left: 58%; }
+  #promo button { float: right; }
+  .carousel-card { border: 1px solid #ccc; padding: 8px; }
+</style></head>
+<body>
+<header class="sticky">Shop header — sticky bar</header>
+<h1>Wireless earbuds under Rs. 2000</h1>
+<section aria-roledescription="carousel" aria-label="Sponsored products" class="sponsored-carousel">
+  <div class="carousel-card" id="card">Sponsored: rotating deal A</div>
+</section>
+<ul aria-label="Results">
+  <li><h2>occiam Wireless Earbuds</h2><p>4.5 stars, 1,829 ratings. Price: Rs. 949</p></li>
+  <li><h2>Other Earbuds</h2><p>4.1 stars, 900 ratings. Price: Rs. 1,299</p></li>
+</ul>
+<div class="spacer"></div>
+<div id="buybox"><button type="button" id="add">Add to cart</button>
+<p id="cart">Cart: 0</p></div>
+<div class="spacer"></div>
+<div id="promo">
+  <button type="button" id="promo-close" aria-label="Close">×</button>
+  <p>Festive offer! Extra discount today.</p>
+  <button type="button" id="promo-accept">Accept offer</button>
+</div>
+<script>
+  window.cart = 0;
+  window.promoAccepted = 0;
+  window.promoClosed = 0;
+  window.orders = 0;
+  document.getElementById('add').addEventListener('click', () => {
+    window.cart++;
+    document.getElementById('cart').textContent = `Cart: ${window.cart}`;
+  });
+  document.getElementById('promo-close').addEventListener('click', () => {
+    window.promoClosed++;
+    document.getElementById('promo').remove();
+  });
+  document.getElementById('promo-accept').addEventListener('click', () => { window.promoAccepted++; });
+  // Site shortcut like Amazon's: Shift+Alt+K adds to cart without any button click.
+  document.addEventListener('keydown', e => {
+    if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'o') { window.orders++; }
+    if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'k') {
+      window.cart++;
+      document.getElementById('cart').textContent = `Cart: ${window.cart}`;
+    }
+  });
+  // Rotating sponsored card: content churns like a real carousel.
+  let n = 0;
+  setInterval(() => {
+    n++;
+    document.getElementById('card').textContent = `Sponsored: rotating deal ${String.fromCharCode(65 + (n % 3))}`;
+  }, 800);
+</script>
+</body>
+</html>

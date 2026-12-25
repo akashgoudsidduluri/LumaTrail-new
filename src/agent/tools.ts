@@ -5,6 +5,7 @@ import type { ToolDefinition } from '@src/llm';
 import { READ_ATTACHMENT_TOOL } from './attachments';
 import { SAVE_FILE_TOOL } from './save-file';
 import { CREATE_BRIEF_TOOL } from './document-tool';
+import { SAVE_PDF_TOOL } from './pdf-tool';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
 
@@ -112,7 +113,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
         ),
       }) satisfies AgentTool,
   );
-  return [...layer, DONE_TOOL, READ_ATTACHMENT_TOOL, SAVE_FILE_TOOL, CREATE_BRIEF_TOOL, ...agentTools];
+  return [...layer, DONE_TOOL, READ_ATTACHMENT_TOOL, SAVE_FILE_TOOL, CREATE_BRIEF_TOOL, SAVE_PDF_TOOL, ...agentTools];
 }
 
 /**
@@ -134,7 +135,7 @@ export function toolsForRun(options: {
 export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === 'done' || tool === 'ask_user') return 'control';
   if (tool === 'wait') return 'wait';
-  if (tool === 'save_file' || tool === 'create_brief') return 'state';
+  if (tool === 'save_file' || tool === 'create_brief' || tool === 'save_pdf') return 'state';
   if (tool === 'read_attachment') return 'read';
   if (tool === 'tabs') return args.action === 'list' ? 'read' : 'mutate';
   const spec = TOOL_SPECS.find(s => s.name === tool);

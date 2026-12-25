@@ -161,6 +161,7 @@ export function receiptLines(receipt: ActionReceipt): string[] {
       `expect: ${receipt.postcondition.status}${receipt.postcondition.detail ? ` · ${receipt.postcondition.detail}` : ''}`,
     );
   }
+  if (receipt.recovery) lines.push(`recovery: ${receipt.recovery}`);
   if (receipt.navigation) lines.push(`navigation: ${receipt.navigation.kind} ${quote(receipt.navigation.url)}`);
   if (receipt.newTab) lines.push(`new tab: ${receipt.newTab.tabId} ${quote(receipt.newTab.url)}`);
   return lines;

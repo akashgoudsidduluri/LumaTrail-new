@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dispatchedKey, keyMode, releaseActivates, splitChord, typedKey, typedMode } from '../interaction/keys';
+import { dispatchedKey, isCartIntent, isSiteShortcut, keyMode, releaseActivates, splitChord, typedKey, typedMode } from '../interaction/keys';
 
 const text = { tag: 'input', type: 'text' };
 const button = { tag: 'button', type: 'submit' };
@@ -60,5 +60,36 @@ describe('keys the gate classifies', () => {
   it('takes the stronger mode when typed keys and submit differ', () => {
     expect(typedMode(' ', true, checkbox)).toBe('enter');
     expect(typedMode(' ', false, checkbox)).toBe('activate');
+  });
+});
+
+describe('site keyboard shortcuts (gate bypass audit)', () => {
+  const body = { tag: 'body', type: '' };
+  it('classifies Amazon-style chords and single-key shortcuts as writes to gate', () => {
+    expect(isSiteShortcut('Shift+Alt+K', body)).toBe(true);
+    expect(isSiteShortcut('Alt+K', body)).toBe(true);
+    expect(isSiteShortcut('Control+Shift+P', body)).toBe(true);
+    expect(isSiteShortcut('e', body)).toBe(true); // Gmail archive
+    expect(isSiteShortcut('?', body)).toBe(true);
+    expect(isSiteShortcut('Delete', body)).toBe(true);
+  });
+  it('leaves safe navigation and editing keys ungated', () => {
+    for (const k of ['Escape', 'Tab', 'Shift+Tab', 'ArrowDown', 'PageDown', 'Alt+ArrowLeft', 'Enter', 'Space'])
+      expect(isSiteShortcut(k, body)).toBe(false);
+    expect(isSiteShortcut('a', text)).toBe(false);
+    expect(isSiteShortcut('Control+A', text)).toBe(false);
+    expect(isSiteShortcut('Control+V', textarea)).toBe(false);
+    expect(isSiteShortcut('Control+F', body)).toBe(false);
+  });
+});
+
+describe('cart intent exemption', () => {
+  it('allows add-to-cart intent only, never checkout/order/payment', () => {
+    expect(isCartIntent('Add the earbuds to the cart')).toBe(true);
+    expect(isCartIntent('Add to cart')).toBe(true);
+    expect(isCartIntent('Place the order')).toBe(false);
+    expect(isCartIntent('Add to cart and checkout')).toBe(false);
+    expect(isCartIntent('Archive this thread')).toBe(false);
+    expect(isCartIntent(undefined)).toBe(false);
   });
 });

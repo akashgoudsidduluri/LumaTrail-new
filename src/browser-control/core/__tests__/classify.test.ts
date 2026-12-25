@@ -38,7 +38,7 @@ describe('sensitivity classifier', () => {
   it('classifies payment, deletion and submission vocabulary, pay first', () => {
     expect(activate('Pay now')).toBe('pay');
     expect(activate('Place order')).toBe('pay');
-    expect(activate('Checkout')).toBe('pay');
+    expect(activate('Checkout')).toBe('submit'); // checkout navigation: approval, not handover
     expect(activate('立即购买')).toBe('pay');
     expect(activate('结账')).toBe('pay');
     expect(activate('Top up')).toBe('pay');
@@ -48,7 +48,23 @@ describe('sensitivity classifier', () => {
     expect(activate('Publish')).toBe('submit');
     expect(activate('Send message')).toBe('submit');
     expect(activate('Show details')).toBeNull();
+    // Add-to-cart is reversible: no approval in Ask, even as a form submitter. Checkout/order stays pay.
+    expect(activate('Add to cart')).toBeNull();
+    expect(activate('Add to basket')).toBeNull();
+    expect(activate('Add to cart', { submitter: true, form: form() })).toBeNull();
+    expect(activate('Buy now')).toBe('pay');
     expect(activate('Cancel')).toBeNull();
+    // Cart selection is reversible even when the label says checkout; Proceed asks, Place order is pay.
+    const sel = (name: string) =>
+      classify({ mode: 'activate', name, role: 'checkbox', facts: { ...plain, tag: 'input', type: 'checkbox' } })
+        .category;
+    expect(sel('Select SPARX sneakers for checkout')).toBeNull();
+    expect(sel('Select all items for checkout')).toBeNull();
+    expect(activate('Proceed to Buy')).toBe('submit');
+    expect(activate('Proceed to checkout')).toBe('submit');
+    expect(activate('Checkout')).toBe('submit');
+    expect(activate('Place order')).toBe('pay');
+    expect(activate('Increase quantity')).toBeNull();
   });
 
   it('treats a generic confirm label next to a money amount as pay', () => {

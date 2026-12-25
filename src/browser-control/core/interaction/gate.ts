@@ -33,6 +33,8 @@ export interface GateInput {
   textInput?: boolean;
   /** A category fixed by the tool rather than classified: `upload` is always a write. */
   category?: SensitiveCategory;
+  /** Why a fixed category applies, shown on the card (default: the upload wording). */
+  categoryReason?: string;
 }
 
 export interface GateResult {
@@ -287,7 +289,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   let basis: string | undefined;
   if (input.category) {
     category = input.category;
-    reason = 'an upload sends a file to the site';
+    reason = input.categoryReason ?? 'an upload sends a file to the site';
   } else if (input.mode !== 'none') {
     const result = await classifyOn(ctx, { ...input, mode: input.mode });
     category = result.category ?? undefined;

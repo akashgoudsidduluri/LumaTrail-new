@@ -9,6 +9,7 @@ export type {
   GuardStep,
   HitVerdict,
   NavigationTarget,
+  ObscurerFacts,
   OptionResult,
   PageFacts,
   ProbeApi,

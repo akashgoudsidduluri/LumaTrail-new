@@ -216,6 +216,7 @@
   "act.readAttachment": "阅读了附件",
   "act.saveFile": "保存了文件",
   "act.createBrief": "创建了带引用的简报",
+  "act.savePdf": "保存了 PDF",
   "act.other": "{tool}",
   "act.navigate": "前往 {url}",
   "act.tabOpen": "打开了标签页：{url}",

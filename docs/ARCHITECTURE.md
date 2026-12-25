@@ -144,6 +144,15 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
   a clean profile limits exposure but is not process isolation.
 - Approval classification is best-effort detection with strict enforcement;
   a write the classifier misses in Auto mode can run unasked. Ask is default.
+  Add-to-cart and cart selection/quantity are reversible and need no card in
+  Ask (a "Select … for checkout" checkbox is selection, not payment);
+  Proceed-to-checkout asks approval, place-order/payment is the user's step,
+  submit/send/delete/upload still ask, and site keyboard shortcuts that
+  trigger gated actions are gated like clicks. Countdown/timer text is
+  stripped from identity digests and a re-rendered control re-resolves once
+  by role + stable label + nth. Obscured recovery centres, safe-dismisses
+  and flyout-dismisses (hover-out/neutral click) non-modal overlays only;
+  modal/consent layers are never bypassed or auto-dismissed.
 - Live-model quality and real-site behaviour are not measured by the kit
   fixtures; scripted/fixture proof is infrastructure proof only.
 - Skyvern (AGPL) was inspiration only; no AGPL code is included.

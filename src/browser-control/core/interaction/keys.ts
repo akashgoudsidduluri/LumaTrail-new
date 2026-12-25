@@ -65,6 +65,55 @@ export function typedKey(text: string): 'Enter' | 'Space' | null {
   return null;
 }
 
+const SAFE_KEYS = new Set([
+  'Escape',
+  'Tab',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
+const EDIT_CHORDS = new Set(['a', 'c', 'v', 'x', 'z', 'y', 'f']);
+
+/**
+ * A site keyboard shortcut: a chord or single key the page itself handles (Amazon Shift+Alt+K adds to cart,
+ * Gmail "e" archives). It activates no focused button, so keyMode says 'none' — but its effect can be a write,
+ * so the gate must judge it as one instead of letting it bypass Ask mode as a workaround for a covered button.
+ * Safe navigation/editing keys are not shortcuts: Escape, Tab, arrows, paging, and edit chords inside a field.
+ */
+export function isSiteShortcut(keys: string, el: KeyElement): boolean {
+  const { modifiers, key } = splitChord(keys);
+  const mods = new Set(modifiers.map(m => m.toLowerCase()));
+  const editable =
+    !!el.contentEditable ||
+    el.tag === 'textarea' ||
+    el.tag === 'select' ||
+    (el.tag === 'input' && !BUTTON_TYPES.includes(el.type) && !TOGGLE_TYPES.includes(el.type));
+  const k = dispatchedKey(key);
+  if (k === 'Enter' || k === 'Space') return false; // keyMode already classifies these
+  if (mods.has('alt') || mods.has('meta') || mods.has('command')) {
+    return !(mods.size === 1 && mods.has('alt') && (k === 'ArrowLeft' || k === 'ArrowRight'));
+  }
+  if (mods.has('control') || mods.has('ctrl')) {
+    return !(editable && EDIT_CHORDS.has(k.toLowerCase())) && k.toLowerCase() !== 'f';
+  }
+  if (SAFE_KEYS.has(k) || /^F\d{1,2}$/.test(k)) return false;
+  if (editable) return false; // typing / editing in a field
+  // Outside a field, a printable key (with or without Shift) or Delete/Backspace is the page's shortcut.
+  return k.length === 1 || k === 'Delete' || k === 'Backspace';
+}
+
+/** Declared intent is add-to-cart only (not checkout/order/payment): the shortcut path is allowed ungated. */
+export function isCartIntent(intent: string | undefined): boolean {
+  if (!intent) return false;
+  if (/checkout|place (?:the )?order|order now|pay|purchase|buy now/i.test(intent)) return false;
+  return /add[^.]{0,40}to\s+(?:the\s+)?(?:cart|basket|bag)|add to cart/i.test(intent);
+}
+
 const STRENGTH: Record<KeyMode, number> = { none: 0, activate: 1, enter: 2 };
 
 /**
