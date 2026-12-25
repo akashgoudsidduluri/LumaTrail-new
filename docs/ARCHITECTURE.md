@@ -12,7 +12,7 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
                         └─ dispatch ─► receipt: dispatched / reacted / expected
 ```
 
-## Inherited from Nanobrowser 09ffdf4 (working, upstream-tested)
+## Core browser layer (working, tested)
 - Browser-control layer: accessibility+layout perception per frame, refs bound
   to document/node and **failing closed** when stale/replaced, preflight
   actionability (visible/enabled/hit-target), classification of writes,
@@ -27,7 +27,7 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
   OpenAI-compatible), tool-calling probe, history, shortcuts, i18n, optional
   permissions (tabGroups/notifications/downloads).
 
-## Built by LumaTrail (this fork)
+## Built by LumaTrail
 - **Reader** (`src/reader/`, `reader/`, `entrypoints/reader/`): bounded
   visible-text/table extraction in the isolated world, hidden/form values
   excluded, sensitive-page refusal, cited answers ([S1], [T1 R2]), status

@@ -10,7 +10,7 @@ export const ANALYTICS_QUEUE_KEY = 'nb.analytics.queue';
 export const ANALYTICS_KEYS = [ANALYTICS_KEY, ANALYTICS_COUNTS_KEY, ANALYTICS_QUEUE_KEY];
 
 export interface AnalyticsState {
-  /** ISO week of install (`2026-W41`), `v0.2` after an update from the old Nanobrowser, or `unknown`. */
+  /** ISO week of install (`2026-W41`), `v0.2` after an update from the previous version, or `unknown`. */
   installWeek: string;
   /** Set on a real install, until the first ping. */
   newInstall?: boolean;

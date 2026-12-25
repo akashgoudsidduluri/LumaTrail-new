@@ -1,4 +1,4 @@
-// The card that asks the user to rate Nanobrowser in the web store, right after a run finishes well in this panel, once
+// The card that asks the user to rate LumaTrail in the web store, right after a run finishes well in this panel, once
 // they use it often (the rule is in src/store/rating.ts). Leave a rating opens the store's page in a new tab; Maybe
 // later closes it until a month later. A new run the user starts while it shows counts as Maybe later.
 import { useState } from 'react';

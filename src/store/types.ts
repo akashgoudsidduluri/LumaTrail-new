@@ -83,7 +83,7 @@ export type MessagePart =
    */
   | { type: 'attachment'; id: string; name: string; mimeType: string; size: number; inlined?: boolean }
   /**
-   * Text the user selected on a page and sent with "Ask Nanobrowser about this". Page text: at the start of the run
+   * Text the user selected on a page and sent with "Ask LumaTrail about this". Page text: at the start of the run
    * it is added inside the boundary, with the page's title and address quoted, and `inlined` is set.
    */
   | { type: 'selection'; text: string; url: string; title: string; inlined?: boolean };

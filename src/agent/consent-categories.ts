@@ -21,6 +21,8 @@ export interface ConsentScope {
   sinceEntryId?: string;
   /** The profile name is in this run's system prompt (grant includes 'profile'). */
   profile?: boolean;
+  /** Approved memory facts are in this run's system prompt (grant includes 'memory'). */
+  memory?: boolean;
 }
 
 export interface ClassifyOptions {

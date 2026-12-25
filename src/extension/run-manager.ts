@@ -80,6 +80,8 @@ import { effectiveBaseUrl, livePair, ModelUnavailable, resolveModel } from './mo
 import { createRunApprovals } from './approvals';
 import { outcomeStore } from './outcomes';
 import { rememberedConsentStore } from './consent-store';
+import { checkMemoryProposal, memoryPromptBlock, newMemoryFact } from '@src/lumatrail/long-term-memory';
+import { addMemoryFact, listMemoryFacts, LONG_TERM_MEMORY_KEY } from '@src/store/long-term-memory';
 import {
   buildConsentProposal,
   ConsentGate,
@@ -113,6 +115,8 @@ interface ConsentSession {
   scope: () => ConsentScope;
   /** The profile name went into this run's system prompt; it stays a carried category. */
   noteProfileSent: () => void;
+  /** Approved memory facts went into this run's system prompt; carried category. */
+  noteMemorySent: () => void;
 }
 
 interface ActiveRun {
@@ -833,11 +837,11 @@ export class RunManager {
 
   /**
    * Settings → Data → Delete everything: every conversation as above, then the stores, the shortcuts, and the settings,
-   * models, keys and site rules, and whatever the old Nanobrowser left. The layer's own state is not the user's data and
+   * models, keys and site rules, and whatever the previous version left. The layer's own state is not the user's data and
    * stays.
    */
   async deleteAll(): Promise<void> {
-    // A move from the old Nanobrowser that is still running would write its data back after the deletion.
+    // A move from the previous version that is still running would write its data back after the deletion.
     await upgradeFromOldVersion().catch(() => undefined);
     // Analytics keeps the user's two switches through it, and clears its own keys.
     await deleteKeepingChoices(async () => {
@@ -856,6 +860,7 @@ export class RunManager {
         WHATS_NEW_KEY,
         RATING_KEY,
         RATING_ANSWER_KEY,
+        LONG_TERM_MEMORY_KEY,
         ...OLD_KEYS,
       ]);
     });
@@ -958,7 +963,7 @@ export class RunManager {
     }
     if (command.mode !== conversation.mode) await this.#setMode(conversationId, command.mode);
     const { files, warnings } = await this.#takeAttachments(conversationId, conversation, command.attachments);
-    // Quotes from "Ask Nanobrowser about this" go with the message, as page text.
+    // Quotes from "Ask LumaTrail about this" go with the message, as page text.
     const quotes = command.context.flatMap(c =>
       c.kind === 'selection'
         ? [{ type: 'selection' as const, text: c.text.slice(0, 20_000), url: c.url, title: c.title }]
@@ -1097,7 +1102,7 @@ export class RunManager {
       this.journal.direct(connection.conversationId, connection.sink, { type: 'selection', ...s });
   }
 
-  /** "Ask Nanobrowser about this": the selection becomes a quote chip in the tab's panel. */
+  /** "Ask LumaTrail about this": the selection becomes a quote chip in the tab's panel. */
   addSelection(tabId: number, selection: { text: string; url: string; title: string }): void {
     const open = [...this.connections].filter(c => c.tabId === tabId);
     if (!open.length) {
@@ -1177,6 +1182,32 @@ export class RunManager {
       if (saved.isError) return { text: saved.text.replace(/^save_file/, 'save_pdf'), isError: true };
       return {
         text: `${saved.text.replace(/^save_file/, 'save_pdf')} PDF: ${pdf.pages} page(s), generated on this device.`,
+        isError: false,
+      };
+    }
+    if (call.toolName === 'propose_memory') {
+      const proposal = checkMemoryProposal(args);
+      if (!proposal.ok) return { text: `error INVALID_ARGUMENT (nothing stored)\n${proposal.reason}`, isError: true };
+      const answer = await this.broker.open<'approve' | 'decline'>(
+        conversationId,
+        'memory-proposal',
+        {
+          fact: proposal.text,
+          scope: proposal.scope,
+          source: proposal.source,
+          expiresAt: new Date(Date.now() + proposal.ttlMs).toISOString().slice(0, 10),
+        },
+        signal,
+      );
+      if (answer !== 'approve')
+        return {
+          text: 'propose_memory · the user declined; nothing was stored. Do not propose it again.',
+          isError: true,
+        };
+      const fact = newMemoryFact(proposal, { conversationId });
+      await addMemoryFact(fact);
+      return {
+        text: `propose_memory · approved and stored (${fact.scope}, expires ${new Date(fact.expiresAt).toISOString().slice(0, 10)}). It is sent to models only when the consent card's memory box is checked.`,
         isError: false,
       };
     }
@@ -1541,15 +1572,18 @@ export class RunManager {
         const sinceEntryId = [...branch]
           .reverse()
           .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id;
+        const memoryFacts = await listMemoryFacts().catch(() => []);
         const consent = this.#consentSession(
           conversationId,
           model,
           controller.signal,
           sinceEntryId,
           settings.profileName,
+          memoryFacts.length > 0,
         );
         const present = presentOptional(branch, sinceEntryId);
         if (settings.profileName.trim() && !present.includes('profile')) present.push('profile');
+        if (memoryFacts.length && !present.includes('memory')) present.push('memory');
         const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {
@@ -1563,6 +1597,7 @@ export class RunManager {
           return;
         }
         if (grant.dataClasses.includes('profile') && settings.profileName.trim()) consent.noteProfileSent();
+        if (grant.dataClasses.includes('memory') && memoryFacts.length) consent.noteMemorySent();
         record.consent = consent.gate.serialize();
         await putRun(record);
         this.emit(conversationId, {
@@ -1608,6 +1643,9 @@ export class RunManager {
             customInstructions: settings.customInstructions,
             // The profile name is sent only when this run's grant names it.
             profileName: grant.dataClasses.includes('profile') ? settings.profileName : undefined,
+            memoryBlock: grant.dataClasses.includes('memory')
+              ? (memoryPromptBlock(memoryFacts) ?? undefined)
+              : undefined,
           }),
           tools,
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
@@ -1784,6 +1822,7 @@ export class RunManager {
     signal: AbortSignal,
     sinceEntryId?: string,
     profileName = '',
+    memoryPresent = false,
   ): ConsentSession {
     const gate = new ConsentGate();
     this.#consents.set(conversationId, gate);
@@ -1878,11 +1917,13 @@ export class RunManager {
       if (reasons.includes('denied') || reasons.includes('revoked')) throw new ConsentRequiredError(reasons);
       const present = OPTIONAL_CATEGORIES.filter(c => info.categories.includes(c));
       if (profileName.trim() && !present.includes('profile')) present.push('profile');
+      if (memoryPresent && !present.includes('memory')) present.push('memory');
       const grant = await ask(proposalFor(config, present, reasons), { requirePresent: true });
       if (!grant) throw new ConsentRequiredError(['denied']);
       gate.assert(request);
     };
     let profileSent = false;
+    let memorySent = false;
     const scope = (): ConsentScope => {
       const grant = gate.grant;
       const exclude = new Set<DataClass>(
@@ -1897,6 +1938,7 @@ export class RunManager {
         // the dispatch check then blocks and re-asks instead of sending it
         // outside the new grant.
         profile: !!profileName.trim() && (profileSent || (grant?.dataClasses.includes('profile') ?? false)),
+        memory: memoryPresent && (memorySent || (grant?.dataClasses.includes('memory') ?? false)),
       };
     };
     const session: ConsentSession = {
@@ -1918,6 +1960,9 @@ export class RunManager {
       scope,
       noteProfileSent: () => {
         profileSent = true;
+      },
+      noteMemorySent: () => {
+        memorySent = true;
       },
     };
     this.#consentSessions.set(conversationId, session);

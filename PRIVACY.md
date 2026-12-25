@@ -6,8 +6,9 @@
 - **Model data flow.** Before any data is released to a model, a consent card
   names the provider, model and resolved destination, what is always sent
   (your current goal and messages, page observations, tool errors), and
-  offers earlier conversation history, attachments, screenshots and your
-  profile name (if you set one) as unchecked opt-ins. Earlier messages
+  offers earlier conversation history, attachments, screenshots, your
+  profile name (if you set one) and your approved long-term memory facts
+  (if any) as unchecked opt-ins. Earlier messages
   are sent only with history checked; history alone is enough for the
   agent to remember them, and screenshots/attachments are never bundled
   with it. When history is off the panel says so and offers one-tap
@@ -52,13 +53,20 @@
   manager. Vault contents are never sent to a model. Deleting a
   conversation or "delete everything" removes local records; exports you saved
   are your files.
-- **Memory** that the agent writes itself is off/not in this release; only
-  what you write in Settings → Memory is kept: your profile name and
-  custom instructions, stored locally, never inferred from chats or
-  pages. The profile name is sent only when its consent box is checked;
-  clear the field to erase it. Settings → Memory also lists each
-  conversation's user-written messages, exports memory redacted, and
-  erases one or all conversations plus profile/instructions.
+- **Memory.** Profile name and custom instructions are what you write in
+  Settings → Memory. Long-term facts are stored only after you approve
+  each one on a card (or type it in Settings): the agent may propose a
+  fact you stated about yourself, never page content, and credential,
+  code, payment, health, ID and precise-location facts are refused.
+  Every fact has a scope and expiry; view, edit, erase or export them in
+  Settings → Memory. Facts are sent to a model only when the consent
+  card's memory box is checked. Settings → Memory also lists each
+  conversation's user-written messages and exports memory redacted.
+- **Connectors.** None is connected in this build. Calendar is designed
+  availability-only (busy/free, no event details) and stays disabled
+  until an OAuth client is configured; Gmail/Drive are roadmap entries
+  with least-privilege scopes documented in Settings → Data. Each
+  connector would need its own consent; a model approval never covers one.
 - **Permissions.** The agent needs broad access to act in your tabs
   (debugger, tabs, scripting, host access) — treat the development build as
   privileged and run it in a clean profile. The standalone reader asks only

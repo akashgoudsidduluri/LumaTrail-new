@@ -1,9 +1,10 @@
-// Settings → Data: the Privacy choices, how much is stored, where to delete one conversation, the conversations the old Nanobrowser left
+// Settings → Data: the Privacy choices, how much is stored, where to delete one conversation, the conversations the previous version left
 // (export or delete), and Delete everything, which the worker carries out so that running tasks stop first.
 import { useEffect, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { PrivacyCard } from './PrivacyCard';
+import { ConnectorsCard } from './ConnectorsCard';
 import { t } from '@src/ui/i18n';
 import { DATA_REQUEST } from '@src/ui/protocol';
 import { useStorage } from '@src/ui/hooks';
@@ -83,6 +84,7 @@ export function DataSection() {
       <SettingsCard title={t('data.conversations')} description={t('data.conversationsHint')} />
       <PreviousCard onDeleted={measure} />
       <PrivacyCard />
+      <ConnectorsCard />
       <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">
         {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
         {confirming ? (

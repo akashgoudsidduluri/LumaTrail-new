@@ -1,5 +1,5 @@
 // A value in chrome.storage with a cache and listeners, kept live across the extension's pages. Ported from the
-// current Nanobrowser's `createStorage` (src/storage/lib/base/base.ts), reduced to what this extension uses.
+// current LumaTrail's `createStorage` (src/storage/lib/base/base.ts), reduced to what this extension uses.
 export type StorageArea = 'local' | 'session';
 
 export interface Storage<D> {

@@ -13,7 +13,7 @@ const FIXTURES = 'http://localhost:8787';
 async function hasBorder(tabId: number): Promise<boolean> {
   const [result] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => !!document.querySelector('[data-nanobrowser-border]'),
+    func: () => !!document.querySelector('[data-lumatrail-border]'),
   });
   return result?.result === true;
 }

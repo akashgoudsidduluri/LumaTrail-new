@@ -322,6 +322,7 @@ const CONSENT_CATEGORIES: Record<string, MessageKey> = {
   attachments: 'card.consent.cat.attachments',
   screenshots: 'card.consent.cat.screenshots',
   profile: 'card.consent.cat.profile',
+  memory: 'card.consent.cat.memory',
 };
 
 /**
@@ -411,6 +412,27 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
   );
 }
 
+function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
+  const d = prompt.data;
+  return (
+    <Frame title={t('card.memory.title')} tone="yours">
+      <Line>{plain(d.fact)}</Line>
+      <Line muted>
+        {t('card.memory.meta', { scope: plain(d.scope), source: plain(d.source), expires: plain(d.expiresAt) })}
+      </Line>
+      <Line muted>{t('card.memory.body')}</Line>
+      <Buttons>
+        <button type="button" className={primary} onClick={() => answer('approve')}>
+          {t('card.memory.approve')}
+        </button>
+        <button type="button" className={secondary} onClick={() => answer('decline')}>
+          {t('card.memory.decline')}
+        </button>
+      </Buttons>
+    </Frame>
+  );
+}
+
 export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id: string, a: unknown) => void }) {
   if (!prompts.length) return null;
   return (
@@ -432,6 +454,8 @@ export function Cards({ prompts, answer }: { prompts: OpenPrompt[]; answer: (id:
             return <SaveFileCard key={p.id} prompt={p} answer={reply} />;
           case 'model-consent':
             return <ConsentCard key={p.id} prompt={p} answer={reply} />;
+          case 'memory-proposal':
+            return <MemoryProposalCard key={p.id} prompt={p} answer={reply} />;
           default:
             return null;
         }

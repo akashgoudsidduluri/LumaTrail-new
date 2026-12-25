@@ -4,7 +4,7 @@ This file provides guidance to AI coding assistants (e.g., Claude Code, GitHub C
 
 ## Project Overview
 
-This repository is the next version of Nanobrowser, an AI web automation Chrome extension, rebuilt from the ground up. It has two parts:
+This repository is the next version of LumaTrail, an AI web automation Chrome extension, rebuilt from the ground up. It has two parts:
 
 - **The browser control layer**: a deterministic layer that observes a page, acts on it, and reports what happened. It is part of the extension, and its client is the extension's own agent, in-process.
 - **The extension** that end users run: the side panel, the one agent that works in it, model providers, and the features around them. It sits on top of the layer.
@@ -100,7 +100,7 @@ pnpm 10.34.7 is pinned in `package.json` (`packageManager`). If the global `pnpm
 - `pnpm install` - Install dependencies (also runs `wxt prepare`)
 - `pnpm dev` - WXT development mode; load `dist/` unpacked in Chrome
 - `pnpm build` - Build the Chrome MV3 extension into `dist/`
-- `pnpm zip` - Build, then pack `dist/` into `dist-zip/nanobrowser-<version>.zip` (source maps left out) for a release or the Chrome Web Store
+- `pnpm zip` - Build, then pack `dist/` into `dist-zip/lumatrail-<version>.zip` (source maps left out) for a release or the Chrome Web Store
 - `pnpm type-check` - TypeScript type checking
 - `pnpm lint` - ESLint, including the import rules: the layer's (`src/browser-control/`) and the extension's (Import rules, above)
 - `pnpm test` - Unit tests (Vitest); tests live in `__tests__/` folders under `src/`

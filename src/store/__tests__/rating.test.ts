@@ -90,9 +90,9 @@ describe('the rating ask', () => {
     expect(ratingShowsIn(runs(usage, ['2026-10-04']), answer, 'c1', 0, at('2026-10-04', 13))).toBe(true);
   });
 
-  it("opens Edge's store in Edge and the Chrome Web Store elsewhere", () => {
+  it('opens the project repository (no store listing yet)', () => {
     const chrome = 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
-    expect(ratingUrl(chrome)).toContain('chromewebstore.google.com/detail/nanobrowser-ai-web-agent/');
-    expect(ratingUrl(`${chrome} Edg/141.0.0.0`)).toContain('microsoftedge.microsoft.com/addons/detail/');
+    expect(ratingUrl(chrome)).toBe('https://github.com/akashgoudsidduluri/LumaTrail-new');
+    expect(ratingUrl(`${chrome} Edg/141.0.0.0`)).toBe('https://github.com/akashgoudsidduluri/LumaTrail-new');
   });
 });

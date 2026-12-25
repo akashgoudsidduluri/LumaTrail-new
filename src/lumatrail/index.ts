@@ -13,3 +13,5 @@ export * from './calendar';
 export * from './signin';
 export * from './protected-storage';
 export * from './document';
+export * from './long-term-memory';
+export * from './connectors';

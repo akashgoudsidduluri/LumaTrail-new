@@ -8,7 +8,7 @@ and a corepack shim delegating to `npx --yes pnpm@10.34.7` for autorun.
 | Check | Command | Result |
 |---|---|---|
 | Install | `pnpm install --frozen-lockfile` | ok (postinstall wxt prepare after cache fix) |
-| Baseline tests (upstream snapshot) | `pnpm test` | 937 passed, 6 skipped (74 files) |
+| Baseline tests (starting snapshot) | `pnpm test` | 937 passed, 6 skipped (74 files) |
 | Type-check | `pnpm type-check` | pass |
 | Lint | `pnpm lint` | pass (3 errors found and fixed first) |
 | Unit tests (final) | `pnpm test` | **1001 passed, 6 skipped** (81 files; +64 net new: policy 56, reader 9, screenshot-gate 1, minus rebrand expectation updates) |

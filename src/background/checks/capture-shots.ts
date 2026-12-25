@@ -86,7 +86,7 @@ defineCheck({
           results: document.querySelector('#results')?.textContent,
           shown: document.querySelector('#shown')?.textContent,
           rating: document.querySelector('#rating')?.getAttribute('aria-valuenow'),
-          border: !!document.querySelector('[data-nanobrowser-border]'),
+          border: !!document.querySelector('[data-lumatrail-border]'),
         }),
       });
       return r?.result as Record<string, unknown>;

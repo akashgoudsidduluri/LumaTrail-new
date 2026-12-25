@@ -47,7 +47,7 @@
   window.addOverlay = () => {
     const host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
-    host.setAttribute('data-nanobrowser-border', '');
+    host.setAttribute('data-lumatrail-border', '');
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
     root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `<style>

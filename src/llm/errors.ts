@@ -1,4 +1,4 @@
-// Errors of provider calls, ported from the current Nanobrowser's src/background/llm/errors.ts, with what retries and
+// Errors of provider calls, ported from the original project's src/background/llm/errors.ts, with what retries and
 // overflow detection need.
 import { APICallError, LoadAPIKeyError, RetryError } from 'ai';
 

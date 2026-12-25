@@ -43,7 +43,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
 });
 chrome.alarms?.onAlarm.addListener(() => undefined);
 void runManager.restore().catch(error => console.error('[runs] restore failed', error));
-// An update from the old Nanobrowser: its data is moved on the first start that finds it, whenever that comes.
+// An update from the previous version: its data is moved on the first start that finds it, whenever that comes.
 void upgradeFromOldVersion().catch(error => console.error('[upgrade] move failed', error));
 // LumaTrail: no analytics, no survey, no uninstall page. The uninstall URL is explicitly cleared.
 setUninstallPage();

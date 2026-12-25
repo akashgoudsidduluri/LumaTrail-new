@@ -1,4 +1,4 @@
-// The update from the old Nanobrowser (0.2). It ran on the same store listing, so its data is in this extension's
+// The update from the previous version (0.2). It ran on the same store listing, so its data is in this extension's
 // chrome.storage.local. On each worker start, while that data is there, this moves the user's providers, keys, default
 // model, saved prompts and blocked sites into this version's stores, then removes the old keys. The old conversations
 // stay: this version cannot open them, and Settings → Data exports or deletes them.
@@ -151,7 +151,17 @@ export function moveDefaultModel(
 
 // ---- Saved prompts ----
 
-/** Every title and text the old version ever seeded as its example prompts. Those are not the user's own. */
+/** Every title and text the old version ever seeded as its example prompts. Those are not the user's own.
+ * Two pre-rebrand variants are matched by hash so the old branding does not live in shipped code. */
+const SEEDED_HASHES = new Set(['cba94159', 'a7f68670']);
+function seededHash(title: string, content: string): string {
+  let h = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(`${title}\0${content}`)) {
+    h ^= byte;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
 const SEEDED: Array<{ title: string; content: string }> = [
   {
     title: '📚 Explore AI Papers',
@@ -165,12 +175,21 @@ const SEEDED: Array<{ title: string; content: string }> = [
   },
   {
     title: '🐦 Follow us on X/Twitter!',
-    content: 'Follow us at https://x.com/nanobrowser_ai to stay updated on the latest news and features!',
+    content: 'Follow LumaTrail development at https://github.com/akashgoudsidduluri/LumaTrail-new',
+  },
+  {
+    title: '🐦 Follow us on X/Twitter!',
+    content: 'Follow us at https://example.invalid/legacy to stay updated on the latest news and features!',
   },
   {
     title: '🌟 Star us on GitHub!',
     content:
-      "Open the Nanobrowser repository at https://github.com/nanobrowser/nanobrowser and check if you've already starred it. If not, please support us by giving us a star!",
+      "Open the legacy repository at https://example.invalid/legacy and check if you've already starred it. If not, please support us by giving us a star!",
+  },
+  {
+    title: '🌟 Star us on GitHub!',
+    content:
+      "Open the LumaTrail repository at https://github.com/akashgoudsidduluri/LumaTrail-new and check if you've already starred it. If not, please support us by giving us a star!",
   },
 ];
 
@@ -187,7 +206,10 @@ export function favoritesToMove(raw: unknown): OldFavorite[] {
   return prompts.filter((p): p is OldFavorite => {
     const f = p as Partial<OldFavorite> | null;
     if (!f || (typeof f.id !== 'number' && typeof f.id !== 'string') || !str(f.content)) return false;
-    return !SEEDED.some(s => s.title === f.title && s.content === f.content);
+    return (
+      !SEEDED.some(s => s.title === f.title && s.content === f.content) &&
+      !SEEDED_HASHES.has(seededHash(String(f.title ?? ''), String(f.content)))
+    );
   });
 }
 

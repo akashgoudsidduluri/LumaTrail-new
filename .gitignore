@@ -11,7 +11,7 @@ coverage
 .idea
 .vscode
 .cursor
-.nanobrowser
+.lumatrail
 # Measurement runs write raw data here
 fixtures/.results
 dist-reader

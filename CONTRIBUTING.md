@@ -1,6 +1,6 @@
-# Contributing to Nanobrowser
+# Contributing to LumaTrail
 
-Thank you for your interest in contributing to Nanobrowser! Every contribution helps make it better for everyone.
+Thank you for your interest in contributing to LumaTrail! Every contribution helps make it better for everyone.
 
 ## Quick start
 
@@ -75,7 +75,7 @@ Before you open a pull request, make sure `pnpm prettier`, `pnpm lint`, `pnpm ty
 ### Reporting bugs
 
 - Search the existing issues first.
-- Include a clear description, the steps to reproduce, your environment (OS, browser and its version, Nanobrowser version), the provider and model you used, and screenshots if they help.
+- Include a clear description, the steps to reproduce, your environment (OS, browser and its version, LumaTrail version), the provider and model you used, and screenshots if they help.
 - Never include API keys, passwords or other secrets.
 
 ### Suggesting enhancements

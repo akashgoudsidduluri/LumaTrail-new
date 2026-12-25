@@ -367,7 +367,7 @@
   "shortcut.blocked": "快捷指令的起始页面位于你屏蔽的网站上。没有发送任何内容。",
   "panel.starters": "快速开始",
   "panel.starter.star": "在 GitHub 上给我们加星",
-  "panel.starter.starText": "打开 https://github.com/nanobrowser/nanobrowser。如果我已登录且还没加星，就加星。如果我没有登录，停下来告诉我。",
+  "panel.starter.starText": "打开 https://github.com/akashgoudsidduluri/LumaTrail-new。如果我已登录且还没加星，就加星。如果我没有登录，停下来告诉我。",
   "panel.starter.summarize": "总结这个页面",
   "panel.starter.summarizeText": "用几个要点总结这个页面。",
   "panel.starter.news": "今天的 Hacker News",
@@ -504,5 +504,11 @@
   "agent.profileName": "你的姓名 / 如何称呼你",
   "agent.profileNameHint": "仅存储在此浏览器的本地。仅当你在同意卡上勾选个人资料时才会发送给模型，且从不从你的聊天或页面推断。",
   "agent.profileNamePlaceholder": "例如：小明",
-  "agent.profileNameErase": "清空此字段即可删除。较早的消息通过删除其对话来删除。"
+  "agent.profileNameErase": "清空此字段即可删除。较早的消息通过删除其对话来删除。",
+  "card.consent.cat.memory": "您已批准的长期记忆事实（设置 → 记忆）",
+  "card.memory.title": "记住这条吗？",
+  "card.memory.body": "智能体提议保存这条您陈述的事实，供以后对话使用。只有您在同意卡上勾选记忆框时，它才会发送给模型。您可随时在“设置 → 记忆”中编辑或删除。",
+  "card.memory.meta": "范围：{scope} · 来源：{source} · 到期：{expires}",
+  "card.memory.approve": "记住",
+  "card.memory.decline": "不要记住"
 }

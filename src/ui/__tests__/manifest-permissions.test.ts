@@ -1,5 +1,5 @@
 // The manifest's permission lists. The product must not require a permission that adds an install warning the old
-// Nanobrowser did not have, or Chrome turns it off on update until the user accepts; the autorun build requires them,
+// LumaTrail did not have, or Chrome turns it off on update until the user accepts; the autorun build requires them,
 // so its checks run without a click.
 import { describe, expect, it } from 'vitest';
 import { OPTIONAL_PERMISSIONS, permissionLists } from '../manifest-permissions';

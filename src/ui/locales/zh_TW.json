@@ -367,7 +367,7 @@
   "shortcut.blocked": "捷徑的起始頁面位於你封鎖的網站上。沒有傳送任何內容。",
   "panel.starters": "快速開始",
   "panel.starter.star": "在 GitHub 上給我們加星",
-  "panel.starter.starText": "開啟 https://github.com/nanobrowser/nanobrowser。如果我已登入且還沒加星，就加星。如果我沒有登入，停下來告訴我。",
+  "panel.starter.starText": "開啟 https://github.com/akashgoudsidduluri/LumaTrail-new。如果我已登入且還沒加星，就加星。如果我沒有登入，停下來告訴我。",
   "panel.starter.summarize": "摘要這個頁面",
   "panel.starter.summarizeText": "用幾個重點摘要這個頁面。",
   "panel.starter.news": "今天的 Hacker News",
@@ -504,5 +504,11 @@
   "agent.profileName": "你的姓名 / 如何稱呼你",
   "agent.profileNameHint": "僅儲存在此瀏覽器的本地。僅當你在同意卡上勾選個人資料時才會傳送給模型，且從不從你的聊天或頁面推斷。",
   "agent.profileNamePlaceholder": "例如：小明",
-  "agent.profileNameErase": "清空此欄位即可刪除。較早的訊息透過刪除其對話來刪除。"
+  "agent.profileNameErase": "清空此欄位即可刪除。較早的訊息透過刪除其對話來刪除。",
+  "card.consent.cat.memory": "您已核准的長期記憶事實（設定 → 記憶）",
+  "card.memory.title": "記住這條嗎？",
+  "card.memory.body": "代理提議儲存這條您陳述的事實，供以後對話使用。只有您在同意卡上勾選記憶框時，它才會傳送給模型。您可隨時在「設定 → 記憶」中編輯或刪除。",
+  "card.memory.meta": "範圍：{scope} · 來源：{source} · 到期：{expires}",
+  "card.memory.approve": "記住",
+  "card.memory.decline": "不要記住"
 }

@@ -1,4 +1,4 @@
-// The navigation policy: Nanobrowser's isUrlAllowed (src/background/browser/util.ts at ad47282),
+// The navigation policy: the original isUrlAllowed (src/background/browser/util.ts at ad47282),
 // unchanged in its rules: schemes that are always blocked, then a deny list and an allow list of domains or exact URLs.
 // Product sessions add a list of blocked sites, matched with siteOf.
 import { siteOf } from './site';

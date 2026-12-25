@@ -1,6 +1,5 @@
-// Settings → Memory: what the agent keeps across conversations. That is only what the user writes here — the
-// profile name and the custom instructions. Nothing is inferred from chat or pages, and the agent cannot write
-// either field. Earlier messages in a conversation are sent only when the consent card's history box is
+// Settings → Memory: what the agent keeps across conversations. Profile name + custom instructions are user-written here;
+// long-term facts are user-approved on a card or typed here (Stage 4). Nothing is inferred from pages. Earlier messages in a conversation are sent only when the consent card's history box is
 // checked; deleting the conversation erases them.
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
@@ -10,6 +9,7 @@ import { t } from '@src/ui/i18n';
 import { SettingsCard } from './SettingsCard';
 import { VaultCard } from './VaultCard';
 import { MemoryControls } from './MemoryControls';
+import { LongTermMemoryCard } from './LongTermMemoryCard';
 
 /**
  * Custom instructions: edited here only, kept as typed and saved after a pause or on leaving the field, so the stored
@@ -108,6 +108,7 @@ export function MemorySection() {
       <ProfileName />
       <CustomInstructions />
       <VaultCard />
+      <LongTermMemoryCard />
       <MemoryControls />
     </div>
   );

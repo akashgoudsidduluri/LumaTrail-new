@@ -43,7 +43,7 @@ export type DataClass =
 export const REQUIRED_CATEGORIES: readonly DataClass[] = ['goal', 'messages', 'observations', 'tool-errors'];
 
 /** Categories that need an explicit opt-in on the consent card, off by default. */
-export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile'];
+export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile', 'memory'];
 
 /** Default grant lifetime: one run, at most thirty minutes. */
 export const CONSENT_DURATION_MS = 30 * 60_000;
@@ -297,8 +297,9 @@ export function buildConsentProposal(options: BuildProposalOptions): ConsentProp
   const optional = OPTIONAL_CATEGORIES.filter(
     c =>
       (c !== 'screenshots' || options.screenshotsOffered === true || present.includes('screenshots')) &&
-      // The profile name is only offered when one is actually set.
-      (c !== 'profile' || present.includes('profile')),
+      // The profile name / approved memory facts are only offered when present.
+      (c !== 'profile' || present.includes('profile')) &&
+      (c !== 'memory' || present.includes('memory')),
   );
   return Object.freeze({
     providerId: options.providerId,
@@ -453,15 +454,16 @@ export class ConsentGate {
   }
 }
 
-// Categories a grant may ever name: required + the card's opt-ins.
-// 'memory' and 'screenshots' are never grant categories (screenshots are
-// the separate screenshotsAllowed flag), so a stored record naming them
-// was not produced by a card decision and is dropped.
+// Categories a grant may ever name: required + the card's opt-ins
+// (Stage 4 adds 'memory': user-approved long-term facts, only when the
+// card's memory box was checked). 'screenshots' is never a grant category
+// (it is the separate screenshotsAllowed flag).
 const GRANTABLE_DATA_CLASSES: readonly DataClass[] = [
   ...REQUIRED_CATEGORIES,
   'prior-history',
   'attachments',
   'profile',
+  'memory',
 ];
 
 /**
@@ -557,7 +559,7 @@ export function rememberedGrantCovers(
     c === 'screenshots' ? !grant.screenshotsAllowed : !grant.dataClasses.includes(c),
   );
   if (options.requirePresent) return uncovered.length === 0;
-  return !uncovered.includes('attachments') && !uncovered.includes('profile');
+  return !uncovered.includes('attachments') && !uncovered.includes('profile') && !uncovered.includes('memory');
 }
 
 /**

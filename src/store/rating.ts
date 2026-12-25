@@ -1,4 +1,4 @@
-// When the side panel asks the user to rate Nanobrowser in the browser's web store: right after a run finishes well,
+// When the side panel asks the user to rate LumaTrail in the browser's web store: right after a run finishes well,
 // in the panel that showed it, once there have been at least 10 such runs on at least 3 different days of the last 7.
 // Maybe later asks again 30 days later, once; Leave a rating, or a second Maybe later, ends it. The state stays on this
 // device and nothing in it is sent.
@@ -100,12 +100,11 @@ export function answerRating(answer: RatingAnswer, choice: 'rate' | 'later', now
   return { later, done: later >= MAX_LATER, notBefore: addDays(localDay(now), LATER_DAYS), at: now.getTime() };
 }
 
-const CHROME_STORE =
-  'https://chromewebstore.google.com/detail/nanobrowser-ai-web-agent/imbddededgmcgfhfpcjmijokokekbkal/reviews';
-const EDGE_STORE =
-  'https://microsoftedge.microsoft.com/addons/detail/nanobrowser-ai-web-agent/ajdioenfpgabnjlclgckbbnjjhdnjkhn';
+// LumaTrail has no web-store listing yet, so the card opens the project
+// repository instead of a store page that is not ours.
+const PROJECT_REPO = 'https://github.com/akashgoudsidduluri/LumaTrail-new';
 
-/** The store page to rate on: Edge's add-ons store in Edge, the Chrome Web Store anywhere else. */
-export function ratingUrl(userAgent: string): string {
-  return userAgent.includes('Edg/') ? EDGE_STORE : CHROME_STORE;
+/** Where the rating card sends the user. */
+export function ratingUrl(_userAgent: string): string {
+  return PROJECT_REPO;
 }

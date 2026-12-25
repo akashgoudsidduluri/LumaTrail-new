@@ -8,7 +8,7 @@ import { outcomeStore } from './outcomes';
 import type { PageBorder } from './border';
 
 /** The extension's labels, defused wherever page text holds them. */
-export const AGENT_LABELS = ['[Nanobrowser note', 'browser-state', 'agent-notes', 'custom-instructions'];
+export const AGENT_LABELS = ['[LumaTrail note', 'browser-state', 'agent-notes', 'custom-instructions'];
 
 /** ask_user waits 15 minutes in agent sessions: a person may be in another window. */
 export const ASK_TIMEOUT_MS = 15 * 60_000;

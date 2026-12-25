@@ -36,7 +36,7 @@ export interface PanelState {
   tabs: ScopeTab[];
   /** Files the worker made for the composer (a screenshot of the tab), oldest first; the app takes them. */
   attached: Array<{ ref: AttachmentRef; preview?: string }>;
-  /** Selections sent with "Ask Nanobrowser about this", oldest first; the app takes them. */
+  /** Selections sent with "Ask LumaTrail about this", oldest first; the app takes them. */
   selections: Array<{ text: string; url: string; title: string }>;
 }
 

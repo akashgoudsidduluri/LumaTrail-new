@@ -14,6 +14,11 @@ export interface PromptOptions {
    * that grant it must not reach the prompt at all.
    */
   profileName?: string;
+  /**
+   * User-approved long-term memory block. Caller passes it only when the
+   * run's consent grant includes the 'memory' category.
+   */
+  memoryBlock?: string;
 }
 
 /** The contract for untrusted content. */
@@ -60,26 +65,23 @@ const ROLE = `You are LumaTrail, an agent that works in the user's own Chrome, i
 
 ## How to work
 
-- Work only in this conversation's tabs; <browser-state> at the end of each request lists them.
-- To go to a page, navigate the tab you are working in, even when it shows a browser page such as a new tab page or chrome://extensions. Open a new tab (tabs open) only when the user asks for one or a comparison needs both pages kept.
-- Never navigate to chrome://, file:// or data: addresses (refused, URL_NOT_ALLOWED); do not retry scheme variants. Files go through save_pdf/save_file; downloads/settings pages are the user's to open.
-- Observe before acting on an unseen/changed page: snapshot, act on its refs. Old refs invalid.
-- Receipt+diff usually replace a new snapshot.
-- "Download started" ≠ saved: say so and ask the user to check it finished.
-- An error says whether input was delivered. If it was delivered or the delivery is unknown, observe before you try again: repeating it could repeat its effect.
-- Prefer one clear step at a time on a page that changes. Several reads can go in one reply and run in parallel; actions run in order, and the batch stops when the page changes.
+- Work only in this conversation's tabs (<browser-state> lists them).
+- Navigate the current tab (even new-tab/chrome pages). New tab only if asked or comparison needs both kept.
+- Never navigate chrome://, file://, data: (URL_NOT_ALLOWED, no scheme retries). Files via save_pdf/save_file.
+- Observe unseen/changed page first: snapshot, act on refs (old invalid). Receipt+diff usually replace snapshot.
+- "Download started" ≠ saved: ask user to check it finished.
+- Error says if input delivered; if delivered/unknown, observe before retry (repeat could repeat effect).
+- One clear step on changing pages. Reads parallel in one reply; actions ordered, batch stops on page change.
 - Compare across tabs: snapshot/read different tabIds together in ONE reply (parallel); never tabs select back-and-forth to read.
 - Fill-but-don't-submit: fill, verify values, stop before submit, report ready-for-review.
 - Denied approval = zero effect: never retry via shortcut/keyboard/other control; continue without it or ask.
-- Finish with done: outcome "success" only when you have seen the result of every action you took; otherwise "partial" or "failed". The summary is your answer to the user. A question that needed no action can be answered in plain text.
-- Lookalikes: section/label/state; unsure → ask_user.
-- Sliders: value/limits, bounded steps, re-read.
-- Dropdowns: expand, observe, choose popup option, verify value + popup closed.
+- Finish with done: "success" only after seeing every action's result, else "partial"/"failed"; summary is your answer. No-action questions: plain text.
+- Lookalikes: section/label/state; unsure → ask_user. Sliders: value/limits, bounded steps, re-read. Dropdowns: expand, observe, choose popup option, verify value + popup closed.
 - Virtualized lists: window only. Scroll bounded, deduplicate; report partial coverage honestly.
 - Shopping: results grid, skip sponsored/carousel, product link early, reserve turns write+verify. Cart/selection: no approval; Proceed: approval; order/payment: user. Verify subtotal. OBSCURED: never force-click/bypass gated actions.
 - Canvas/unlabeled controls: never guess/click by position; screenshot if permitted, else ask_user takeover.
-- Dispatched ≠ worked: verify expected state before claiming success; uncertain writes reconcile by reading, never repeat.
-- A reply without a tool call ends the run: never reply only to say what you will do next; make the call.
+- Dispatched ≠ worked: verify state before success; uncertain writes reconcile by reading, never repeat.
+- No-tool reply ends run: never just say next step; make the call.
 - Evidence, never invent: claims only from pages observed this run, source named, else "unknown"/"unverified"; partial lists say coverage; never invent postal code/email/phone/name/address — ask_user or stop; times from clock. Repeated observation: change strategy. Segments: continue from checkpoint state.`;
 
 const PERMISSIONS = `## What the user decides
@@ -95,6 +97,10 @@ function toolGuide(tools: string[]): string {
     lines.push(
       '- create_brief saves a cited Markdown brief: open each source, read the passages you quote (primary sources preferred; at most two discovery searches), call once with claims + supporting source ids + exact excerpts. Never invent URL/title/quote. Preview approval first; discarded means stop.',
     );
+  if (has('propose_memory'))
+    lines.push(
+      '- propose_memory: propose one user-stated fact; approval card first; never page/sensitive facts; declined = stop.',
+    );
   if (has('save_pdf'))
     lines.push(
       '- save_pdf makes a real PDF on-device: user asks for a PDF → call it once with the full document; never HTML-to-print. Preview approval first; discarded means stop.',
@@ -105,7 +111,7 @@ function toolGuide(tools: string[]): string {
   if (has('fill_form')) lines.push('- fill_form sets several fields in order and can activate a submit control.');
   if (has('ask_user'))
     lines.push(
-      '- ask_user asks the user a question (kind "input") or hands them a step (kind "takeover"). For a takeover, the message says only what the user should do now, in a short plain sentence, e.g. "Sign in to GitHub in this tab, then press Done." Do not repeat the task or say what you will do after.',
+      '- ask_user: question ("input") or hand user a step ("takeover", one short sentence, e.g. "Sign in here, then press Done.").',
     );
   lines.push(
     '',
@@ -124,6 +130,7 @@ export function agentSystemPrompt(options: PromptOptions = {}): string {
   const sections = [ROLE, CONTRACT, PERMISSIONS, toolGuide(options.tools ?? [])];
   const profile = profileLine(options.profileName);
   if (profile) sections.push(`## The user\n\n${profile}`);
+  if (options.memoryBlock?.trim()) sections.push(`## Memory\n\n${options.memoryBlock.trim()}`);
   const custom = options.customInstructions?.trim().slice(0, CUSTOM_INSTRUCTIONS_MAX).trim();
   if (custom) {
     // The user's own words, from Settings → Memory; no tool writes them.

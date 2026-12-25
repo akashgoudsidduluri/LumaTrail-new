@@ -72,7 +72,7 @@ function follow(downloadId: number): Promise<{ state: 'complete' | 'interrupted'
 /**
  * Chrome ignores the `filename` given to chrome.downloads.download while any extension listens to
  * onDeterminingFilename, and then names the file after the blob URL (a random id). So while a file is being saved,
- * Nanobrowser listens too and suggests the name itself. It stops listening once its files are named, before any Save as
+ * LumaTrail listens too and suggests the name itself. It stops listening once its files are named, before any Save as
  * dialog: an empty answer still counts as a choice in Chrome and would override other extensions' names.
  */
 function suggestName(

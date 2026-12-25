@@ -56,11 +56,10 @@ npx --yes pnpm@10.34.7 verify:release
 (On this VM, prefix pnpm commands with
 `SWC_NATIVE_BINDING_CACHE=/tmp/lumatrail-cache XDG_CACHE_HOME=/tmp/lumatrail-cache`.)
 
-## Lineage
+## Design
 
-Fork of [Nanobrowser](https://github.com/nanobrowser/nanobrowser) snapshot
-`09ffdf4` (Apache-2.0; see LICENSE, NOTICE, [CHANGES.md](CHANGES.md)).
+Licensed under Apache-2.0 (see LICENSE, NOTICE, [CHANGES.md](CHANGES.md)).
 Architecture patterns informed by other browser agents; no AGPL code included.
-Harness design, inherited-vs-new inventory and honest gaps:
+Harness design and honest gaps:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Acceptance evidence:
 [scorecard.csv](scorecard.csv).

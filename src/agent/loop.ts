@@ -493,6 +493,7 @@ export class AgentLoop {
     // The profile name rides in the system prompt, not the branch; name its
     // category so the dispatch check compares it against the grant.
     if (scope?.profile && !categories.includes('profile')) categories.push('profile');
+    if (scope?.memory && !categories.includes('memory')) categories.push('memory');
     const tools = this.options.tools;
     const chars =
       contextChars(messages, this.options.system) +

@@ -1,4 +1,4 @@
-// Provider factories, ported from the current Nanobrowser's src/background/llm/providers.ts and reduced to the
+// Provider factories, ported from the original project's src/background/llm/providers.ts and reduced to the
 // providers of the first release. The loop runs tools itself, so a model handle is only a model, its call settings and
 // its provider options.
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';

@@ -15,7 +15,7 @@ export function AboutSection() {
         <p className="break-all text-sm text-nb-muted">Build: {BUILD_ID}</p>
         <p className="text-sm text-nb-muted">{t('about.license', { license: 'Apache-2.0' })}</p>
         <p className="text-sm text-nb-muted">
-          Based on Nanobrowser (Apache-2.0), snapshot 09ffdf4. LumaTrail changes are listed in CHANGES.md.
+          Licensed under Apache-2.0 — see LICENSE and NOTICE. Changes are listed in CHANGES.md.
         </p>
         <p className="text-sm">
           {t('about.website')}{' '}

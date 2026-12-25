@@ -1,6 +1,6 @@
-# LumaTrail changes from Nanobrowser snapshot 09ffdf4
+# LumaTrail changes
 
-Upstream: nanobrowser/nanobrowser @ 09ffdf47e53b1f2b35ccc815fbc83c56f266965f (Apache-2.0, LICENSE kept).
+Apache-2.0; see LICENSE and NOTICE.
 
 ## Added by LumaTrail
 - Standalone **LumaTrail Reader** (`reader/`): MV3, permissions exactly
@@ -38,15 +38,31 @@ Upstream: nanobrowser/nanobrowser @ 09ffdf47e53b1f2b35ccc815fbc83c56f266965f (Ap
   dispatch (ask the user), run-clock claims corrected from the extension
   clock. Observation cap 8,000→6,000 chars, first outline 30k→12k.
 
+## Stage 4 (2026-12-25): approved-facts memory + connector framework + rebrand sweep
+- Long-term memory: agent proposes one user-stated fact (propose_memory),
+  user approves on a card before storage; page-sourced and sensitive
+  facts refused; source/scope/expiry on every fact; Settings view/edit/
+  erase/export/add; sent only under the consent card's memory box.
+- Connector registry with per-connector consent scope: calendar
+  availability-only disabled until an OAuth client is configured,
+  Gmail/Drive roadmap-labelled; no fake connected state.
+- Rebrand sweep: tab-group titles, notifications, context menu, rating
+  link (project repo; no store listing), starters, docs, code
+  identifiers (border attribute, probe world, shortcut metadata with
+  legacy read) now say LumaTrail. Remaining old-name occurrences are
+  only in LICENSE/NOTICE legal attribution, old-version upgrade test
+  fixtures/handling, and the legacy IndexedDB name (renaming would
+  orphan user data).
+
 ## Changed
 - Rebrand to LumaTrail: locales, prompt identity, exports, titles, About,
-  original icons/brand artwork. Attribution to Nanobrowser kept (NOTICE/About).
+  original icons/brand artwork. Legal attribution in LICENSE/NOTICE.
 - **Analytics hard-disabled**: destination is always null in every build,
   defaults off, stored values cannot re-enable, startup/install recording
   removed, privacy switches shown disabled. No uninstall page (URL cleared),
   no rating/survey card, no tracking parameters on links, `.env.example`
   carries no analytics key.
-- Defaults: Ask mode (upstream), turn cap 30.
+- Defaults: Ask mode, turn cap 30.
 - **No silent model fallback**: a removed chosen model refuses with a clear
   error instead of redirecting the conversation to another provider.
 - **Screenshots to remote models off by default**

@@ -12,6 +12,7 @@ export interface NanoDB extends DBSchema {
   shortcuts: { key: string; value: StoredShortcut };
 }
 
+// Legacy IndexedDB name from the upstream fork: renaming would orphan existing user data, so it stays.
 export const DB_NAME = 'nanobrowser';
 export const DB_VERSION = 1;
 

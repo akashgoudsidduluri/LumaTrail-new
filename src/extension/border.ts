@@ -116,7 +116,7 @@ export class PageBorder {
  * cannot see, so later calls find it (a closed shadow root cannot be reached from its host).
  */
 export function setBorder(state: BorderState): Promise<void> | void {
-  const KEY = '__nanobrowserBorder';
+  const KEY = '__lumatrailBorder';
   type Border = { host: HTMLElement; glow: HTMLElement; timer: ReturnType<typeof setInterval>; onHide: () => void };
   const g = globalThis as unknown as Record<string, Border | undefined>;
   const remove = () => {
@@ -133,7 +133,7 @@ export function setBorder(state: BorderState): Promise<void> | void {
     remove();
     const host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
-    host.setAttribute('data-nanobrowser-border', '');
+    host.setAttribute('data-lumatrail-border', '');
     host.style.cssText =
       'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;contain:strict';
     const root = host.attachShadow({ mode: 'closed' });

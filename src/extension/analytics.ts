@@ -79,8 +79,8 @@ export function restartAnalytics(): void {
 }
 
 /**
- * Runs once per worker start, after the move from the old Nanobrowser: when the analytics state does not exist yet, it
- * is made, and an old version's "Help improve Nanobrowser" choice sets both switches. A failed move leaves the state
+ * Runs once per worker start, after the move from the previous version: when the analytics state does not exist yet, it
+ * is made, and an old version's "Help improve (previous version)" choice sets both switches. A failed move leaves the state
  * missing, so the step runs again later. True once the step has finished.
  */
 export function analyticsReady(): Promise<boolean> {

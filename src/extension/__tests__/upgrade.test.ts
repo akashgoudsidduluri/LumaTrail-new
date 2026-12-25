@@ -200,7 +200,7 @@ describe('the move', () => {
       blockedSites: 3,
       skippedSites: 2,
       allowList: true,
-      // The old "Help improve Nanobrowser" switch was off in the fixture.
+      // The old "Help improve (previous version)" switch was off in the fixture.
       analytics: false,
       dismissed: false,
     } satisfies Partial<UpgradeRecord>);
@@ -256,7 +256,7 @@ describe('the move', () => {
     expect(await listShortcuts()).toEqual(shortcuts);
   });
 
-  it('keeps the old "Help improve Nanobrowser" switch, which was on unless turned off', async () => {
+  it('keeps the old "Help improve (previous version)" switch, which was on unless turned off', async () => {
     for (const [setting, expected] of [
       [{ enabled: true, anonymousUserId: 'x' }, true],
       [undefined, true],

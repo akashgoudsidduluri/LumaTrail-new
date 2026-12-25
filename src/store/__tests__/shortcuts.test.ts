@@ -28,7 +28,7 @@ const full: Shortcut = {
 };
 
 describe('SKILL.md', () => {
-  it('writes the Agent Skills shape with the Nanobrowser fields under metadata', () => {
+  it('writes the Agent Skills shape with the LumaTrail fields under metadata', () => {
     expect(toSkillMd(full)).toBe(
       [
         '---',
@@ -37,7 +37,7 @@ describe('SKILL.md', () => {
         'disable-model-invocation: true',
         'user-invocable: true',
         'metadata:',
-        '  nanobrowser:',
+        '  lumatrail:',
         '    start-url: https://www.concursolutions.com/',
         '    mode: ask',
         '    provider: p1',
@@ -76,7 +76,7 @@ describe('SKILL.md', () => {
       "description: 'It''s for Concur'",
       'disable-model-invocation: true      # the user starts it',
       'metadata:',
-      '  nanobrowser:',
+      '  lumatrail:',
       '    start-url: https://www.concursolutions.com/',
       '    mode: auto',
       '---',
@@ -94,7 +94,7 @@ describe('SKILL.md', () => {
   it('drops a start URL that is not a web address, and an unknown mode', () => {
     const md = toSkillMd({ name: 'x', description: '', text: 'y' }).replace(
       '---\ny',
-      'metadata:\n  nanobrowser:\n    start-url: javascript:alert(1)\n    mode: yolo\n---\ny',
+      'metadata:\n  lumatrail:\n    start-url: javascript:alert(1)\n    mode: yolo\n---\ny',
     );
     expect(parseSkillMd(md)).toEqual({ name: 'x', description: '', text: 'y' });
   });
