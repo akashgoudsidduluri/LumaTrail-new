@@ -183,6 +183,15 @@ const store = pg
           [tokenHash]);
         return r.rows[0]?.email ?? null;
       },
+      async deleteAccount(accountId) {
+        // FK cascades remove sessions/blobs/identities/recovery; audit
+        // rows keep event with account_id SET NULL (no personal data).
+        await pg.query('DELETE FROM accounts WHERE id=$1', [accountId]);
+      },
+      async cleanup() {
+        await pg.query("DELETE FROM sessions WHERE expires_at <= now() OR revoked_at < now() - interval '30 days'");
+        await pg.query('DELETE FROM magic_links WHERE expires_at <= now()');
+      },
       async blob(accountId, category) {
         const r = (await pg.query('SELECT envelope FROM blobs WHERE account_id=$1 AND category=$2', [accountId, category])).rows[0];
         return r?.envelope ?? null;
@@ -253,6 +262,26 @@ const store = pg
         const m = fileDb.magic[tokenHash];
         if (!m || m.used || m.expiresAt <= Date.now()) return null;
         m.used = true; saveFile(); return m.email;
+      },
+      async deleteAccount(accountId) {
+        for (const [email, a] of Object.entries(fileDb.accounts))
+          if (a.id === accountId) delete fileDb.accounts[email];
+        for (const [h, sess] of Object.entries(fileDb.sessions))
+          if (sess.accountId === accountId) delete fileDb.sessions[h];
+        for (const k of Object.keys(fileDb.blobs))
+          if (k.startsWith(accountId + ':')) delete fileDb.blobs[k];
+        for (const k of Object.keys(fileDb.identities))
+          if (fileDb.identities[k].accountId === accountId) delete fileDb.identities[k];
+        delete fileDb.recovery[accountId];
+        saveFile();
+      },
+      async cleanup() {
+        const now = Date.now();
+        for (const [h, sess] of Object.entries(fileDb.sessions))
+          if (sess.expiresAt <= now) delete fileDb.sessions[h];
+        for (const [h, m] of Object.entries(fileDb.magic))
+          if (m.expiresAt <= now) delete fileDb.magic[h];
+        saveFile();
       },
       async blob(accountId, category) { return fileDb.blobs[`${accountId}:${category}`] ?? null; },
       async putBlob(accountId, env) {
@@ -575,6 +604,15 @@ export const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/v1/sessions/revoke-others') {
       return json(res, 200, { ok: true, revoked: await store.revokeOtherSessions(accountId, session.tokenHash) });
     }
+    if (req.method === 'DELETE' && url.pathname === '/v1/account') {
+      // Full erase: account, sessions, blobs, identities, recovery wrap.
+      // Requires typed confirmation so a stray call cannot wipe sync.
+      if (body.confirm !== 'delete-my-account')
+        return json(res, 400, { error: 'confirm: "delete-my-account" required' });
+      await audit('account-deleted', accountId, null, req);
+      await store.deleteAccount(accountId);
+      return json(res, 200, { ok: true, deleted: true });
+    }
     if (req.method === 'POST' && url.pathname === '/v1/logout') {
       await store.revokeSession(accountId, session.sessionId);
       return json(res, 200, { ok: true });
@@ -626,4 +664,8 @@ export const server = createServer(async (req, res) => {
   }
 });
 
-if (import.meta.url === `file://${process.argv[1]}`) server.listen(PORT, () => console.log(`lumatrail-sync on :${PORT}`));
+if (import.meta.url === `file://${process.argv[1]}`) {
+  server.listen(PORT, () => console.log(`lumatrail-sync on :${PORT}`));
+  const timer = setInterval(() => store.cleanup().catch(() => undefined), 3600_000);
+  timer.unref();
+}

@@ -83,6 +83,9 @@ export function SyncCard() {
         <input aria-label="Magic link code" className={input} value={magicCode} onChange={e => setMagicCode(e.target.value)} placeholder="Magic-link code from email" />
         <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Magic-link sign-in', 'magic-consume', { code: magicCode })}>Use code</button>
         <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>Logout this device</button>
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => {
+          if (window.confirm('Delete sync account and all synced ciphertext on the server? Local data stays.')) void act('Delete account', 'delete-account');
+        }}>Delete sync account</button>
       </div>
       <div className="flex flex-wrap gap-2">
         <button className="rounded border border-nb-border px-3 py-1" onClick={async () => {

@@ -164,6 +164,11 @@ check('security headers', healthRes.headers.get('x-content-type-options') === 'n
   && healthRes.headers.get('cache-control') === 'no-store');
 check('logout', (await call('POST', '/v1/logout', {}, token)).status === 200);
 check('logged-out token refused', (await call('GET', '/v1/blobs', null, token)).status === 401);
+const relogin = await call('POST', '/v1/login', { email: 'synthetic@example.com', password: 'synthetic-password' });
+check('delete account needs confirm', (await call('DELETE', '/v1/account', {}, relogin.json.token)).status === 400);
+check('delete account', (await call('DELETE', '/v1/account', { confirm: 'delete-my-account' }, relogin.json.token)).status === 200);
+check('deleted account cannot login', (await call('POST', '/v1/login',
+  { email: 'synthetic@example.com', password: 'synthetic-password' })).status === 401);
 
 server.close();
 fakeGoogle.close();

@@ -194,3 +194,12 @@ export async function syncRecoverPassphrase(recoveryKey: string): Promise<string
   if (!res.ok) throw new Error(`Recovery download failed (${res.status}) — sign in first`);
   return unwrapSyncPassphrase((await res.json()) as RecoveryWrap, recoveryKey);
 }
+
+export async function syncDeleteAccount(): Promise<void> {
+  const res = await api('/v1/account', {
+    method: 'DELETE',
+    body: JSON.stringify({ confirm: 'delete-my-account' }),
+  });
+  if (!res.ok) throw new Error(`Account delete failed (${res.status})`);
+  await setSyncConfig({ token: '', email: '' });
+}

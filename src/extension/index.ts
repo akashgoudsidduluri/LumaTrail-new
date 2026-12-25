@@ -13,7 +13,7 @@ import { connectGoogleCalendar, disconnectGoogleCalendar } from './google-calend
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
 import {
   exportBackup, importBackup, syncAuth, syncAuthMethods, syncCreateRecovery, syncDeleteCategory,
-  syncGoogleAuth, syncLogout, syncMagicConsume, syncMagicLink, syncPull, syncPush,
+  syncDeleteAccount, syncGoogleAuth, syncLogout, syncMagicConsume, syncMagicLink, syncPull, syncPush,
   syncRecoverPassphrase, syncRevokeOthers, syncRevokeSession, syncSessions,
 } from './sync-client';
 import { getSyncConfig, setSyncConfig } from '@src/store/sync';
@@ -70,6 +70,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
       case 'revoke-session': await syncRevokeSession(m.id ?? ''); return { ok: true };
       case 'revoke-others': return { ok: true, revoked: await syncRevokeOthers() };
       case 'logout': await syncLogout(); return { ok: true };
+      case 'delete-account': await syncDeleteAccount(); return { ok: true };
       case 'recovery-create': return { ok: true, recoveryKey: await syncCreateRecovery(m.passphrase ?? '') };
       case 'recovery-restore': return { ok: true, passphrase: await syncRecoverPassphrase(m.recoveryKey ?? '') };
       case 'categories': await setSyncConfig({ categories: m.categories }); return { ok: true };
