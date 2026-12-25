@@ -38,10 +38,9 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDescriptor[] = [
     purpose: 'Check whether you are free in a time window. Busy/free only — no event titles, attendees or notes.',
     scopes: CALENDAR_SCOPES,
     never: ['create/update/delete events', 'read event details', 'send invitations or email'],
-    state: 'disabled-no-oauth-client',
+    state: 'available',
     disabledReason:
-      'Disabled: no OAuth client is configured for this build, so there is nothing to connect. ' +
-      'The availability-only design and its revocation rules are implemented and tested with synthetic data.',
+      'Bring your own Google OAuth client ID (free, no secret, PKCE). Unconfigured until you add one in Settings; tokens stay vault-encrypted.',
   },
   {
     id: 'gmail',
@@ -73,7 +72,7 @@ export function connectorById(id: string): ConnectorDescriptor | null {
  * OAuth flow itself is a later phase, so state stays disabled here.
  */
 export function connectorState(descriptor: ConnectorDescriptor, oauthClientConfigured: boolean): ConnectorState {
-  if (descriptor.id === 'calendar' && oauthClientConfigured) return 'disabled-roadmap';
+  if (descriptor.id === 'calendar') return oauthClientConfigured ? 'available' : 'disabled-no-oauth-client';
   return descriptor.state;
 }
 

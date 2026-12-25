@@ -97,6 +97,8 @@ import { loginsForOrigin, maskedLogin } from '@src/lumatrail/vault-logins';
 import { listLogins } from '@src/store/vault-logins';
 import { vaultSession } from '@src/store/vault';
 import { fillVaultLogin, vaultLogout } from './vault-login';
+import { queryFreeBusy } from './google-calendar';
+import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
 import { trustedOrigin } from '@src/lumatrail/signin';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
@@ -867,6 +869,7 @@ export class RunManager {
         RATING_ANSWER_KEY,
         LONG_TERM_MEMORY_KEY,
         'lt.watches.v1',
+        'lt.connector.googleCalendar.clientId',
         ...OLD_KEYS,
       ]);
     });
@@ -1218,6 +1221,19 @@ export class RunManager {
       };
     }
 
+    if (call.toolName === 'calendar_freebusy') {
+      const grant = this.#consents.get(conversationId)?.grant;
+      if (!grant?.dataClasses.includes('calendar'))
+        return {
+          text: 'error CALENDAR_CONSENT\nThe consent card calendar box was not checked, so no calendar data was requested. Ask the user to allow it on the next run.',
+          isError: true,
+        };
+      try {
+        return { text: await queryFreeBusy(String(args.start ?? ''), String(args.end ?? '')), isError: false };
+      } catch (e) {
+        return { text: `error CALENDAR\n${e instanceof Error ? e.message : String(e)}`, isError: true };
+      }
+    }
     if (call.toolName === 'vault_login' || call.toolName === 'vault_logout') {
       const tabs = await this.scope.tabsOf(conversationId);
       const tabId = typeof args.tabId === 'number' && tabs.includes(args.tabId) ? args.tabId : tabs[0];
@@ -1661,6 +1677,8 @@ export class RunManager {
         const present = presentOptional(branch, sinceEntryId);
         if (settings.profileName.trim() && !present.includes('profile')) present.push('profile');
         if (memoryFacts.length && !present.includes('memory')) present.push('memory');
+        if ((await getCalendarClientId().catch(() => '')) && (await calendarConnected().catch(() => false)) && !present.includes('calendar'))
+          present.push('calendar');
         const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {

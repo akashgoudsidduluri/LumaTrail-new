@@ -60,24 +60,24 @@ describe('long-term memory proposals', () => {
 describe('connector registry', () => {
   it('calendar is availability-only and disabled without an OAuth client; gmail/drive roadmap', () => {
     const calendar = connectorById('calendar')!;
-    expect(calendar.scopes).toEqual(['calendar.availability.readonly']);
-    expect(calendar.state).toBe('disabled-no-oauth-client');
+    expect(calendar.scopes).toEqual(['https://www.googleapis.com/auth/calendar.freebusy']);
+    expect(calendar.state).toBe('available'); // bring-your-own client; unconfigured until user adds one
     expect(connectorState(calendar, false)).toBe('disabled-no-oauth-client');
     expect(connectorById('gmail')!.state).toBe('disabled-roadmap');
     expect(connectorById('drive')!.state).toBe('disabled-roadmap');
-    expect(CONNECTOR_REGISTRY.every(c => c.state !== 'available')).toBe(true);
+    expect(connectorState(calendar, true)).toBe('available');
   });
 
   it('grants cover only the exact connector and exact scopes, unexpired', () => {
     const grant = {
       connectorId: 'calendar' as const,
-      scopes: ['calendar.availability.readonly'],
+      scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
       decidedAt: NOW,
       expiresAt: NOW + 86_400_000,
     };
-    expect(connectorGrantCovers(grant, 'calendar', ['calendar.availability.readonly'], NOW)).toBe(true);
+    expect(connectorGrantCovers(grant, 'calendar', ['https://www.googleapis.com/auth/calendar.freebusy'], NOW)).toBe(true);
     expect(connectorGrantCovers(grant, 'gmail', ['gmail.readonly'], NOW)).toBe(false);
-    expect(connectorGrantCovers(grant, 'calendar', ['calendar.availability.readonly', 'calendar.events'], NOW)).toBe(
+    expect(connectorGrantCovers(grant, 'calendar', ['https://www.googleapis.com/auth/calendar.freebusy', 'calendar.events'], NOW)).toBe(
       false,
     );
     expect(connectorGrantCovers({ ...grant, expiresAt: NOW - 1 }, 'calendar', grant.scopes, NOW)).toBe(false);

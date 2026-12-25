@@ -262,6 +262,7 @@ export type PanelEvent = PanelEventBody & { seq: number; conversationId: string 
  */
 export const DATA_REQUEST = 'nb.data';
 /** Vault unlock/lock/status for the worker session: `{type, op, passphrase?}` (same-extension only). */
+export const CONNECTOR_REQUEST = 'lumatrail.connector';
 export const VAULT_REQUEST = 'lt.vault';
 /** Settings → Watches asks the worker to sync alarms or check one watch now. */
 export const WATCH_REQUEST = 'lt.watch';

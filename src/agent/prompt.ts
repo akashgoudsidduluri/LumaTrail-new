@@ -95,24 +95,25 @@ function toolGuide(tools: string[]): string {
   const lines = ['## Tools', '', `You have: ${tools.join(', ')}.`];
   if (has('create_brief'))
     lines.push(
-      '- create_brief: cited brief; open sources, quote exact excerpts, never invent; preview approval, discarded = stop.',
+      '- create_brief: cited brief, exact quotes, preview approval.',
     );
   if (has('propose_memory'))
     lines.push(
-      '- propose_memory: propose one user-stated fact; approval card first; never page/sensitive facts; declined = stop.',
+      '- propose_memory: one user fact, approval first.',
     );
   if (has('vault_login'))
     lines.push(
-      '- vault_login/vault_logout: saved-login sign in/out, extension fills after approval; declined/locked/none = user step. OTP = takeover.',
+      '- vault_login/logout: approval fill; OTP=user.',
     );
+  if (has('calendar_freebusy')) lines.push('- calendar_freebusy: busy/free only.');
   if (has('save_pdf'))
     lines.push(
-      '- save_pdf: real on-device PDF, full document once; preview approval, discarded = stop.',
+      '- save_pdf: on-device PDF, preview approval.',
     );
   if (has('find'))
-    lines.push('- find locates elements in latest observation.');
-  if (has('read')) lines.push('- read returns a page or an element as Markdown, for reading text.');
-  if (has('fill_form')) lines.push('- fill_form sets several fields in order and can activate a submit control.');
+    lines.push('- find: locate in observation.');
+  if (has('read')) lines.push('- read: page/element Markdown.');
+  if (has('fill_form')) lines.push('- fill_form: fields in order.');
   if (has('ask_user'))
     lines.push(
       '- ask_user: question ("input") or hand user a step ("takeover", one short sentence, e.g. "Sign in here, then press Done.").',

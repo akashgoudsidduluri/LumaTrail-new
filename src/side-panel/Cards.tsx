@@ -323,6 +323,7 @@ const CONSENT_CATEGORIES: Record<string, MessageKey> = {
   screenshots: 'card.consent.cat.screenshots',
   profile: 'card.consent.cat.profile',
   memory: 'card.consent.cat.memory',
+  calendar: 'card.consent.cat.calendar',
 };
 
 /**

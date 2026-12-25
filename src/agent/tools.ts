@@ -8,6 +8,7 @@ import { CREATE_BRIEF_TOOL } from './document-tool';
 import { SAVE_PDF_TOOL } from './pdf-tool';
 import { PROPOSE_MEMORY_TOOL } from './memory-tool';
 import { VAULT_LOGIN_TOOL, VAULT_LOGOUT_TOOL } from './vault-login-tool';
+import { CALENDAR_FREEBUSY_TOOL } from './calendar-tool';
 
 export type ToolKind = 'read' | 'wait' | 'mutate' | 'control' | 'state';
 
@@ -125,6 +126,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
     PROPOSE_MEMORY_TOOL,
     VAULT_LOGIN_TOOL,
     VAULT_LOGOUT_TOOL,
+    CALENDAR_FREEBUSY_TOOL,
     ...agentTools,
   ];
 }
@@ -154,7 +156,8 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
     tool === 'save_pdf' ||
     tool === 'propose_memory' ||
     tool === 'vault_login' ||
-    tool === 'vault_logout'
+    tool === 'vault_logout' ||
+    tool === 'calendar_freebusy'
   )
     return 'state';
   if (tool === 'read_attachment') return 'read';

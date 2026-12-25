@@ -11,6 +11,7 @@ export const OPTIONAL_PERMISSIONS = [
   'notifications',
   'downloads',
   'downloads.open',
+  'identity',
 ] as const satisfies readonly chrome.runtime.ManifestOptionalPermission[];
 
 export type OptionalPermission = (typeof OPTIONAL_PERMISSIONS)[number];

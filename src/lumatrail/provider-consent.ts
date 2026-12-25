@@ -37,13 +37,14 @@ export type DataClass =
   | 'attachments'
   | 'screenshots'
   | 'profile'
-  | 'memory';
+  | 'memory'
+  | 'calendar';
 
 /** The minimum categories a run cannot work without; shown locked on the card. */
 export const REQUIRED_CATEGORIES: readonly DataClass[] = ['goal', 'messages', 'observations', 'tool-errors'];
 
 /** Categories that need an explicit opt-in on the consent card, off by default. */
-export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile', 'memory'];
+export const OPTIONAL_CATEGORIES: readonly DataClass[] = ['prior-history', 'attachments', 'screenshots', 'profile', 'memory', 'calendar'];
 
 /** Default grant lifetime: one run, at most thirty minutes. */
 export const CONSENT_DURATION_MS = 30 * 60_000;
@@ -299,7 +300,8 @@ export function buildConsentProposal(options: BuildProposalOptions): ConsentProp
       (c !== 'screenshots' || options.screenshotsOffered === true || present.includes('screenshots')) &&
       // The profile name / approved memory facts are only offered when present.
       (c !== 'profile' || present.includes('profile')) &&
-      (c !== 'memory' || present.includes('memory')),
+      (c !== 'memory' || present.includes('memory')) &&
+      (c !== 'calendar' || present.includes('calendar')),
   );
   return Object.freeze({
     providerId: options.providerId,

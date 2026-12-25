@@ -44,9 +44,9 @@ defineCheck({
       present: ['memory'],
     });
     report.memoryConsentOffered = consent.optional.includes('memory') && consent.present.includes('memory');
-    report.noConnectorConnected = CONNECTOR_REGISTRY.every(c => c.state !== 'available');
+    report.gmailDriveRoadmap = CONNECTOR_REGISTRY.filter(c => c.id !== 'calendar').every(c => c.state === 'disabled-roadmap');
     report.calendarAvailabilityOnly =
-      CONNECTOR_REGISTRY.find(c => c.id === 'calendar')?.scopes.join() === 'calendar.availability.readonly';
+      CONNECTOR_REGISTRY.find(c => c.id === 'calendar')?.scopes.join() === 'https://www.googleapis.com/auth/calendar.freebusy';
     report.roadmapGrantRefused = !connectorGrantCovers(
       { connectorId: 'gmail', scopes: ['gmail.readonly'], decidedAt: Date.now(), expiresAt: Date.now() + 86_400_000 },
       'gmail',

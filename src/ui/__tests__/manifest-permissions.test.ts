@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { OPTIONAL_PERMISSIONS, permissionLists } from '../manifest-permissions';
 
-const FOUR = ['tabGroups', 'notifications', 'downloads', 'downloads.open'];
+const FOUR = ['tabGroups', 'notifications', 'downloads', 'downloads.open', 'identity'];
 
 describe('manifest permission lists', () => {
   it('the product makes the four optional and requires none of them', () => {

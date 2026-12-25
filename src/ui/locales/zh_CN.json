@@ -506,6 +506,7 @@
   "agent.profileNamePlaceholder": "例如：小明",
   "agent.profileNameErase": "清空此字段即可删除。较早的消息通过删除其对话来删除。",
   "card.consent.cat.memory": "您已批准的长期记忆事实（设置 → 记忆）",
+  "card.consent.cat.calendar": "Google 日历忙/闲时段（无标题或参会者）",
   "card.memory.title": "记住这条吗？",
   "card.memory.body": "智能体提议保存这条您陈述的事实，供以后对话使用。只有您在同意卡上勾选记忆框时，它才会发送给模型。您可随时在“设置 → 记忆”中编辑或删除。",
   "card.memory.meta": "范围：{scope} · 来源：{source} · 到期：{expires}",

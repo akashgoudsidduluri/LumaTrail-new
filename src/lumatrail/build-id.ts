@@ -5,5 +5,5 @@
  * result can be tied to the exact build that produced it. The frozen base
  * is 46d7cf1; bump the suffix for any rebuild that changes shipped code.
  */
-export const BUILD_ID = 'lumatrail-merged-20261225-46d7cf1.10';
+export const BUILD_ID = 'lumatrail-merged-20261225-46d7cf1.11';
 export const BUILD_BASE_COMMIT = '46d7cf1';

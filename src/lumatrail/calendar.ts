@@ -9,7 +9,7 @@
 export const CALENDAR_CONNECTOR_ENABLED = false;
 
 /** The only scope this connector ever requests: read-only availability. */
-export const CALENDAR_SCOPES = ['calendar.availability.readonly'] as const;
+export const CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar.freebusy'] as const;
 
 export interface BusyWindow {
   start: number;

@@ -8,7 +8,9 @@ import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
-import { DATA_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
+import { CONNECTOR_REQUEST, DATA_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
+import { connectGoogleCalendar, disconnectGoogleCalendar } from './google-calendar';
+import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
 import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
 import { syncRelayClient } from './relay-client';
 import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
@@ -32,6 +34,20 @@ chrome.runtime.onInstalled.addListener(details => {
   if (details.reason !== 'install' || import.meta.env.WXT_AUTORUN_URL) return;
   void addFirstShortcuts().catch(error => console.error('[install] first shortcut failed', error));
   void chrome.tabs.create({ url: chrome.runtime.getURL('/welcome.html') });
+});
+// Connectors: Google Calendar connect/disconnect/status in the worker
+// (identity flow + vault tokens); options page only sends the client ID.
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string; op?: string; clientId?: string };
+  if (m?.type !== CONNECTOR_REQUEST || sender.id !== chrome.runtime.id) return;
+  const done = (async () => {
+    if (m.op === 'calendar-connect') await connectGoogleCalendar(m.clientId ?? '');
+    else if (m.op === 'calendar-disconnect') await disconnectGoogleCalendar();
+    else if (m.op !== 'calendar-status') throw new Error('unknown connector request');
+    return { ok: true, clientId: await getCalendarClientId(), connected: await calendarConnected(), redirectUri: chrome.identity?.getRedirectURL() ?? '' };
+  })();
+  done.then(r => reply(r), error => reply({ ok: false, error: String(error instanceof Error ? error.message : error) }));
+  return true;
 });
 // Settings → Data → Delete everything goes through the RunManager, which stops running tasks first.
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
