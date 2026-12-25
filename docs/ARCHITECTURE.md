@@ -42,7 +42,7 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
   (recipient origin stripping, scope/screenshot change = new consent, no
   silent fallback), PII redaction (email/phone/OTP/password/card/API keys),
   uncertain-outcome journal (never auto-replay, reconcile by receipt),
-  mock scheduler + availability-only calendar (both disabled by default).
+  bounded watch recipes (Stage 5: user-created read-only URL watches via chrome.alarms, on-device extraction, no model by default, never writes) + availability-only calendar (disabled by default).
 - **Wired enforcement**: Ask default, turn cap 30, analytics/uninstall/rating
   hard-off, no silent model fallback (panel + run path), screenshots to
   remote models off by default, visible recipient origin, prompt rules for
@@ -124,8 +124,10 @@ Planner (chosen provider/model) ◄─ masked observation ─ browser-control la
 ## Working vs simulated vs roadmap (honest)
 - Working + tested here: everything above marked wired; reader answer logic;
   policy modules (unit level).
-- Simulated/disabled: scheduler and calendar connector are pure state
-  machines with `ENABLED=false`; no OAuth, no real calendar, no scheduling.
+- Watches (Stage 5): bounded recipes only — interval ≥15 min, expiry ≤30 days,
+  max runs ≤500, credential-free fetch, blocked/error/uncertain recorded,
+  triggered watches pause themselves. Calendar connector remains a disabled
+  state machine (`ENABLED=false`); no OAuth, no real calendar.
 - OutcomeJournal is loop-wired: the gate persists a minimal pending record
   (category/action/origin/digest, approval token as idempotency key) in
   chrome.storage.local before consequential dispatch; the controller settles

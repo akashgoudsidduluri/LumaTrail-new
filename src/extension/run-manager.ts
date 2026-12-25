@@ -861,6 +861,7 @@ export class RunManager {
         RATING_KEY,
         RATING_ANSWER_KEY,
         LONG_TERM_MEMORY_KEY,
+        'lt.watches.v1',
         ...OLD_KEYS,
       ]);
     });

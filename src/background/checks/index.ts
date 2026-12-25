@@ -68,3 +68,4 @@ import './phase2';
 import './stage2';
 import './stage3';
 import './stage4';
+import './stage5';

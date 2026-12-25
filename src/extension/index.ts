@@ -8,7 +8,8 @@ import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
-import { DATA_REQUEST, VAULT_REQUEST } from '@src/ui/protocol';
+import { DATA_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
+import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
 import { lockVault, readVaultRecord, unlockVault, vaultSession } from '@src/store/vault';
 
 export const runManager = new RunManager();
@@ -42,6 +43,17 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   return true;
 });
 chrome.alarms?.onAlarm.addListener(() => undefined);
+listenForWatchAlarms();
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string; op?: string; id?: string };
+  if (m?.type !== WATCH_REQUEST || sender.id !== chrome.runtime.id) return;
+  const done = m.op === 'check' && m.id ? runWatchCheck(m.id) : syncWatchAlarms();
+  done.then(
+    () => reply({ ok: true }),
+    error => reply({ ok: false, error: String(error) }),
+  );
+  return true;
+});
 void runManager.restore().catch(error => console.error('[runs] restore failed', error));
 // An update from the previous version: its data is moved on the first start that finds it, whenever that comes.
 void upgradeFromOldVersion().catch(error => console.error('[upgrade] move failed', error));

@@ -35,6 +35,7 @@ import { AutoNotice } from '@src/ui/auto-notice';
 import { HistoryIcon, LogoMark, NewChatIcon, SettingsIcon } from '@src/ui/icons';
 import { websiteUrl } from '@src/ui/links';
 import { BUILD_ID } from '@src/lumatrail/build-id';
+import { WatchNotices } from './WatchNotices';
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
@@ -449,6 +450,7 @@ export function App() {
           </button>
         </div>
       ) : null}
+      <WatchNotices />
       {!empty ? (
         <Transcript
           entries={state.entries}

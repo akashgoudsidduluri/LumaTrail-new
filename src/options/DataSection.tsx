@@ -5,6 +5,7 @@ import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { PrivacyCard } from './PrivacyCard';
 import { ConnectorsCard } from './ConnectorsCard';
+import { WatchesCard } from './WatchesCard';
 import { t } from '@src/ui/i18n';
 import { DATA_REQUEST } from '@src/ui/protocol';
 import { useStorage } from '@src/ui/hooks';
@@ -85,6 +86,7 @@ export function DataSection() {
       <PreviousCard onDeleted={measure} />
       <PrivacyCard />
       <ConnectorsCard />
+      <WatchesCard />
       <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">
         {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
         {confirming ? (

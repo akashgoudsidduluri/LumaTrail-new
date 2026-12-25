@@ -126,6 +126,10 @@ async function handle(req, res) {
   if (req.method === 'OPTIONS') return send(res, 204, '');
 
   if (path.startsWith('/__')) {
+    if (path === '/__watch/price') {
+      const price = url.searchParams.get('p') ?? '949';
+      return send(res, 200, `<html><body><h1>Fixture earbuds</h1><p>Price ₹${price}</p><p>In stock</p></body></html>`, { 'content-type': 'text/html; charset=utf-8' });
+    }
     if (path === '/__requests') {
       const requests = [...counters].map(([key, n]) => {
         const [host, method, p] = key.split(' ');
