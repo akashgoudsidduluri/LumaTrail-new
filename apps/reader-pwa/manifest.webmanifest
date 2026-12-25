@@ -1,0 +1,16 @@
+{
+  "name": "LumaTrail Reader",
+  "short_name": "LT Reader",
+  "description": "On-device extractive reader with citations. No model, no account, no analytics.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": [{ "src": "icon-128.png", "sizes": "128x128", "type": "image/png", "purpose": "any" }],
+  "share_target": {
+    "action": ".",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  }
+}
