@@ -5,7 +5,16 @@ import type { Result, UserStepDetails } from '@src/browser-control';
 import { requestOutputLimit, streamTurn } from '@src/llm';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
-import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
+import type {
+  CheckpointRecord,
+  Entry,
+  EntryOf,
+  GuardState,
+  MessagePart,
+  PermissionMode,
+  RunStatus,
+  Usage,
+} from '@src/store/types';
 import { addUsage, ZERO_USAGE } from '@src/store/types';
 import type { AgentEvent, ToolRow } from '@src/ui/protocol';
 import { contextChars, toModelMessages } from './context';
@@ -28,13 +37,22 @@ import type { RunBudgetOptions } from '../lumatrail/budget';
 import { deterministicPartialSummary, labelPartialSummary } from './budget-synthesis';
 import type { Observation, PartialSummaryInput } from './budget-synthesis';
 import { blockedNote, detectBlockedPage } from './blocked-page';
+import { checkpointDue, describeProgress, madeProgress, ProgressTracker, resolveSegmentPlan } from './segments';
+import type { SegmentOptions, SegmentPlan } from './segments';
+import { guardSummary, hasTruncationMarker, identityRefusal, refLabelsFrom } from './claim-guard';
+import type { ObservedText } from './claim-guard';
 import { ConsentRequiredError, SilentFallbackError } from '../lumatrail/provider-consent';
 import type { DataClass } from '../lumatrail/provider-consent';
 import { classifyBranch } from './consent-categories';
 import type { ConsentCallInfo, ConsentScope } from './consent-categories';
 
-/** Every tool result is capped; a cut keeps a boundary's end marker. */
-export const RESULT_CAP = 8_000;
+/**
+ * Every tool result is capped; a cut keeps a boundary's end marker and says
+ * the rest was not shown, so lists from it are never treated as complete.
+ * 6,000 (was 8,000): long segmented runs re-send history every turn, so
+ * observation size is turn budget spent on context instead of progress.
+ */
+export const RESULT_CAP = 6_000;
 
 /** The run's stop when the context no longer fits (step 4 of context management). */
 export const CONTEXT_LIMIT =
@@ -78,13 +96,19 @@ export interface LoopOptions {
   host: HostPort;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
+  /** Working turns per segment (at most 30; see segments.ts hard bounds). */
   turnCap: number;
   /**
-   * The run budget (turns incl. the reserved synthesis turn, tool calls,
-   * wall clock). Defaults: turnCap working turns + 1 synthesis turn, 80 tool
-   * calls, 420s of active work with the last 30s reserved for synthesis —
-   * so a run answers partially from what it observed instead of being cut
-   * off mid-task with no final answer. Time waiting on the user is paused.
+   * Segmented continuation (BUG-01): up to 3 segments of `turnCap` working
+   * turns, auto-continuing past a checkpoint only when the segment made
+   * progress. Tool/time defaults scale per segment (80 calls / 420s each);
+   * the final synthesis turn is always reserved.
+   */
+  segments?: SegmentOptions;
+  /**
+   * Explicit total budget overrides. A given maxToolCalls/maxWallClockMs is
+   * a total hard cap for the whole run and does not scale per segment.
+   * Time waiting on the user is paused.
    */
   budget?: RunBudgetOptions;
   /** Screenshots may reach the model only when true (local model or explicit user consent). */
@@ -124,6 +148,9 @@ export interface LoopEnd {
   summary?: string;
   usage: Usage;
   turns: number;
+  /** Segments the run used (1 = finished inside the first segment). */
+  segments?: number;
+  checkpoints?: CheckpointRecord[];
 }
 
 /** What a call returned, as the loop handles it. */
@@ -197,6 +224,18 @@ export class AgentLoop {
   #turns = 0;
   /** What tool results actually showed, for the budget-end partial answer. */
   #observations: Observation[] = [];
+  /** The segment plan and where the run is in it (BUG-01). */
+  readonly plan: SegmentPlan;
+  #segment = 1;
+  #progress = new ProgressTracker();
+  #checkpoints: CheckpointRecord[] = [];
+  /** Result texts the model saw, for the claim guard (BUG-05). Bounded. */
+  #observedCorpus: ObservedText[] = [];
+  #truncatedSeen = false;
+  /** Everything the user supplied: messages, steering, ask_user answers. */
+  #userText = '';
+  /** Ref → outline line last seen, for the identity form guard. */
+  #refLabels = new Map<string, string>();
   /** Blocked pages already handed over, by tab+kind+site, until one clears. */
   #blockedClaims = new Set<string>();
   #toolNames: Set<string>;
@@ -233,10 +272,17 @@ export class AgentLoop {
   }
 
   constructor(readonly options: LoopOptions) {
+    this.plan = resolveSegmentPlan({
+      turnCap: options.turnCap,
+      segments: options.segments,
+      explicitToolCalls: options.budget?.maxToolCalls,
+      explicitWallMs: options.budget?.maxWallClockMs,
+    });
     this.budget = new RunBudget({
-      maxTurns: options.turnCap + 1,
-      maxToolCalls: 80,
-      maxWallClockMs: 420_000,
+      // Total working turns across segments + the reserved synthesis turn.
+      maxTurns: this.plan.totalWorkingTurns + 1,
+      maxToolCalls: this.plan.segmentToolCalls * this.plan.maxSegments,
+      maxWallClockMs: this.plan.segmentWallMs * this.plan.maxSegments,
       ...options.budget,
     });
     this.writer = new RunWriter(options.conversationId, options.runId);
@@ -247,6 +293,14 @@ export class AgentLoop {
 
   get turns(): number {
     return this.#turns;
+  }
+
+  get segment(): number {
+    return this.#segment;
+  }
+
+  get checkpoints(): CheckpointRecord[] {
+    return [...this.#checkpoints];
   }
 
   // --- Hooks ---------------------------------------------------------------------------------------------------
@@ -456,6 +510,15 @@ export class AgentLoop {
       tabs,
       tabInfo: id => this.options.layer.tabInfo(id),
       changed,
+      // Checkpoint state rides the header (already stored per step)
+      // instead of a separate note entry in the context.
+      ...(this.#segment > 1
+        ? {
+            segment:
+              `segment ${this.#segment} of ${this.plan.maxSegments} (checkpoint passed on progress; ` +
+              'continue the same task, do not repeat finished steps; user can stop/steer any time)',
+          }
+        : {}),
     });
   }
 
@@ -465,6 +528,12 @@ export class AgentLoop {
    */
   async firstTurn(): Promise<void> {
     const branch = await activeBranch(this.options.conversationId);
+    // What the user supplied, for the claim/identity guards: their own
+    // messages only, never app notes or page content.
+    this.#userText = branch
+      .filter((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned)
+      .flatMap(e => e.message.parts.filter(p => p.type === 'text').map(p => (p as { text: string }).text))
+      .join('\n');
     const earlierResults = branch.some(e => e.type === 'message' && e.message.role === 'tool');
     if (earlierResults) {
       await this.writer.appNote(
@@ -482,11 +551,17 @@ export class AgentLoop {
     );
     if (!result.ok) return;
     this.budget.consumeToolCall();
-    this.#observe('snapshot', result, true);
     this.#seen.set(active.tabId, active.url);
     // Kept within budget: a share of the window, at 4 characters a token.
-    const budget = Math.max(2_000, Math.min(30_000, this.options.model.profile.contextWindow * 4 * 0.2));
-    let outline = cutText(result.text, budget, '… the outline was cut; take a snapshot to see more.');
+    // Capped at 12k (was 30k): the first outline is re-sent every turn of a
+    // segmented run, so its size is paid for up to 90 times.
+    const budget = Math.max(2_000, Math.min(12_000, this.options.model.profile.contextWindow * 4 * 0.2));
+    let outline = cutText(
+      result.text,
+      budget,
+      '… the outline was cut; the rest was not shown — take a snapshot to see more, and do not treat lists from it as complete.',
+    );
+    this.#observe('snapshot', result, true, outline);
     // A blocked page from the start: say so at once, so the first turn hands
     // it to the user instead of spending the budget retrying against it.
     const blocked = detectBlockedPage({
@@ -591,6 +666,19 @@ export class AgentLoop {
       return { call, kind, isError: true, text: `error: ${call.toolName} is not available in this run.` };
     }
     const args = (call.input ?? {}) as Record<string, unknown>;
+    // Invented identity values never reach a page (BUG-05): a pincode,
+    // email, phone, name or address the user did not supply is refused
+    // here, before dispatch, with ask_user as the way forward.
+    if (call.toolName === 'set' || call.toolName === 'type' || call.toolName === 'fill_form') {
+      const refusalText = identityRefusal({
+        tool: call.toolName,
+        args,
+        refLabels: this.#refLabels,
+        userText: this.#userText,
+        observedText: this.#observedCorpus.map(o => o.text).join('\n'),
+      });
+      if (refusalText) return { call, kind, isError: true, text: refusalText };
+    }
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -600,23 +688,58 @@ export class AgentLoop {
     return null;
   }
 
-  /** Records what a result showed, for the budget-end partial answer. */
-  #observe(tool: string, result: Result | undefined, ok: boolean): void {
+  /**
+   * Records what a result showed: the budget-end partial answer, segment
+   * progress, and the claim guard's observed corpus (the text the model
+   * actually saw, after the result cap).
+   */
+  #observe(tool: string, result: Result | undefined, ok: boolean, text?: string): void {
     const detail = result?.error
       ? result.error.code
       : result?.receipt
         ? [result.receipt.target, result.receipt.effect.verdict].filter(Boolean).join(' · ')
         : undefined;
+    const site = result?.page?.url ? siteOf(result.page.url) : undefined;
     this.#observations = [
       ...this.#observations.slice(-29),
       {
         tool,
         ok,
         ...(result?.page?.title ? { title: result.page.title } : {}),
-        ...(result?.page?.url && siteOf(result.page.url) ? { site: siteOf(result.page.url) } : {}),
+        ...(site ? { site } : {}),
         ...(detail ? { detail } : {}),
       },
     ];
+    this.#progress.observe({
+      tool,
+      ok,
+      url: result?.page?.url,
+      tabId: result?.page?.tabId,
+      rev: result?.page?.rev,
+      effect: result?.receipt?.effect.verdict,
+      text,
+    });
+    if (text) {
+      if (hasTruncationMarker(text)) this.#truncatedSeen = true;
+      refLabelsFrom(text, this.#refLabels);
+      // Bounded corpus: the newest 60 results, each already result-capped.
+      this.#observedCorpus = [
+        ...this.#observedCorpus.slice(-59),
+        { text, ...(site ? { site } : {}), ...(result?.page?.title ? { title: result.page.title } : {}) },
+      ];
+    }
+  }
+
+  /** The claim guard over a draft final answer (BUG-05). */
+  #guardDraft(summary: string): { text: string; unverified: number } {
+    const guarded = guardSummary(summary, {
+      observed: this.#observedCorpus,
+      userText: this.#userText,
+      truncated: this.#truncatedSeen,
+      now: this.options.now?.() ?? new Date(),
+      timeZone: this.options.timeZone,
+    });
+    return { text: guarded.text, unverified: guarded.unverified.length };
   }
 
   #partialInput(reason: string): PartialSummaryInput {
@@ -670,7 +793,7 @@ export class AgentLoop {
     if (this.budget.consumeToolCall().ok) {
       const seen = await this.options.layer.call('snapshot', { tabId }, this.options.signal).catch(() => null);
       if (seen?.ok) {
-        this.#observe('snapshot', seen, true);
+        this.#observe('snapshot', seen, true, seen.text);
         const still = detectBlockedPage({ title: seen.page?.title, url: seen.page?.url, text: seen.text });
         if (!still) {
           this.#blockedClaims.delete(key);
@@ -693,7 +816,7 @@ export class AgentLoop {
     if (!answer) {
       return { ...outcome, handover: true, text: `${outcome.text}\n${note(blockedNote(blocked, 'unavailable'))}` };
     }
-    this.#observe('ask_user', answer, answer.ok);
+    this.#observe('ask_user', answer, answer.ok, answer.text);
     if (!answer.ok) {
       const cancelled = answer.error?.code === 'USER_DECLINED';
       return {
@@ -718,9 +841,6 @@ export class AgentLoop {
     if (outcome.result?.error?.code === 'USER_STEP' && outcome.result.error.details)
       outcome = await this.#handOver(outcome);
     else if (!outcome.skipped && !outcome.done) outcome = await this.#promptDialog(outcome);
-    if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
-      this.#observe(outcome.call.toolName, outcome.result, !outcome.isError);
-    }
     outcome = await this.#blockedPage(outcome);
     const page = outcome.result?.page;
     if (page) this.#seen.set(page.tabId, page.url);
@@ -737,7 +857,16 @@ export class AgentLoop {
       if (verdict.stop) this.#guardStop ??= { reason: verdict.stop, guard: verdict.guard ?? 'errors' };
     }
     const image = await this.#withThumb(this.#screenshotImage(outcome));
-    const text = cutText(outcome.text, RESULT_CAP, `… the result was cut at ${RESULT_CAP} characters.`);
+    const text = cutText(
+      outcome.text,
+      RESULT_CAP,
+      `… the result was cut at ${RESULT_CAP} characters; the rest was not shown — do not treat lists from it as complete.`,
+    );
+    if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
+      this.#observe(outcome.call.toolName, outcome.result, !outcome.isError, text);
+      // The user's own answer is user-supplied data for the guards.
+      if (outcome.call.toolName === 'ask_user' && !outcome.isError) this.#userText += `\n${text}`;
+    }
     // A nudge is the extension's own line on the result that caused it, outside any boundary.
     return { ...outcome, ...(image ? { image } : {}), text: [text, ...notes].join('\n') };
   }
@@ -902,9 +1031,15 @@ export class AgentLoop {
       return { call, kind, text: refusal(open), isError: true };
     }
     this.#doneRefusals = 0;
+    // False-reporting guard (BUG-05): unverified amounts are labelled, a
+    // truncated list gets its caveat, and a "success" carrying unverified
+    // figures is honestly downgraded to partial.
+    const guarded = this.#guardDraft(summary);
+    summary = guarded.text;
+    const outcome = outcomeArg === 'success' && guarded.unverified > 0 ? 'partial' : outcomeArg;
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
-    return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome: outcomeArg, summary } };
+    return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome, summary } };
   }
 
   /**
@@ -925,6 +1060,71 @@ export class AgentLoop {
     return thumb ? { ...image, thumb } : image;
   }
 
+  /**
+   * A segment boundary (BUG-01): persist a progress checkpoint in the run
+   * record, show it in the panel, and auto-continue into the next segment
+   * only when this segment made progress. No progress is a stall: the run
+   * stops with a partial synthesis instead of burning another segment.
+   * Consent, approval and Stop/steer are untouched — it is the same run,
+   * so the remembered grant covers it and a scope change still cards.
+   * Returns 'continue', 'stall', or null when no boundary is due.
+   */
+  async #checkpointIfDue(): Promise<'continue' | 'stall' | null> {
+    // A total hard cap (or the synthesis reserve of the total wall clock)
+    // outranks a segment boundary: continuing would only salvage at once,
+    // and a stall label would misreport a spent budget.
+    const due = this.budget.synthesisDue();
+    if (due.due && due.reason !== 'synthesis-reserve') return null;
+    if (
+      due.due &&
+      this.plan.wallScales &&
+      this.budget.elapsedMs >= this.plan.segmentWallMs * this.plan.maxSegments - this.budget.synthesisReserveMs
+    )
+      return null;
+    const reason = checkpointDue(this.plan, this.#segment, {
+      turns: this.#turns,
+      toolCalls: this.budget.toolCallsUsed,
+      elapsedMs: this.budget.elapsedMs,
+    });
+    if (!reason) return null;
+    const delta = this.#progress.segmentDelta();
+    const decision = madeProgress(delta) ? 'continue' : 'stall';
+    const at = (this.options.now?.() ?? new Date()).toISOString();
+    const recent = this.#observations
+      .slice(-5)
+      .map(o => `${o.tool}${o.site ? ` (${o.site})` : ''}: ${o.ok ? 'ok' : 'failed'}`);
+    const summary =
+      `Segment ${this.#segment} of ${this.plan.maxSegments} ${decision === 'continue' ? 'complete' : 'stalled'} ` +
+      `at ${this.#turns} turns / ${this.budget.toolCallsUsed} tool calls (${reason} boundary). ` +
+      `Progress this segment: ${describeProgress(delta)}.` +
+      (recent.length ? ` Recent: ${recent.join('; ')}.` : '');
+    const record: CheckpointRecord = {
+      segment: this.#segment,
+      maxSegments: this.plan.maxSegments,
+      at,
+      turns: this.#turns,
+      toolCalls: this.budget.toolCallsUsed,
+      decision,
+      summary,
+      progress: delta,
+    };
+    this.#checkpoints = [...this.#checkpoints, record];
+    await this.writer.run({ checkpoints: this.#checkpoints, turns: this.#turns });
+    const noticeText =
+      decision === 'continue'
+        ? `Checkpoint: segment ${this.#segment} of ${this.plan.maxSegments} done (${this.#turns} turns, progress made) — continuing automatically. Press Stop any time.`
+        : `Checkpoint: segment ${this.#segment} of ${this.plan.maxSegments} made no progress (${this.#turns} turns) — stopping with a partial answer instead of repeating itself.`;
+    const entry = await this.writer.ui('notice', { text: noticeText, tone: 'info' });
+    this.options.emit({
+      type: 'message_end',
+      entry: { kind: 'notice', id: entry.id, text: noticeText, tone: 'info', at: entry.at },
+    });
+    if (decision === 'stall') return 'stall';
+    this.#segment++;
+    this.#progress.beginSegment();
+    return 'continue';
+  }
+
   /** After a turn: whether the run ends. */
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
     await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
@@ -937,12 +1137,24 @@ export class AgentLoop {
     if (!reply.toolCalls.length && !this.#mutated) {
       return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
     }
+    // Segment boundary first (BUG-01): checkpoint and auto-continue on
+    // progress, or stop as a stall. Only the final segment's end — or a
+    // total hard cap — reaches the synthesis reserve below.
+    const checkpoint = await this.#checkpointIfDue();
+    if (checkpoint === 'stall') {
+      return this.salvage(
+        `the run stalled: segment ${this.#segment} of ${this.plan.maxSegments} made no progress ` +
+          `(no new page, evidence or state change in ${this.plan.segmentTurns} turns), so it stopped instead of repeating itself.`,
+        'budget',
+      );
+    }
+    if (checkpoint === 'continue') return null;
     // Budget end: only the synthesis reserve is left (turn, tool or time).
     // Answer now from what was observed instead of starting a turn that
     // may be cut off with no final answer at all.
     const due = this.budget.synthesisDue();
     if (due.due) return this.salvage(`${due.detail}.`, 'budget');
-    if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
+    if (this.#turns >= this.plan.totalWorkingTurns) return this.salvage('the run reached its turn limit.', 'cap');
     if (!reply.toolCalls.length) {
       // Plain text after a mutation: one note, then partial.
       this.#plainEndings++;
@@ -1016,7 +1228,8 @@ export class AgentLoop {
     const outcome: 'partial' | 'failed' = args.outcome === 'failed' ? 'failed' : 'partial';
     const modelSummary = String(args.summary ?? '').trim();
     if (!modelSummary) return fallback;
-    const summary = labelPartialSummary(modelSummary, input);
+    // The synthesis draft goes through the same claim guard as done (BUG-05).
+    const summary = labelPartialSummary(this.#guardDraft(modelSummary).text, input);
     if (capped) return { ...fallback, summary };
     return {
       status: outcome === 'failed' ? 'failed' : 'done',
@@ -1039,6 +1252,18 @@ export class AgentLoop {
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
         await this.#deliverSteering();
+        // A segment boundary crossed between turns (a long call, a
+        // hand-over, compaction): checkpoint before the budget-end check,
+        // so progress earns the next segment and a stall stops here.
+        const checkpoint = await this.#checkpointIfDue();
+        if (checkpoint === 'stall') {
+          return this.#finish(
+            await this.salvage(
+              `the run stalled: segment ${this.#segment} of ${this.plan.maxSegments} made no progress, so it stopped instead of repeating itself.`,
+              'budget',
+            ),
+          );
+        }
         // Budget end between turns (time spent in a long call, a hand-over,
         // compaction): synthesize the partial answer now, with the reserve,
         // instead of starting a turn that gets cut off answerless.
@@ -1123,7 +1348,13 @@ export class AgentLoop {
   }
 
   #end(end: Partial<LoopEnd> & { status: RunStatus }): LoopEnd {
-    return { usage: this.#usage, turns: this.#turns, ...end };
+    return {
+      usage: this.#usage,
+      turns: this.#turns,
+      segments: this.#segment,
+      checkpoints: this.checkpoints,
+      ...end,
+    };
   }
 
   /** The end's summary is the answer the user reads, written as the agent's message. */
@@ -1141,6 +1372,8 @@ export class AgentLoop {
   async #deliverSteering(): Promise<void> {
     const texts = this.options.takeSteering?.() ?? [];
     for (const text of texts) {
+      // Steering is user-supplied data for the guards, across segments too.
+      this.#userText += `\n${text}`;
       const entry = await this.writer.userMessage(text);
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }

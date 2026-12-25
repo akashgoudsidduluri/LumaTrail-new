@@ -24,6 +24,20 @@ Upstream: nanobrowser/nanobrowser @ 09ffdf47e53b1f2b35ccc815fbc83c56f266965f (Ap
 - Kit fixtures (`fixtures/lumatrail/`), packaging + verification scripts
   (`scripts/`), scorecard, architecture/install docs.
 
+## Phase 2 (2026-12-25): segmented budget + false-reporting guards
+- Segmented run budget (BUG-01): 30-turn segments, up to 3 segments / 90
+  working turns, tool/time caps scaled per segment within hard bounds,
+  progress checkpoint persisted in the run record and shown in the panel,
+  auto-continue only on progress (new page/evidence/state change), stall
+  stops with partial synthesis, synthesis turn always reserved. Same run:
+  consent scope, approvals and Stop/steer unchanged across segments.
+- False-reporting guards (BUG-05): final-answer amounts checked against
+  observed results (unverified labelled, observed source named, success
+  downgraded on unverified figures), completeness caveat for lists from
+  truncated observations, invented identity form values refused before
+  dispatch (ask the user), run-clock claims corrected from the extension
+  clock. Observation cap 8,000→6,000 chars, first outline 30k→12k.
+
 ## Changed
 - Rebrand to LumaTrail: locales, prompt identity, exports, titles, About,
   original icons/brand artwork. Attribution to Nanobrowser kept (NOTICE/About).

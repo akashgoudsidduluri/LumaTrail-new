@@ -83,7 +83,7 @@ describe('budget-end synthesis', () => {
     let now = 0;
     const layer = new FakeLayer({
       snapshot: () => {
-        now = 395_000; // inside the 30s synthesis reserve of the 420s budget
+        now = 1_235_000; // inside the 30s synthesis reserve of the scaled budget (420s x 3 segments)
         return ok('snapshot · results', { page: page('Results', 'https://shop.example/results') });
       },
     });
@@ -108,7 +108,7 @@ describe('budget-end synthesis', () => {
     let now = 0;
     const layer = new FakeLayer({
       snapshot: () => {
-        now = 500_000; // past the whole 420s budget: a model call would overrun it
+        now = 1_300_000; // past the whole scaled budget (420s x 3 segments): a model call would overrun it
         return ok('snapshot · results', { page: page('Results', 'https://shop.example/results') });
       },
     });
@@ -127,7 +127,7 @@ describe('budget-end synthesis', () => {
     const { loop } = await setup(
       [{ toolCalls: [call('read', {}, 'a')] }, { error: new Error('provider down') }],
       layer,
-      { turnCap: 1 },
+      { turnCap: 1, segments: { maxSegments: 1 } },
     );
     const end = await loop.run();
     expect(end).toMatchObject({ status: 'capped', outcome: 'partial' });

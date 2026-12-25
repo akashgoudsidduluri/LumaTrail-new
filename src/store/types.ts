@@ -231,8 +231,32 @@ export interface RunRecord {
   model?: RunModel;
   /** The recorded model-consent decision for this run (audit only; never restored as a grant). */
   consent?: Record<string, unknown>;
+  /** Segment checkpoints of a long run (BUG-01), in order. */
+  checkpoints?: CheckpointRecord[];
   startedAt: string;
   updatedAt: string;
+}
+
+/**
+ * One segment checkpoint: the state summary persisted at a segment boundary
+ * and whether the run auto-continued (progress) or stopped (stall).
+ */
+export interface CheckpointRecord {
+  segment: number;
+  maxSegments: number;
+  /** Extension clock at the checkpoint (ISO), never model-invented. */
+  at: string;
+  turns: number;
+  toolCalls: number;
+  decision: 'continue' | 'stall';
+  summary: string;
+  progress: {
+    newPages: number;
+    newEvidence: number;
+    stateChanges: number;
+    toolSuccesses: number;
+    toolFailures: number;
+  };
 }
 
 /** A run's provider, and the catalogue row its model matched. */

@@ -12,6 +12,8 @@ export interface HeaderInput {
   tabInfo: (tabId: number) => { rev: number; pending: PendingModal[] } | null;
   /** Tabs whose address changed since the model last saw them, not by the agent's own action. */
   changed: Array<{ tabId: number; url: string }>;
+  /** Segment/checkpoint state of a long run (BUG-01), when past segment 1. */
+  segment?: string;
 }
 
 function time(now: Date, timeZone?: string): string {
@@ -35,6 +37,7 @@ function tabLine(tab: TabsData['tabs'][number], rev: number | undefined): string
 
 export function browserState(input: HeaderInput): string {
   const lines = [`time: ${time(input.now, input.timeZone)} · mode: ${input.mode}`];
+  if (input.segment) lines.push(input.segment);
   const active = input.tabs.tabs.find(t => t.tabId === input.tabs.activeTabId);
   const others = input.tabs.tabs.filter(t => t.tabId !== input.tabs.activeTabId);
   lines.push(

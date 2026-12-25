@@ -62,3 +62,4 @@ import './brief-task';
 import './model-consent';
 import './eval-b';
 import './outcome-journal';
+import './phase2';

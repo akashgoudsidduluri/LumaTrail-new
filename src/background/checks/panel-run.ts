@@ -5,7 +5,7 @@ import { getRun } from '@src/store/conversations';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 async function until(read: () => Promise<string>, ok: (v: string) => boolean, what: string): Promise<string> {
   for (let i = 0; i < 60; i++) {
@@ -33,6 +33,15 @@ defineCheck({
     await sleep(600);
     const id = page.id!;
     const body = async () => (await panel(id, 'read')).body;
+    // Each run asks model consent (Allow once is per run): approve it as
+    // the recorded user decision before exercising Stop/steering, or the
+    // card — not the run — is what Stop meets.
+    const approveSoon = async () => {
+      for (let i = 0; i < 30; i++) {
+        if (await approveConsentIfShown(id, { check: ['Earlier conversation history (present in this conversation)'] }).catch(() => false)) return;
+        await sleep(150);
+      }
+    };
     const report: Record<string, unknown> = {};
     try {
       // 1. Queue and steering: the second message waits while the first turn works, then reaches the model.
@@ -63,6 +72,7 @@ defineCheck({
       // 2. Stop: the queued message comes back to the composer.
       await scriptReplies([{ text: 'Slow', delayMs: 4000 }]);
       await panel(id, 'type-send', { text: 'Take your time' });
+      await approveSoon();
       await sleep(300);
       await panel(id, 'type-send', { text: 'Then do this' });
       await sleep(300);
@@ -84,6 +94,7 @@ defineCheck({
       const status = async () => (await panel(id, 'read')).status;
       await scriptReplies([{ text: 'Slow again', delayMs: 4000 }, { text: 'Carried on after Stop.' }]);
       await panel(id, 'type-send', { text: 'Work on it' });
+      await approveSoon();
       await sleep(400);
       const working = await panel(id, 'read');
       report.noTakeOver =
@@ -96,23 +107,31 @@ defineCheck({
       // Stop says so in the transcript, and the next run's model is told the last one was stopped.
       report.stopNotice = (await panel(id, 'read')).body.includes('What should LumaTrail do instead?');
       await panel(id, 'type-send', { text: 'Carry on' });
+      await approveSoon();
       await waitForText(id, 'Carried on after Stop.');
       const afterStop = (await (await fetch('http://localhost:8787/__llm/requests')).json()) as unknown[];
       report.stopNoteSent = JSON.stringify(afterStop.at(-1)).includes('the user stopped the run');
       await until(status, s => s === 'Done', 'done 3');
 
-      // 4. The turn cap and Continue.
+      // 4. Segments (BUG-01): 1-turn segments; segment 1 makes progress and
+      // auto-continues, segment 2 re-reads the same page and stall-stops
+      // capped, with Continue to pick the task up.
       const settings = (await chrome.storage.local.get('nb.settings'))['nb.settings'] ?? {};
       await chrome.storage.local.set({ 'nb.settings': { ...settings, turnCap: 1 } });
       await scriptReplies([
+        { toolCalls: [{ name: 'read', input: {} }] },
         { toolCalls: [{ name: 'read', input: {} }] },
         { toolCalls: [{ name: 'done', input: { outcome: 'partial', summary: 'Stopped at the limit.' } }] },
         { text: 'Continued.' },
       ]);
       await panel(id, 'type-send', { text: 'A long task' });
-      report.capped = (await until(body, b => b.includes('stopped at its turn limit'), 'capped')).includes('Continue');
+      await approveSoon();
+      report.capped = (
+        await until(body, b => b.includes('made no progress') && b.includes('Continue'), 'capped')
+      ).includes('Continue');
       await chrome.storage.local.set({ 'nb.settings': { ...settings, turnCap: 100 } });
       await panel(id, 'click', { label: 'Continue' });
+      await approveSoon();
       await waitForText(id, 'Continued.');
       report.image = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });
       const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && !v);

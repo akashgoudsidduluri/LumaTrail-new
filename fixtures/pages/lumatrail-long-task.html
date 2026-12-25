@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Long task list</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<h1 id="heading">Results</h1>
+<p id="step">Step 0</p>
+<p>DELL 5420 laptop Rs. 47,879</p>
+<p>Acer Aspire laptop Rs. 45,990</p>
+<label>Enter pincode <input id="pincode" type="text" inputmode="numeric"></label>
+<ul id="items"></ul>
+<script>
+const n = Number(new URLSearchParams(location.search).get('n') || 0);
+document.getElementById('step').textContent = `Step ${n} of the long task`;
+document.title = `Long task list ${n}`;
+// A long list: a full read of this page exceeds the result cap, so the
+// truncation notice and the completeness caveat are exercised for real.
+const items = document.getElementById('items');
+for (let i = 1; i <= 220; i++) {
+  const li = document.createElement('li');
+  li.textContent = `Item ${i} — a reasonably long catalogue entry for truncation testing, variant ${i}`;
+  items.appendChild(li);
+}
+</script>
+</body></html>

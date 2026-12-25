@@ -245,7 +245,7 @@ describe('the loop', () => {
     expect(r.b).toMatch(/eval is not available/);
   });
 
-  it('caps a result at 8,000 characters and keeps the end marker', async () => {
+  it('caps a result at 6,000 characters, keeps the end marker and the truncation notice', async () => {
     const big = `read · ok\nThe text …\n<<<page-content 0123456789ab site=x>>>\n${'x'.repeat(20_000)}\n<<<end-page-content 0123456789ab>>>`;
     const { c, loop } = await setup(
       [{ toolCalls: [call('read', {}, 'a')] }, done()],
@@ -253,9 +253,9 @@ describe('the loop', () => {
     );
     await loop.run();
     const text = (await results(c.id)).a;
-    expect(text.length).toBeLessThan(8_200);
+    expect(text.length).toBeLessThan(6_200);
     expect(text).toContain('<<<end-page-content 0123456789ab>>>');
-    expect(text.trim().endsWith('characters.')).toBe(true);
+    expect(text).toContain('the result was cut at 6000 characters; the rest was not shown');
   });
 
   it('ends with a plain answer when the model calls no tool', async () => {

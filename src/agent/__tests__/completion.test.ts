@@ -230,10 +230,15 @@ describe('guards', () => {
     expect(end).toMatchObject({ status: 'failed', outcome: 'failed', reason: '5 calls in a row failed.' });
   });
 
-  it('caps the run at its turn limit, with the salvage summary', async () => {
+  it('caps the run at its total turn limit, with the salvage summary', async () => {
     const layer = new FakeLayer();
     const read = (id: string) => ({ toolCalls: [call('read', { ref: id }, id)] });
-    const { end } = await run([read('a'), read('b'), doneCall('partial', 's', 'Half way.')], layer, { turnCap: 2 });
+    // One segment only: the total cap is the segment cap (BUG-01 segments
+    // otherwise auto-continue on progress; see segments-loop.test.ts).
+    const { end } = await run([read('a'), read('b'), doneCall('partial', 's', 'Half way.')], layer, {
+      turnCap: 2,
+      segments: { maxSegments: 1 },
+    });
     expect(end).toMatchObject({ status: 'capped', outcome: 'partial' });
     expect(end.summary).toContain('**Partial result —');
     expect(end.summary).toContain('Half way.');

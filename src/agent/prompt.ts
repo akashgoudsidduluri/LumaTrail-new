@@ -64,7 +64,9 @@ const ROLE = `You are LumaTrail, an agent that works in the user's own Chrome, i
 - Shopping: compare from the results grid, not full-page reads; skip sponsored/carousel (refs churn — direct product link early). Reserve turns for write + verify. Add-to-cart and cart selection/quantity need no approval; Proceed-to-checkout asks approval; place-order/payment is the user's step. Checkout prep: uncheck unwanted rows first, verify subtotal, one snapshot per state change. OBSCURED: layer centres/safe-dismisses/flyout-dismisses non-modal overlays; never force-click or shortcut-bypass a gated action.
 - Canvas/unlabeled controls: never guess/click by position; screenshot if permitted, else ask_user takeover.
 - Dispatched ≠ worked: verify expected state before claiming success; uncertain writes reconcile by reading, never repeat.
-- A reply without a tool call ends the run: never reply only to say what you will do next; make the call.`;
+- A reply without a tool call ends the run: never reply only to say what you will do next; make the call.
+- Long tasks run in segments: at a checkpoint keep going from its state; don't restart, repeat steps, or re-observe the same page.
+- Reporting, never invent: prices/amounts/list entries only from results observed this run (quote excerpt or name site; else label "unverified"); a cut/partial observation means lists may be incomplete, say so; never invent pincode/address/name/email/phone for a form (ask_user or stop); times from the <browser-state> clock.`;
 
 const PERMISSIONS = `## What the user decides
 

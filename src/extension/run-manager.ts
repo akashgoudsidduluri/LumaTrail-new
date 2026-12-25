@@ -1467,6 +1467,7 @@ export class RunManager {
         turns: 0,
         usage: ZERO_USAGE,
         debt: restore?.debt ?? [],
+        checkpoints: [],
         guards: restore?.guards ?? EMPTY_GUARDS,
         tabs: conversation.tabs,
         startedAt: now,
@@ -1546,7 +1547,9 @@ export class RunManager {
           host: this.#host(conversationId, session),
           signal: controller.signal,
           emit: event => this.emit(conversationId, event),
-          turnCap: Math.min(settings.turnCap, 30),
+          // Turns per segment (BUG-01): the loop checkpoints and auto-continues
+          // on progress for up to 3 segments; consent/approvals unchanged.
+          turnCap: Math.max(1, Math.min(settings.turnCap, 30)),
           allowScreenshots,
           consentCheck,
           consentScope: consent.scope,
@@ -1568,6 +1571,7 @@ export class RunManager {
         record.usage = addUsage(record.usage, end.usage);
         record.outcome = end.outcome;
         record.debt = loop.debt;
+        record.checkpoints = loop.checkpoints;
         record.guards = loop.guards.state;
         if (end.status === 'failed' && end.reason) await this.#notice(conversationId, end.reason, 'error');
         if (end.status === 'stopped') {
