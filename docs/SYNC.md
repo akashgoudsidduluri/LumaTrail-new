@@ -25,6 +25,10 @@ it the server uses a local JSON file labelled DEV FALLBACK.
 - Then Settings → Data → Sync: server URL, register, same sync
   passphrase on each device, Push on one, Pull on the other.
 
-Limits: prototype, unaudited; no password reset (account) or passphrase
-recovery (by design); history category syncs conversation storage keys
+Auth: email/password, Google (BYO client ID, server-verified ID
+token), magic link (disabled until SMTP configured), sessions/devices
+with revoke, and a recovery key that wraps the sync passphrase
+client-side — see docs/AUTH.md.
+
+Limits: prototype, unaudited; no account password reset; history category syncs conversation storage keys
 only; vault sync replaces the vault record on pull.

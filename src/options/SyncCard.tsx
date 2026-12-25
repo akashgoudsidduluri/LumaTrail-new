@@ -7,7 +7,8 @@ import { SYNC_REQUEST } from '@src/ui/protocol';
 import { SYNC_CATEGORIES } from '@src/lumatrail/sync';
 import type { SyncCategory } from '@src/lumatrail/sync';
 
-interface Reply { ok: boolean; error?: string; done?: string[]; text?: string; serverUrl?: string; email?: string; connected?: boolean; categories?: Record<SyncCategory, boolean>; versions?: Partial<Record<SyncCategory, number>> }
+interface SyncSession { id: string; deviceLabel: string; createdAt: number; lastSeenAt: number; current: boolean }
+interface Reply { ok: boolean; error?: string; done?: string[]; text?: string; serverUrl?: string; email?: string; connected?: boolean; categories?: Record<SyncCategory, boolean>; versions?: Partial<Record<SyncCategory, number>>; googleClientId?: string; methods?: { google: { configured: boolean }; magicLink: { configured: boolean; reason?: string } }; sessions?: SyncSession[]; revoked?: number; recoveryKey?: string; passphrase?: string }
 
 export function SyncCard() {
   const [serverUrl, setServerUrl] = useState('');
@@ -17,11 +18,17 @@ export function SyncCard() {
   const [connected, setConnected] = useState(false);
   const [categories, setCategories] = useState<Record<SyncCategory, boolean>>({ vault: true, memory: true, settings: true, history: false });
   const [note, setNote] = useState('');
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [magicCode, setMagicCode] = useState('');
+  const [methodsNote, setMethodsNote] = useState('');
+  const [sessions, setSessions] = useState<SyncSession[]>([]);
+  const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
+  const [shownRecoveryKey, setShownRecoveryKey] = useState('');
   const send = async (op: string, extra: Record<string, unknown> = {}): Promise<Reply> =>
     ((await chrome.runtime.sendMessage({ type: SYNC_REQUEST, op, ...extra }).catch(() => null)) as Reply) ?? { ok: false, error: 'No response from worker' };
   const refresh = async () => {
     const r = await send('status');
-    if (r.ok) { setServerUrl(r.serverUrl ?? ''); setEmail(r.email ?? ''); setConnected(!!r.connected); if (r.categories) setCategories(r.categories); }
+    if (r.ok) { setServerUrl(r.serverUrl ?? ''); setEmail(r.email ?? ''); setConnected(!!r.connected); if (r.categories) setCategories(r.categories); if (r.googleClientId) setGoogleClientId(r.googleClientId); }
   };
   useEffect(() => { void refresh(); }, []);
   const act = async (label: string, op: string, extra: Record<string, unknown> = {}) => {
@@ -57,6 +64,56 @@ export function SyncCard() {
         <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Register', 'register', { serverUrl, email, password })}>Register</button>
         <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Login', 'login', { serverUrl, email, password })}>Login</button>
         <span className="text-sm text-nb-muted">{connected ? 'Signed in' : 'Not signed in'}</span>
+      </div>
+
+      <label className="text-sm">Google OAuth client ID (your own, free; must match the server GOOGLE_CLIENT_ID)
+        <input className={input} value={googleClientId} onChange={e => setGoogleClientId(e.target.value)} placeholder="…apps.googleusercontent.com" /></label>
+      <div className="flex flex-wrap gap-2">
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Google sign-in', 'google-login', { serverUrl, clientId: googleClientId })}>Sign in with Google</button>
+        <button className="rounded border border-nb-border px-3 py-1" onClick={async () => {
+          const r = await send('methods', { serverUrl });
+          setMethodsNote(r.ok && r.methods
+            ? `Google ${r.methods.google.configured ? 'configured' : 'not configured on server'} · Magic link ${r.methods.magicLink.configured ? 'configured' : 'disabled — ' + (r.methods.magicLink.reason ?? 'SMTP not configured')}`
+            : `Methods failed: ${r.error ?? ''}`);
+        }}>Check sign-in methods</button>
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Magic link', 'magic-link', { serverUrl, email })}>Email me a magic link</button>
+      </div>
+      {methodsNote ? <p className="text-sm text-nb-muted">{methodsNote}</p> : null}
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Magic link code" className={input} value={magicCode} onChange={e => setMagicCode(e.target.value)} placeholder="Magic-link code from email" />
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Magic-link sign-in', 'magic-consume', { code: magicCode })}>Use code</button>
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>Logout this device</button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button className="rounded border border-nb-border px-3 py-1" onClick={async () => {
+          const r = await send('sessions');
+          if (r.ok) setSessions(r.sessions ?? []); else setNote(`Sessions failed: ${r.error ?? ''}`);
+        }}>List signed-in devices</button>
+        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Revoke other devices', 'revoke-others')}>Revoke other devices</button>
+      </div>
+      {sessions.map(s => (
+        <div key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{s.deviceLabel || 'Device'} · since {new Date(s.createdAt).toLocaleString()} · last seen {new Date(s.lastSeenAt).toLocaleString()}{s.current ? ' · this device' : ''}</span>
+          {!s.current ? (
+            <button className="rounded border border-nb-border px-2 py-0.5" onClick={async () => { await act('Revoke device', 'revoke-session', { id: s.id }); setSessions(sessions.filter(x => x.id !== s.id)); }}>Revoke</button>
+          ) : null}
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        <button className="rounded border border-nb-border px-3 py-1" onClick={async () => {
+          const r = await act('Recovery key', 'recovery-create', { passphrase });
+          if (r.ok && r.recoveryKey) setShownRecoveryKey(r.recoveryKey);
+        }}>Create recovery key for sync passphrase</button>
+      </div>
+      {shownRecoveryKey ? (
+        <p className="text-sm">Save this recovery key offline — shown once, the server cannot unwrap it:<br /><code>{shownRecoveryKey}</code></p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Recovery key" className={input} value={recoveryKeyInput} onChange={e => setRecoveryKeyInput(e.target.value)} placeholder="LT-XXXX-XXXX-…" />
+        <button className="rounded border border-nb-border px-3 py-1" onClick={async () => {
+          const r = await act('Recover passphrase', 'recovery-restore', { recoveryKey: recoveryKeyInput });
+          if (r.ok && r.passphrase) setPassphrase(r.passphrase);
+        }}>Recover sync passphrase</button>
       </div>
       <label className="text-sm">Sync passphrase (encrypts on this device; same on every device; losing it loses synced data)
         <input type="password" className={input} value={passphrase} onChange={e => setPassphrase(e.target.value)} /></label>

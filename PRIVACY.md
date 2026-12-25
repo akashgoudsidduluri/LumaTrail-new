@@ -71,3 +71,10 @@
   (debugger, tabs, scripting, host access) — treat the development build as
   privileged and run it in a clean profile. The standalone reader asks only
   for activeTab, scripting, sidePanel and storage.
+- **Sync & account (opt-in).** If you configure a sync server, only
+  end-to-end-encrypted ciphertext envelopes and an opaque recovery wrap
+  leave the device; the sync passphrase and vault plaintext never do.
+  Account sign-in (email/password, Google, or magic link when the
+  server operator configures SMTP) proves identity only and cannot
+  decrypt synced data. Saved-login passwords are never shown to anyone
+  — no reveal, copy or plaintext export, only edit/delete.

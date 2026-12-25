@@ -11,12 +11,13 @@ export interface SyncConfig {
   email: string;
   token: string;
   deviceId: string;
+  googleClientId: string;
   categories: Record<SyncCategory, boolean>;
   versions: Partial<Record<SyncCategory, number>>;
 }
 export const SYNC_CONFIG_KEY = 'lt.sync.v1';
 const DEFAULTS: SyncConfig = {
-  serverUrl: '', email: '', token: '', deviceId: '',
+  serverUrl: '', email: '', token: '', deviceId: '', googleClientId: '',
   categories: { vault: true, memory: true, settings: true, history: false },
   versions: {},
 };

@@ -11,7 +11,11 @@ import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
 import { CONNECTOR_REQUEST, DATA_REQUEST, SYNC_REQUEST, RELAY_REQUEST, VAULT_REQUEST, WATCH_REQUEST } from '@src/ui/protocol';
 import { connectGoogleCalendar, disconnectGoogleCalendar } from './google-calendar';
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
-import { exportBackup, importBackup, syncAuth, syncDeleteCategory, syncPull, syncPush } from './sync-client';
+import {
+  exportBackup, importBackup, syncAuth, syncAuthMethods, syncCreateRecovery, syncDeleteCategory,
+  syncGoogleAuth, syncLogout, syncMagicConsume, syncMagicLink, syncPull, syncPush,
+  syncRecoverPassphrase, syncRevokeOthers, syncRevokeSession, syncSessions,
+} from './sync-client';
 import { getSyncConfig, setSyncConfig } from '@src/store/sync';
 import { listenForWatchAlarms, runWatchCheck, syncWatchAlarms } from './watch-runner';
 import { syncRelayClient } from './relay-client';
@@ -53,11 +57,21 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
 });
 // E2E sync + encrypted backup (ciphertext only; passphrase stays local).
 chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
-  const m = message as { type?: string; op?: string; serverUrl?: string; email?: string; password?: string; passphrase?: string; text?: string; category?: never; categories?: never };
+  const m = message as { type?: string; op?: string; serverUrl?: string; email?: string; password?: string; passphrase?: string; text?: string; category?: never; categories?: never; clientId?: string; code?: string; id?: string; recoveryKey?: string };
   if (m?.type !== SYNC_REQUEST || sender.id !== chrome.runtime.id) return;
   const done = (async () => {
     switch (m.op) {
-      case 'status': { const c = await getSyncConfig(); return { ok: true, serverUrl: c.serverUrl, email: c.email, connected: !!c.token, categories: c.categories, versions: c.versions }; }
+      case 'status': { const c = await getSyncConfig(); return { ok: true, serverUrl: c.serverUrl, email: c.email, connected: !!c.token, categories: c.categories, versions: c.versions, googleClientId: c.googleClientId }; }
+      case 'methods': return { ok: true, methods: await syncAuthMethods(m.serverUrl ?? '') };
+      case 'google-login': return { ok: true, email: await syncGoogleAuth(m.serverUrl ?? '', m.clientId ?? '') };
+      case 'magic-link': await syncMagicLink(m.serverUrl ?? '', m.email ?? ''); return { ok: true };
+      case 'magic-consume': return { ok: true, email: await syncMagicConsume(m.code ?? '') };
+      case 'sessions': return { ok: true, sessions: await syncSessions() };
+      case 'revoke-session': await syncRevokeSession(m.id ?? ''); return { ok: true };
+      case 'revoke-others': return { ok: true, revoked: await syncRevokeOthers() };
+      case 'logout': await syncLogout(); return { ok: true };
+      case 'recovery-create': return { ok: true, recoveryKey: await syncCreateRecovery(m.passphrase ?? '') };
+      case 'recovery-restore': return { ok: true, passphrase: await syncRecoverPassphrase(m.recoveryKey ?? '') };
       case 'categories': await setSyncConfig({ categories: m.categories }); return { ok: true };
       case 'register': case 'login': await syncAuth(m.op, m.serverUrl ?? '', m.email ?? '', m.password ?? ''); return { ok: true };
       case 'push': return { ok: true, done: await syncPush(m.passphrase ?? '') };

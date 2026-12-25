@@ -179,14 +179,15 @@ export function VaultCard() {
           <div className="flex flex-col gap-2 border-t border-nb-border pt-3">
             <p className="text-sm font-medium">Saved logins</p>
             <p className="text-sm text-nb-muted">
-              Stored encrypted in the vault. The agent never sees the password: LumaTrail fills it directly on the exact
+              Stored encrypted in the vault. Passwords are never shown — not to the agent, and not to you: no reveal,
+              copy or plaintext export, only edit (new password) or delete. LumaTrail fills it directly on the exact
               site after your approval (or automatically, only if you choose that per login). One-time codes stay your
               step.
             </p>
             {logins.map(l => (
               <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                 <span>
-                  {l.origin} · {l.maskedUsername} · {l.permission === 'auto' ? 'Use automatically' : 'Always ask'}
+                  {l.origin} · {l.maskedUsername} · {'••••••••'} · {l.permission === 'auto' ? 'Use automatically' : 'Always ask'}
                 </span>
                 <Button
                   variant="ghost"
