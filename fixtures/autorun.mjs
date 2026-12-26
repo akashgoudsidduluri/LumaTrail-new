@@ -47,7 +47,9 @@ const productPermissions = flag('--product-permissions');
 const outDir = join(root, '.output', productPermissions ? 'autorun-product' : 'autorun');
 
 if (!flag('--no-build')) {
-  execFileSync('corepack', ['pnpm', 'exec', 'wxt', 'build'], {
+  // .30: corepack is absent on some VMs; fall back to the local wxt bin.
+  const wxtBin = join(root, 'node_modules', '.bin', 'wxt');
+  execFileSync(wxtBin, ['build'], {
     cwd: root,
     stdio: ['ignore', 'ignore', 'inherit'],
     env: { ...process.env, WXT_AUTORUN_URL: base, ...(productPermissions ? { WXT_PRODUCT_PERMISSIONS: '1' } : {}) },

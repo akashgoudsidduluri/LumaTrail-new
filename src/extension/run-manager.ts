@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // The RunManager: one run per active conversation, the panel commands, run records and statuses. The worker owns the
 // run; panels are views that can close and reopen.
 import { AgentLoop, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@src/agent/loop';
@@ -63,7 +64,7 @@ import { bumpWipeEpoch, currentWipeEpoch, wipeEpochCurrent } from '@src/store/ge
 import { stopRelayClient } from './relay-client';
 import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
-import { checkSave } from '@src/agent/save-file';
+import { checkSave, sanitizeCsvContent } from '@src/agent/save-file';
 import { buildBrief, checkBrief } from '@src/agent/document-tool';
 import { checkPdf } from '@src/agent/pdf-tool';
 import { generatePdf } from '@src/lumatrail/pdf';
@@ -91,7 +92,8 @@ import {
   memoryPromptBlock,
   newMemoryFact,
 } from '@src/lumatrail/long-term-memory';
-import { addMemoryFact, listMemoryFacts } from '@src/store/long-term-memory';
+import { addMemoryFact, listMemoryFacts, memoryGeneration, StaleMemoryViewError } from '@src/store/long-term-memory';
+import { memoryWorkspace } from './memory-request';
 import {
   newWatch,
   validateWatchInput,
@@ -127,7 +129,8 @@ import { fillVaultLogin, vaultLogout } from './vault-login';
 import { queryFreeBusy } from './google-calendar';
 import { calendarConnected, getCalendarClientId } from '@src/store/google-calendar';
 import { driveRead, driveSearch, githubRepo, gmailSearch } from './connectors';
-import { connectorConnected, getConnectorClientId } from '@src/store/connectors';
+import { connectorAccountId, connectorConnected, getConnectorClientId } from '@src/store/connectors';
+import { connectorAccountDisplay, connectorAccountMatches } from '@src/lumatrail/connectors';
 import { trustedOrigin } from '@src/lumatrail/signin';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
@@ -170,6 +173,8 @@ export class RunManager {
   readonly permissions = new Permissions();
   readonly broker: PromptBroker;
   #runs = new Map<string, ActiveRun>();
+  /** Standalone /compact abort controllers (.30): Stop cancels idle compaction too. */
+  #compactions = new Map<string, AbortController>();
   #sessions = new Map<string, Session>();
   /** The mode of a conversation with a run, read by the page header each turn (the user may change it). */
   #modes = new Map<string, Conversation['mode']>();
@@ -185,6 +190,8 @@ export class RunManager {
    * scope still match; attachments/profile newly present re-ask.
    */
   #conversationGrants = new Map<string, ProviderGrant>();
+  /** Connector account captured at consent time per conversation (.30 P1). */
+  #connectorGrantAccounts = new Map<string, Record<string, string>>();
   readonly scope: TabScope;
   /** The glow on the pages a working run acts on. */
   readonly border: PageBorder;
@@ -287,6 +294,7 @@ export class RunManager {
     // Stop is also a revoke: nothing more may be sent to the model.
     this.#consents.get(conversationId)?.revoke();
     this.#runs.get(conversationId)?.controller.abort();
+    this.#compactions.get(conversationId)?.abort();
     this.broker.withdrawAll(conversationId);
     const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
     this.#emitQueue(conversationId, returned);
@@ -961,6 +969,7 @@ export class RunManager {
       streaming: this.journal.streaming(conversationId),
       ...(live ? { live } : {}),
       historyOff: this.#historyOff(conversationId, branch, run?.consent?.['dataClasses']),
+      compacting: this.#compactions.has(conversationId),
     };
   }
 
@@ -1261,10 +1270,16 @@ export class RunManager {
           text: "error MEMORY_EVIDENCE_NOT_FOUND (nothing stored)\nThe evidence quote was not found in the user's own messages in this conversation, so the fact is not bound to user evidence. Do not propose page-derived facts.",
           isError: true,
         };
+      // Bind the approval to the workspace/account generation at card
+      // open: switching accounts while it is open must not land the
+      // fact in the new account when Remember is clicked.
+      const approvalWorkspace = await memoryWorkspace();
+      const approvalBinding = { generation: memoryGeneration(), workspace: approvalWorkspace };
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'memory-proposal',
         {
+          workspace: approvalWorkspace === 'local-only' ? 'local-only memory on this device' : approvalWorkspace,
           fact: proposal.text,
           scope: proposal.scope,
           source: proposal.source,
@@ -1279,7 +1294,16 @@ export class RunManager {
           isError: true,
         };
       const fact = newMemoryFact(proposal, { conversationId, sourceEntryId });
-      await addMemoryFact(fact);
+      try {
+        await addMemoryFact(fact, approvalWorkspace, approvalBinding);
+      } catch (error) {
+        if (error instanceof StaleMemoryViewError)
+          return {
+            text: 'propose_memory · the account/workspace changed while the approval card was open, so nothing was stored in either account. Ask again under the current account if still wanted.',
+            isError: true,
+          };
+        throw error;
+      }
       return {
         text: `propose_memory · approved and stored (${fact.scope}, expires ${new Date(fact.expiresAt).toISOString().slice(0, 10)}). It is sent to models only when the consent card's memory box is checked.`,
         isError: false,
@@ -1559,18 +1583,43 @@ export class RunManager {
           });
           return { watches: current, result: target };
         }
+        // Idempotent create (.30): a retry of the same watch (same URL,
+        // name and condition) returns the existing recipe instead of a
+        // duplicate — safe retry after a scheduling failure or restart.
+        const duplicate = current.find(
+          w =>
+            w.url === valid.input.url &&
+            w.name === valid.input.name &&
+            JSON.stringify(w.condition) === JSON.stringify(valid.input.condition),
+        );
+        if (duplicate) return { result: duplicate };
         if (current.length >= WATCH_MAX_COUNT) return { result: undefined };
         const watch = newWatch(valid.input, now);
         return { watches: [...current, watch], result: watch };
       });
       if (!saved)
         return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
+      // Re-read after alarm sync: scheduling may have failed, and no
+      // first sample exists yet (.30 P0-2 — never claim checked/active
+      // monitoring that has not happened).
+      const fresh = (await listWatches()).find(w => w.id === saved.id) ?? saved;
+      if (fresh.schedulingError)
+        return {
+          text:
+            `watch · ${existing ? 'updated' : 'created'} but scheduling failed: ${fresh.schedulingError} ` +
+            'The watch exists but checks will not run until this is fixed; do not claim it is monitoring, and do not create a duplicate.',
+          isError: true,
+        };
+      const hasSample = fresh.runs > 0 || fresh.history.length > 0;
       // First check right after approval, without blocking the chat reply.
-      if (saved.state === 'active') void runWatchCheck(saved.id).catch(() => undefined);
+      if (fresh.state === 'active' && !hasSample) void runWatchCheck(fresh.id).catch(() => undefined);
       return {
         text:
-          `watch · ${existing ? 'updated' : 'created'} and ${saved.state}: ${describe(saved)}. ` +
-          'First check started now. Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.',
+          `watch · ${existing ? 'updated' : 'created'} and ${fresh.state}: ${describe(fresh)}. ` +
+          (hasSample
+            ? 'A check has already run. '
+            : 'Created, first check pending — no sample yet, so do not claim a price/result was seen. ') +
+          'Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.',
         isError: false,
       };
     }
@@ -1594,6 +1643,14 @@ export class RunManager {
       if (!grant?.dataClasses.includes(cat as never))
         return {
           text: `error CONNECTOR_CONSENT\nThe consent card ${cat} box was not checked, so no ${cat} data was requested.`,
+          isError: true,
+        };
+      // .30 P1: the grant names an account; a changed/unknown account
+      // since consent refuses before any provider read.
+      const capturedAccount = this.#connectorGrantAccounts.get(conversationId)?.[cat];
+      if (!connectorAccountMatches(capturedAccount, connectorAccountId(cat)))
+        return {
+          text: `error CONNECTOR_ACCOUNT_CHANGED\nThe ${cat} account is not the one named on the consent card (or it could not be verified), so no ${cat} data was requested. Ask the user to allow it again on the next run.`,
           isError: true,
         };
       try {
@@ -1708,7 +1765,9 @@ export class RunManager {
       : checkSave(file as Record<string, unknown>);
     if (!rawCheck.ok) return { text: `error INVALID_ARGUMENT (nothing saved)\n${rawCheck.reason}`, isError: true };
     const check = rawCheck;
-    const content = String(file.content);
+    // .30: CSV formula neutralisation before preview, so the card shows
+    // exactly what will be saved.
+    const content = check.mimeType === 'text/csv' ? sanitizeCsvContent(String(file.content)) : String(file.content);
     let saveAs = false;
     const canSave = () => chrome.permissions.contains({ permissions: ['downloads'] }).catch(() => false);
     if (options.forceAsk || (this.#modes.get(conversationId) ?? 'ask') === 'ask' || !(await canSave())) {
@@ -1831,12 +1890,16 @@ export class RunManager {
     }
     const conversation = await getConversation(conversationId);
     if (!conversation) return;
+    const controller = new AbortController();
+    this.#compactions.set(conversationId, controller);
+    this.emit(conversationId, { type: 'compacting', active: true });
+    await this.#notice(conversationId, 'Compacting earlier steps… press Stop to cancel.', 'info');
     try {
       const model = await resolveModel(await livePair(conversationId));
       const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
       // A standalone compaction sends a summary request, so it needs the
       // same explicit decision as a run, before anything is released.
-      const consent = this.#consentSession(conversationId, model, new AbortController().signal);
+      const consent = this.#consentSession(conversationId, model, controller.signal);
       const grant = await consent.ask(consent.proposal(['prior-history']), { requirePresent: true });
       if (!grant) {
         await this.#notice(conversationId, 'Compaction was not approved, so nothing was sent.', 'info');
@@ -1864,6 +1927,7 @@ export class RunManager {
         model,
         fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
         unverified,
+        signal: controller.signal,
         consentCheck: consent.check,
         messages: branch =>
           toModelMessages(branch, {
@@ -1874,7 +1938,13 @@ export class RunManager {
       });
       if (model.reasoningDropped) await this.#notice(conversationId, REASONING_DROPPED, 'info');
       if (!result) {
-        await this.#notice(conversationId, 'Nothing to compact yet: the conversation is still short.', 'info');
+        await this.#notice(
+          conversationId,
+          controller.signal.aborted
+            ? 'Compaction stopped. Nothing was changed; the conversation is as it was.'
+            : 'Nothing to compact yet: the conversation is still short.',
+          'info',
+        );
         return;
       }
       this.emit(conversationId, {
@@ -1885,8 +1955,15 @@ export class RunManager {
       for (const n of result.notices)
         this.emit(conversationId, { type: 'message_end', entry: { kind: 'notice', ...n } });
     } catch (error) {
-      const message = error instanceof ModelUnavailable ? error.message : String((error as Error)?.message ?? error);
-      await this.#notice(conversationId, message, 'error');
+      if (controller.signal.aborted)
+        await this.#notice(conversationId, 'Compaction stopped. Nothing was changed.', 'info');
+      else {
+        const message = error instanceof ModelUnavailable ? error.message : String((error as Error)?.message ?? error);
+        await this.#notice(conversationId, message, 'error');
+      }
+    } finally {
+      if (this.#compactions.get(conversationId) === controller) this.#compactions.delete(conversationId);
+      this.emit(conversationId, { type: 'compacting', active: false });
     }
   }
 
@@ -2014,6 +2091,8 @@ export class RunManager {
         turns: 0,
         usage: ZERO_USAGE,
         debt: restore?.debt ?? [],
+        unresolved: restore?.unresolved ?? [],
+        receipts: restore?.receipts ?? [],
         checkpoints: [],
         guards: restore?.guards ?? EMPTY_GUARDS,
         tabs: conversation.tabs,
@@ -2044,7 +2123,9 @@ export class RunManager {
         const sinceEntryId = [...branch]
           .reverse()
           .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id;
-        const memoryFacts = await listMemoryFacts().catch(() => []);
+        const memoryFacts = await memoryWorkspace()
+          .then(ws => listMemoryFacts(ws))
+          .catch(() => []);
         const consent = this.#consentSession(
           conversationId,
           model,
@@ -2152,7 +2233,14 @@ export class RunManager {
           onModelUsage: fallback.onModelUsage,
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal, model.ref),
-          restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
+          restore: restore
+            ? {
+                debt: restore.debt as DebtEntry[],
+                guards: restore.guards,
+                unresolved: restore.unresolved ?? [],
+                receipts: restore.receipts ?? [],
+              }
+            : undefined,
           takeSteering: () => {
             const queue = this.#queues.get(conversationId)?.splice(0) ?? [];
             if (queue.length) this.#emitQueue(conversationId);
@@ -2168,6 +2256,8 @@ export class RunManager {
         record.usage = addUsage(record.usage, end.usage);
         record.outcome = end.outcome;
         record.debt = loop.debt;
+        record.unresolved = loop.unresolved;
+        record.receipts = loop.receipts;
         record.checkpoints = loop.checkpoints;
         record.guards = loop.guards.state;
         if (end.status === 'failed' && end.reason) await this.#notice(conversationId, end.reason, 'error');
@@ -2391,10 +2481,18 @@ export class RunManager {
           .find(proposal, { requirePresent: true })
           .catch(() => null);
         if (remembered && gate.adopt(remembered) && gate.check(request).length === 0) return true;
+        const connectorAccounts: Record<string, string> = {};
+        const connectorAccountLabels: Record<string, string> = {};
+        for (const k of ['gmail', 'drive', 'github'] as const) {
+          if (!proposal.optional.includes(k)) continue;
+          connectorAccounts[k] = connectorAccountId(k);
+          connectorAccountLabels[k] = connectorAccountDisplay(connectorAccounts[k]);
+        }
         const answer = await this.broker.open<ConsentDecision>(
           conversationId,
           'model-consent',
           {
+            connectorAccounts: connectorAccountLabels,
             providerName: proposal.providerName,
             model: proposal.model,
             origin: proposal.destination.origin,
@@ -2419,6 +2517,7 @@ export class RunManager {
               }
             : { outcome: 'deny' };
         const grant = gate.decide(proposal, decision);
+        if (grant) this.#connectorGrantAccounts.set(conversationId, connectorAccounts);
         if (!grant) return false;
         if (grant.remembered)
           await rememberedConsentStore()
@@ -2545,10 +2644,18 @@ export class RunManager {
         .find(proposal, options)
         .catch(() => null);
       if (remembered && gate.adopt(remembered)) return remembered;
+      const connectorAccounts: Record<string, string> = {};
+      const connectorAccountLabels: Record<string, string> = {};
+      for (const k of ['gmail', 'drive', 'github'] as const) {
+        if (!proposal.optional.includes(k)) continue;
+        connectorAccounts[k] = connectorAccountId(k);
+        connectorAccountLabels[k] = connectorAccountDisplay(connectorAccounts[k]);
+      }
       const answer = await this.broker.open<ConsentDecision>(
         conversationId,
         'model-consent',
         {
+          connectorAccounts: connectorAccountLabels,
           providerName: proposal.providerName,
           model: proposal.model,
           origin: proposal.destination.origin,
@@ -2573,6 +2680,7 @@ export class RunManager {
             }
           : { outcome: 'deny' };
       const grant = gate.decide(proposal, decision);
+      if (grant) this.#connectorGrantAccounts.set(conversationId, connectorAccounts);
       if (grant?.remembered) {
         // Persist before the run releases anything; if storage fails the
         // grant still covers this run and the next run simply asks again.

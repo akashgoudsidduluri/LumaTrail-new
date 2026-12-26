@@ -35,6 +35,7 @@ interface Write {
   version: number;
 }
 let writes: Write[] = [];
+let requests: string[] = [];
 let blobs = new Map<string, Record<string, unknown>>(); // `${email}|${category}` -> envelope
 let gate: { match: (url: string, method: string) => boolean; started: () => void; wait: Promise<void> } | null = null;
 
@@ -52,6 +53,7 @@ const emailForToken = (auth: string) => auth.replace('Bearer token-', '').replac
 
 async function fakeFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const method = init.method ?? 'GET';
+  requests.push(`${method} ${url}`);
   const headers = (init.headers ?? {}) as Record<string, string>;
   const email = headers.authorization ? emailForToken(headers.authorization) : '';
   const respond = (): Response => {
@@ -109,6 +111,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   writes = [];
+  requests = [];
   blobs = new Map();
   gate = null;
   for (const k of Object.keys(data)) delete data[k];
@@ -263,5 +266,65 @@ describe('account switch mid-sync (.25 C)', () => {
     hold.release();
     await expect(auth).rejects.toThrow(/stale|erased|changed|invalidated/i);
     expect(data).toEqual({});
+  });
+});
+
+describe('stale view revision (.27 P0: displayed A, session B)', () => {
+  it('stale revision rejected with zero requests/writes; matching revision accepted', async () => {
+    await signIn('a@example.com');
+    const viewA = await client.syncIdentityStatus();
+    expect(viewA).toMatchObject({ connected: true, authenticatedEmail: 'a@example.com' });
+    await signIn('b@example.com'); // second tab signs in as B
+    await setInstructions('synthetic local');
+    requests = [];
+    // The stale A view clicks Push/Pull/etc: every bound op refuses
+    // before collecting data or sending a request to B.
+    await expect(client.syncPush(PASS, viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncPull(PASS, viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncDeleteAccount(viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncChangePassword('synthetic-new-password', viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncRevokeOthers(viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncSessions(viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncCreateRecovery(PASS, viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncRecoverPassphrase('LT-XXXX', viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncQuarantineRestore(PW, viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncLogout(viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(
+      client.syncSetCategories({ vault: true, memory: true, settings: true, history: true }, viewA.revision),
+    ).rejects.toThrow(/stale view/);
+    expect(requests).toEqual([]); // zero requests reached any account
+    expect(writes).toEqual([]);
+    // B is still signed in, categories untouched by the stale view.
+    const cfg = await store.getSyncConfig();
+    expect(cfg.email).toBe('b@example.com');
+    expect(cfg.token).not.toBe('');
+    expect(cfg.categories).toEqual({ vault: false, memory: false, settings: true, history: false });
+    // The current view's revision is accepted and writes under B only.
+    const viewB = await client.syncIdentityStatus();
+    expect(viewB.revision).not.toBe(viewA.revision);
+    await client.syncPush(PASS, viewB.revision);
+    expect(writes).toEqual([{ email: 'b@example.com', category: 'settings', version: 1 }]);
+  });
+
+  it('same email on a different server is a different revision', async () => {
+    await signIn('a@example.com');
+    const viewA = await client.syncIdentityStatus();
+    await client.syncAuth('login', 'https://other.example.com', 'a@example.com', PW);
+    await store.setSyncConfig({ categories: { vault: false, memory: false, settings: true, history: false } });
+    requests = [];
+    await expect(client.syncPush(PASS, viewA.revision)).rejects.toThrow(/stale view/);
+    expect(requests).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+
+  it('logout elsewhere invalidates the old view; missing revision never matches', async () => {
+    await signIn('a@example.com');
+    const viewA = await client.syncIdentityStatus();
+    await client.syncLogout();
+    requests = [];
+    await expect(client.syncPush(PASS, viewA.revision)).rejects.toThrow(/stale view/);
+    await expect(client.syncPush(PASS, '')).rejects.toThrow(/stale view/);
+    expect(requests).toEqual([]);
+    expect(writes).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // The update from the previous version, in a real browser. The old version's storage, a made-up copy, is written into
 // chrome.storage.local, which is where an update to the same extension finds it, and the move runs as a worker start
 // runs it, twice. Then the panel's What's new card (the quick start hidden under it), Got it, and Settings → Data's
@@ -19,13 +20,25 @@ import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
 import { panel } from './panel-chat';
 
-const NB_KEYS = ['nb.providers', 'nb.keys', 'nb.settings', 'nb.siteRules', UPGRADE_KEY, WHATS_NEW_KEY];
-const CARD = "What's new in LumaTrail 0.3";
+const NB_KEYS = [
+  'nb.providers',
+  'nb.keys',
+  'nb.settings',
+  'nb.siteRules',
+  UPGRADE_KEY,
+  WHATS_NEW_KEY,
+  'lumatrail-account-card-dismissed',
+];
+const CARD = "What's new in LumaTrail 0.30";
 // The quick start's first fixed starter.
 const STARTER = 'Summarize this page';
 
+let optionsTabId = 0;
 const options = (op: string, extra: Record<string, unknown> = {}) =>
-  chrome.runtime.sendMessage({ nbTest: 'options', op, ...extra }) as Promise<{ ok: boolean; body?: string }>;
+  chrome.runtime.sendMessage({ nbTest: 'options', targetTabId: optionsTabId, op, ...extra }) as Promise<{
+    ok: boolean;
+    body?: string;
+  }>;
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 8000): Promise<T> {
   const end = Date.now() + timeoutMs;
@@ -52,6 +65,8 @@ defineCheck({
     try {
       await chrome.storage.local.remove(Object.keys(before));
       await chrome.storage.local.set(old);
+      // .29: the account-entry card would cover the What's-new card.
+      await chrome.storage.local.set({ 'lumatrail-account-card-dismissed': true });
       await upgradeFromOldVersion();
       const afterFirst = await chrome.storage.local.get(null);
       await upgradeFromOldVersion();
@@ -90,6 +105,7 @@ defineCheck({
 
       // Settings → Data.
       const page = await chrome.tabs.create({ url: chrome.runtime.getURL('/options.html#data'), active: true });
+      optionsTabId = page.id!;
       opened.push(page.id!);
       await waitForLoad(page.id!);
       const data = await until(
@@ -130,7 +146,8 @@ defineCheck({
         record?.favorites === 3 &&
         record.blockedSites === 3 &&
         shortcuts.includes('daily-news-digest') &&
-        !!card?.body?.includes('Your saved prompts are already there') &&
+        !!card?.body?.includes('Memory facts are separated per account') &&
+        !!card?.body?.includes('canceled watch can no longer be reported as created') &&
         !!card?.body?.includes('Legacy conversations are not supported') &&
         // The sites are moved, but the card does not speak of them.
         !card?.body?.includes('sites') &&

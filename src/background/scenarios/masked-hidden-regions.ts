@@ -74,7 +74,12 @@ defineScenario({
       `(() => { const r = document.getElementById('pay-frame').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`,
     );
     const shot = (await ctx.call('screenshot', {})) as Result<ScreenshotData>;
-    if (!shot.data) return outcome('an image', err(shot), false);
+    if (!shot.data)
+      return outcome(
+        'capture refused with zero image data (sensitive-view policy)',
+        err(shot),
+        shot.error?.code === 'CAPTURE_FAILED',
+      );
     const colours = await coloursIn(shot.data, { x: frame.x + 4, y: frame.y + 4, width: 240, height: 28 });
     return outcome('the frame’s card field is one flat colour in the image', `${colours} colours`, colours === 1);
   },

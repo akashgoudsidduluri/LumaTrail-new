@@ -30,6 +30,9 @@ interface DomState {
   dataRelayOpen: boolean | null;
   dataSyncTop: number | null;
   viewportHeight: number;
+  details?: Array<{ id: string; open: boolean; summary: string }>;
+  visibleButtons?: number;
+  visibleInputs?: number;
 }
 
 async function domState(tabId: number): Promise<DomState> {
@@ -58,21 +61,21 @@ defineCheck({
     const report: Record<string, unknown> = {};
     let optionsTabId: number | undefined;
     try {
-      const body = await untilBody(id, 'Login / Create account', 'account card');
+      const body = await untilBody(id, 'Local-only is the default', 'account card');
       report.cardVisible = true;
       report.googleButton = body.includes('Sign in with Google');
       report.emailButton =
         body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
       report.authOrderGoogleFirst =
-        body.indexOf('Sign in with Google') < body.lastIndexOf('Create account') &&
-        body.lastIndexOf('Forgot password') < body.lastIndexOf('Continue without account');
+        body.indexOf('Continue without account') < body.indexOf('Sign in with Google') &&
+        body.indexOf('Sign in with Google') < body.lastIndexOf('Create account');
       report.localSkip = body.includes('Continue without account');
       report.localModeWording = body.includes('works fully in local mode with no account');
-      report.hostedStagingWording = body.includes('configured sync server');
+      report.hostedStagingWording = body.includes('private staging') && body.includes('verified ownership is required');
       report.headerSignIn = body.includes('Sign in');
       const dom = await domState(id);
       report.advancedCollapsed = dom.detailsOpen.length > 0 && !dom.detailsOpen.some(Boolean);
-      report.continueLocallyPrimary = true; // order asserted via authOrderGoogleFirst (.25)
+      report.continueLocallyPrimary = body.indexOf('Continue without account') < body.indexOf('Sign in with Google');
       report.googleDisabledWithoutClientId = dom.googleDisabled === true;
       report.emailFieldsEnabledWithHostedDefault = dom.emailDisabled === false;
       report.disabledReasonShown = body.includes('Google needs your OAuth client ID');
@@ -82,13 +85,13 @@ defineCheck({
       await panel(id, 'click', { label: 'Continue without account' });
       await sleep(400);
       const after = (await panel(id, 'read')).body;
-      report.cardDismissed = !after.includes('Login / Create account');
+      report.cardDismissed = !after.includes('Local-only is the default');
       report.headerRemainsAfterSkip = after.includes('Sign in');
       const stored = await chrome.storage.local.get('lumatrail-account-card-dismissed');
       report.dismissPersisted = stored['lumatrail-account-card-dismissed'] === true;
 
       await panel(id, 'click', { label: 'Sign in' });
-      const reopened = await untilBody(id, 'Login / Create account', 'reopened card');
+      const reopened = await untilBody(id, 'Local-only is the default', 'reopened card');
       report.headerReopensCardInPanel = true;
       report.emailFormInline = reopened.includes('Login') && reopened.includes('Create account');
 
@@ -131,7 +134,7 @@ defineCheck({
       // Sign out: server unreachable (example.com) but local token
       // must clear and the header flips back to Sign in.
       await panel(id, 'click', { label: 'Sign out' });
-      const signedOut = await untilBody(id, 'Login / Create account', 'signed out view');
+      const signedOut = await untilBody(id, 'Local-only is the default', 'signed out view');
       report.signOutFlipsBack = signedOut.includes('Sign in');
       const cfg = (await chrome.storage.local.get('lt.sync.v1'))['lt.sync.v1'] as { token?: string } | undefined;
       report.signOutClearsToken = !cfg?.token;
@@ -149,8 +152,25 @@ defineCheck({
       report.dataDeepLinkLandsOnSync =
         optsDom.dataSyncTop !== null && optsDom.dataSyncTop >= -4 && optsDom.dataSyncTop < optsDom.viewportHeight;
       report.dataDeepLinkRelayCollapsed = optsDom.dataRelayOpen === false;
+      // .29 Data split: Watches/Connectors/Relay start collapsed, so the
+      // page opens with far fewer visible controls than the .27 count
+      // (41 buttons / 27 inputs all expanded).
+      const groups = Object.fromEntries((optsDom.details ?? []).map(d => [d.id, d.open]));
+      report.dataGroupsCollapsed =
+        groups['data-watches'] === false && groups['data-connectors'] === false && groups['data-relay'] === false;
+      report.dataVisibleButtons = optsDom.visibleButtons ?? -1;
+      report.dataVisibleInputs = optsDom.visibleInputs ?? -1;
+      report.dataDensityReduced = (optsDom.visibleButtons ?? 99) < 41 && (optsDom.visibleInputs ?? 99) < 27;
+      // Jump nav opens exactly the named group.
+      await chrome.runtime.sendMessage({ nbTest: 'options', op: 'click', label: 'Connectors' });
+      await sleep(500);
+      const afterJump = (await chrome.runtime.sendMessage({ nbTest: 'options', op: 'dom' })) as DomState;
+      const groupsAfter = Object.fromEntries((afterJump.details ?? []).map(d => [d.id, d.open]));
+      report.dataJumpOpensConnectors = groupsAfter['data-connectors'] === true && groupsAfter['data-watches'] === false;
 
-      const ok = Object.entries(report).every(([k, v]) => k === 'image' || v === true);
+      const ok = Object.entries(report).every(
+        ([k, v]) => k === 'image' || k === 'dataVisibleButtons' || k === 'dataVisibleInputs' || v === true,
+      );
       if (!ok) throw new Error(`account-entry failed: ${JSON.stringify({ ...report, image: undefined })}`);
       return report;
     } finally {

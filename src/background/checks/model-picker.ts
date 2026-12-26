@@ -5,11 +5,21 @@
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { FIXTURE_PROVIDER, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import {
+  approveConsentIfShown,
+  FIXTURE_PROVIDER,
+  panel,
+  scriptReplies,
+  seedFixtureModel,
+  waitForText,
+} from './panel-chat';
 
 const LLM = 'http://localhost:8787/__llm';
+let providersTabId = 0;
 const options = (op: string, extra: Record<string, unknown> = {}) =>
-  chrome.runtime.sendMessage({ nbTest: 'options', op, ...extra }) as Promise<{ ok: boolean }>;
+  chrome.runtime.sendMessage({ nbTest: 'options', targetTabId: providersTabId, op, ...extra }) as Promise<{
+    ok: boolean;
+  }>;
 const settings = async () =>
   (await chrome.storage.local.get('nb.settings'))['nb.settings'] as {
     reasoning: string;
@@ -119,6 +129,12 @@ defineCheck({
       // Escape stops a run when the focus is outside a menu, even with the + menu left open.
       await scriptReplies([{ text: 'Never shown.', delayMs: 4000 }]);
       await panel(id, 'type-send', { text: 'Long task' });
+      // .29: approve the consent card first; Escape must stop the run,
+      // not merely dismiss the card.
+      for (let i = 0; i < 30; i++) {
+        if (await approveConsentIfShown(id).catch(() => false)) break;
+        await sleep(150);
+      }
       await sleep(400);
       await panel(id, 'click', { label: 'Add' });
       await sleep(150);
@@ -153,6 +169,7 @@ defineCheck({
       active: true,
     });
     try {
+      providersTabId = providersTab.id!;
       await waitForLoad(providersTab.id!);
       await sleep(600);
       const defaultModel = (model: string) =>

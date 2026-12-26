@@ -2,6 +2,98 @@
 
 Apache-2.0; see LICENSE and NOTICE.
 
+## Codex .28 review P0 fixes (2026-12-26, build .30)
+- Memory isolation: long-term facts are partitioned per workspace
+  (local-only and each sync server+principal have separate stores).
+  List, prompt, edit, export, sync push and restore bind to the current
+  workspace; account B in the same profile sees zero of account A's
+  facts. Pre-.30 unlabeled facts are quarantined for explicit import or
+  discard — never silently shown to an account or deleted. List is
+  pure; pruning is serialized with an epoch check; drafts clear on any
+  generation/workspace change, including an empty-store wipe. Deleting
+  a sync account removes that workspace's local facts only.
+- False completion: unresolved operations bind tool + verb + canonical
+  subject/parameters, with durable receipts on the run record. A
+  canceled `watch.create` is not cleared by `watch.list`, a different
+  target, or a model success claim; only a matching successful retry
+  clears it. Partial outcomes replace model success prose with a
+  deterministic incomplete summary; watch creation reports "created,
+  first check pending" until a sample exists, and a scheduling failure
+  is an error, not a receipt. Same binding applies to save_file,
+  propose_memory, vault, calendar and connector tools.
+- Watch intent: "Watch prices for this item" is explicit intent;
+  "Do not create a price alert" and other negations are refused.
+- Variant-bound price: capacity/size tokens (256GB vs 128GB) must match
+  between heading and structured offer, or extraction abstains.
+- Connector consent names the connected account when known and refuses
+  dispatch if the account changed or cannot be verified since consent.
+- Modified-file notices added to the 13 upstream-derived source files
+  changed in .30 (Apache-2.0 §4(b)); CHANGES.md leads with .30.
+- Skipped compound calls (batch budget/steering/page-change) are recorded
+  canceled, so done(success) cannot claim a call that never ran.
+- Standalone /compact is cancellable: Stop aborts idle compaction and
+  reports "stopped, nothing changed", never Failed/context-overflow.
+- One CSV export policy: Markdown Save, table Copy and agent save_file
+  all neutralise spreadsheet-formula cells; preview shows saved bytes.
+- Packaging: Reader zip includes CHANGES.md, deterministic zip dates,
+  source zip verified, Reader/server versions bumped to 0.30.0,
+  root test:server/test:relay scripts, autorun without corepack.
+
+## Deferred .28 work (2026-12-26, build .29)
+- Two-tab memory + connector consent replayed on the built extension
+  (autorun check `two-tab-memory-consent`): stale editor after erase-all
+  in another tab restores zero facts; connector labels distinct,
+  run-only when checked, unchecked connector tools refused before any
+  provider read.
+- Compaction x20 suite: repeated cycles, silent/partial summary
+  streams, free-cap vs rate-limit vs credit classification, fallback
+  consent, no duplicate action after timeout. Stop during compaction
+  now writes no compaction entry/notices and partial summary text is
+  never stored.
+- Settings → Data split: Watches/Connectors/Phone relay start
+  collapsed behind labelled groups with a jump nav; Privacy, Sync,
+  legacy conversations and Delete everything stay visible. Success/
+  error notices are dismissible and clear when a new action starts.
+- SBOM/notices: `THIRD-PARTY-NOTICES.md` + `sbom.json` generated from
+  package.json/lockfile (direct runtime inventory, MIT/ISC texts,
+  Nanobrowser Apache provenance + modified-file notice, no AGPL),
+  shipped in agent/reader/source packages and verified in
+  verify-release.
+- CSV Save: quotes CR and neutralises spreadsheet formula cells.
+  Appearance/localization/upgrade/CSV/Escape checks re-run scripted
+  + unit (theme, locale consent labels).
+
+## Codex .25/.26 review P0 fixes + live fixes (2026-12-26, build .27)
+- P0 wrong-account sync: status issues an opaque session revision
+  bound to server + owner + session + categories; Settings/panel show
+  a read-only authenticated identity separate from editable sign-in
+  fields and send the displayed revision with push/pull, password,
+  recovery, delete-account, sessions/revoke, quarantine restore,
+  categories and setup saves. The worker rejects a stale view before
+  collecting data or sending any request (zero writes). Focus refresh
+  updates identity/server/categories; identity change clears
+  passphrases, recovery data, sessions and import previews.
+- P0 deleted alerts return: the wipe epoch is carried into the locked
+  inbox commit and checked after the wait; delete-everything holds
+  the notifications lock (data -> notifications order) across its
+  clear + verify. Mark-read/remove/clear are epoch-safe and cannot
+  recreate the inbox; a desktop popup created across a wipe is
+  removed again.
+- Watch product identity: structured offer names must substantially
+  match the heading (one shared brand word never binds), accessory
+  words (case/cover/strap/charger/...) must agree on both sides, and
+  a visible main-product price conflicting with the structured price
+  is uncertain — the ₹499 carry case no longer triggers a headphones
+  watch.
+- Model-call deadlines: every turn is bounded (240s default, slow
+  warning at 60s) and the compaction summary call is deadline-bound
+  (120s) even with no caller signal.
+- Live fixes: free-tier prompt-cap overflow recovery + 16k proactive
+  budget on free routes, older tool-result truncation, friendly
+  provider errors (no raw JSON/wallet), fallback eligibility on
+  cap/credit/rate-limit messages, explicit watch-intent guard, and
+  short whole-message memory evidence.
+
 ## Hosted staging default (2026-12-26, build .26)
 - Private staging LIVE: https://lumatrail-sync.onrender.com (Render
   free plan + Neon Postgres, restricted registration, owner

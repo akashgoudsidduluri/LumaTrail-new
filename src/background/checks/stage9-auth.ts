@@ -64,7 +64,8 @@ defineCheck({
       let r: { result?: { value?: string } } = {};
       try {
         r = (await chrome.debugger.sendCommand({ tabId: tab.id! }, 'Runtime.evaluate', {
-          expression: 'document.body.innerText + String.fromCharCode(10) + document.body.innerHTML',
+          expression:
+            'document.body.innerText + String.fromCharCode(10) + document.body.innerHTML + String.fromCharCode(10) + "CONTROLS:" + [...document.querySelectorAll("button,a,[role=button]")].map(e => e.innerText || e.getAttribute("aria-label") || "").join("|")',
           returnByValue: true,
         })) as { result?: { value?: string } };
         dom = String(r.result?.value ?? '');
@@ -74,7 +75,10 @@ defineCheck({
       report.optionsDomRead = dom.length > 0;
       report.passwordAbsentFromOptionsDom = !dom.includes(CANARY);
       report.usernameAbsentFromOptionsDom = !dom.includes('synthetic-user@example.test');
-      report.noRevealOrCopy = !/reveal|copy password|show password/i.test(dom);
+      // Interactive controls only (.28 D): explanatory copy may say
+      // "no reveal"; a reveal/copy/show-password control must not exist.
+      const controls = dom.split('CONTROLS:')[1] ?? '';
+      report.noRevealOrCopy = controls.length > 0 && !/reveal|copy password|show password/i.test(controls);
     } finally {
       await chrome.tabs.remove(tab.id!).catch(() => undefined);
       await eraseVault().catch(() => undefined);

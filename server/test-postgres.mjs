@@ -139,6 +139,10 @@ try {
     salt: b64(16),
     iv: b64(12),
   });
+  const denied = await req('PUT', '/v1/blobs/memory', { token: regA.body.token, body: env(1) });
+  check('unverified user denied', denied.status === 403 && denied.body.error === 'email-not-verified');
+  // Disposable local SQL fixture only, before exercising post-verification blob contracts.
+  await pool.query('UPDATE accounts SET email_verified=true WHERE email=$1 OR email=$2', [emailA, emailB]);
   const put1 = await req('PUT', '/v1/blobs/memory', { token: regA.body.token, body: env(1) });
   check('A put blob v1', put1.status === 200);
   const getB = await req('GET', '/v1/blobs/memory', { token: regB.body.token });

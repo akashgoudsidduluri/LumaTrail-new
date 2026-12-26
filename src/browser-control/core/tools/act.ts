@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Pointer actions: click, hover, scroll.
 // Pipeline: resolve and revalidate → actionability (all retries here) → dispatch once → receipt and page state.
 import { LayerError } from '../../protocol/errors';
@@ -77,67 +78,103 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
       await preflightNavigation(ctx, target.frame, target.objectId, 'activate', target.description);
       return { target, actionable };
     };
-    const prepared = await prepare(first);
-    // One approval is for one activation: a double or triple click on a sensitive target is refused before
-    // the user is asked, since the prompt would describe one click.
-    if ((args.count ?? 1) > 1 && ctx.session.confirmPolicy !== 'never') {
-      const judged = await classifyOn(ctx, {
-        mode: 'activate',
-        frame: first.frame,
-        objectId: first.objectId,
-        name: first.record.print.name,
-        shown: first.record.print.shown,
-        role: first.record.print.role,
-      });
-      if (judged.category) {
-        throw new LayerError(
-          'INVALID_ARGUMENT',
-          `${first.description} is a ${judged.category} action (${judged.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
-        );
-      }
-    }
-    // The confirmation gate runs after actionability; an approval revalidates and re-checks the target.
-    const { state, gate } = await gateTarget(
-      ctx,
-      prepared,
-      { action: 'click', mode: 'activate', intent: args.intent },
-      prepare,
-    );
-    const { target, actionable } = state;
+    // Detached-target retry (.30 P1): a timer re-render can replace the
+    // node between resolve and dispatch. Retry (bounded, 3 attempts),
+    // re-resolving with
+    // unique unchanged identity, only when nothing was dispatched:
+    // prepare-phase detachment, or a dispatch-guard refusal with
+    // delivered === false and no user prompt consumed. A gate-phase
+    // TARGET_CHANGED (site/identity changed while the user decided) is
+    // terminal and surfaces as itself. Never replay a delivered click.
+    let current = first;
     try {
-      checkCancelled(ctx);
-      // The page may have changed what the target does between the check above and the gate's own classification.
-      if ((args.count ?? 1) > 1 && gate.category) {
-        throw new LayerError(
-          'INVALID_ARGUMENT',
-          `${target.description} is a ${gate.category} action (${gate.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
-        );
+      for (let attempt = 0; ; attempt++) {
+        let phase: 'prepare' | 'gate' | 'dispatch' = 'prepare';
+        let gate: GateResult | undefined;
+        let state: Awaited<ReturnType<typeof prepare>> | undefined;
+        try {
+          const prepared = await prepare(current);
+          // One approval is for one activation: a double or triple click on a sensitive target is refused before
+          // the user is asked, since the prompt would describe one click.
+          if ((args.count ?? 1) > 1 && ctx.session.confirmPolicy !== 'never') {
+            const judged = await classifyOn(ctx, {
+              mode: 'activate',
+              frame: current.frame,
+              objectId: current.objectId,
+              name: current.record.print.name,
+              shown: current.record.print.shown,
+              role: current.record.print.role,
+            });
+            if (judged.category) {
+              throw new LayerError(
+                'INVALID_ARGUMENT',
+                `${current.description} is a ${judged.category} action (${judged.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
+              );
+            }
+          }
+          // The confirmation gate runs after actionability; an approval revalidates and re-checks the target.
+          phase = 'gate';
+          ({ state, gate } = await gateTarget(
+            ctx,
+            prepared,
+            { action: 'click', mode: 'activate', intent: args.intent },
+            prepare,
+          ));
+          phase = 'dispatch';
+          const { target, actionable } = state;
+          try {
+            checkCancelled(ctx);
+            // The page may have changed what the target does between the check above and the gate's own classification.
+            if ((args.count ?? 1) > 1 && gate.category) {
+              throw new LayerError(
+                'INVALID_ARGUMENT',
+                `${target.description} is a ${gate.category} action (${gate.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
+              );
+            }
+            const { outcome, evidence } = await withEvidence(ctx, target, args.expect, {}, () =>
+              dispatchClick(ctx, target, actionable.point, {
+                button: args.button,
+                count: args.count,
+                modifiers: args.modifiers,
+                gate: gate!,
+              }),
+            );
+            const receipt: ActionReceipt = {
+              action: 'click',
+              target: `[${target.record.ref}] ${target.description}`,
+              mechanism: 'pointer',
+              dispatched: outcome.dispatched,
+              reachedTarget: outcome.reachedTarget,
+              effect: evidence.effect,
+              postcondition: evidence.postcondition,
+              navigation: evidence.navigation,
+              newTab: evidence.newTab,
+              ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
+              ...(actionable.recovery ? { recovery: actionable.recovery } : {}),
+              ...sensitivity(gate),
+            };
+            return withPageState(ctx, args.observe, { receipt, data: { point: actionable.point } });
+          } finally {
+            if (target !== first && target !== current) await releaseTarget(ctx, target);
+          }
+        } catch (error) {
+          const retryable =
+            attempt < 1 &&
+            error instanceof LayerError &&
+            ['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code) &&
+            error.delivered === false &&
+            (phase === 'prepare' || (phase === 'dispatch' && gate !== undefined && !gate.prompted));
+          if (!retryable) throw error;
+          if (current !== first) await releaseTarget(ctx, current);
+          try {
+            current = await resolveTarget(ctx, args.target);
+          } catch {
+            throw error;
+          }
+        }
       }
-      const { outcome, evidence } = await withEvidence(ctx, target, args.expect, {}, () =>
-        dispatchClick(ctx, target, actionable.point, {
-          button: args.button,
-          count: args.count,
-          modifiers: args.modifiers,
-          gate,
-        }),
-      );
-      const receipt: ActionReceipt = {
-        action: 'click',
-        target: `[${target.record.ref}] ${target.description}`,
-        mechanism: 'pointer',
-        dispatched: outcome.dispatched,
-        reachedTarget: outcome.reachedTarget,
-        effect: evidence.effect,
-        postcondition: evidence.postcondition,
-        navigation: evidence.navigation,
-        newTab: evidence.newTab,
-        ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
-        ...(actionable.recovery ? { recovery: actionable.recovery } : {}),
-        ...sensitivity(gate),
-      };
-      return withPageState(ctx, args.observe, { receipt, data: { point: actionable.point } });
     } finally {
-      if (target !== first) await releaseTarget(ctx, target);
+      if (current !== first) await releaseTarget(ctx, current);
     }
   });
 }

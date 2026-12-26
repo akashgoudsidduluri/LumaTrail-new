@@ -54,3 +54,25 @@ export function checkSave(args: Record<string, unknown>): SaveCheck {
   if (bytes > MAX_SAVE) return { ok: false, reason: 'the file is larger than 5 MB.' };
   return { ok: true, filename: raw, mimeType, bytes };
 }
+
+/**
+ * One export policy (.30, Codex .29): agent-saved CSV gets the same
+ * formula neutralisation as Markdown Save/Copy. Cells led by = + - @
+ * tab/CR (plain numbers excepted) are prefixed with a quote so opening
+ * the file cannot run a spreadsheet formula from page/model text.
+ */
+export function sanitizeCsvContent(content: string): string {
+  return content
+    .split('\n')
+    .map(line =>
+      line
+        .split(',')
+        .map(cell => {
+          const bare = cell.replace(/^"(.*)"$/, '$1');
+          const formula = /^[=+\-@\t\r]/.test(bare) && !/^-?\d+(\.\d+)?$/.test(bare.trim());
+          return formula ? `'${cell}` : cell;
+        })
+        .join(','),
+    )
+    .join('\n');
+}

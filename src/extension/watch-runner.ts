@@ -183,11 +183,22 @@ async function syncWatchAlarmsLocked(
       keep.add(name);
       // One-shot at the stored time; overdue catches up at now. Repeated
       // syncs never push a future check later (no delayInMinutes).
-      await chrome.alarms
-        ?.create(name, { when: Math.max(Math.min(watch.nextRunAt ?? now, watch.expiresAt), now) })
-        .catch(() => undefined);
+      try {
+        if (!chrome.alarms?.create) throw new Error('chrome.alarms unavailable');
+        await chrome.alarms.create(name, { when: Math.max(Math.min(watch.nextRunAt ?? now, watch.expiresAt), now) });
+        if (watch.schedulingError) {
+          watch.schedulingError = undefined;
+          changed = true;
+        }
+      } catch (error) {
+        // Alarm failure is persisted on the watch and shown, not swallowed.
+        watch.schedulingError = `Scheduling failed: ${error instanceof Error ? error.message : String(error)} — checks will not run until this is fixed; reopen Settings or recreate the watch.`;
+        changed = true;
+        console.error('[watches] alarm scheduling failed', watch.id, error);
+      }
     }
   }
+  if (changed) await persistWatches(epoch, watches);
   if (!wipeEpochCurrent(epoch)) return watches;
   await clearWatchAlarms(keep);
   for (const { watch, notice } of terminalAlerts) await raiseAlerts(epoch, watch, [notice]);

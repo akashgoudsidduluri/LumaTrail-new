@@ -8,7 +8,7 @@ import { blobUrl } from '@src/extension/downloads';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 async function finish(id: number): Promise<chrome.downloads.DownloadItem | undefined> {
   for (let i = 0; i < 300; i++) {
@@ -96,7 +96,9 @@ defineCheck({
       await scriptReplies([save('nb-check-prices.csv'), { text: 'Saved the prices.' }]);
       await panel(id, 'type-send', { text: 'Save the prices as CSV' });
       let card = '';
-      for (let i = 0; i < 40 && !card.includes('Save this file?'); i++) {
+      for (let i = 0; i < 60 && !card.includes('Save this file?'); i++) {
+        // .29: model-consent card precedes the Save card on a fresh profile.
+        await approveConsentIfShown(id).catch(() => false);
         await sleep(150);
         card = (await panel(id, 'read')).body;
       }

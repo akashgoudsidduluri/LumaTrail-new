@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Sync client: push/pull ciphertext envelopes. Sync passphrase never
 // leaves this device; account password is auth only.
 //
@@ -19,6 +20,13 @@
 //   or wipe. A late response for account A is rejected after switching
 //   to B; a push already dispatched to A only ever advances A's cursor
 //   partition.
+// - Session revision (.27 P0): status issues an opaque revision bound
+//   to server + owner + session token + categories. Every account
+//   operation from a view carries the revision that view displayed when
+//   the user decided; the worker recomputes it from the CURRENT config
+//   and rejects a stale view before collecting data or sending any
+//   request. A Settings tab still showing account A after another tab
+//   signed in as B can therefore never push/pull/delete under B.
 // - Server responses are size-capped while streaming (reader cancelled
 //   at the cap, never buffered whole first) and schema-validated before
 //   use; pulled envelopes must match the requested category and their
@@ -38,11 +46,14 @@ import {
   collectCategory,
   commitSyncCursor,
   getSyncConfig,
+  memoryWorkspaceFor,
+  memoryWorkspaceForOwner,
   setSyncConfig,
   syncOwnerKey,
   previewHistoryImport,
   validateCategoryPlaintext,
 } from '@src/store/sync';
+import { removeMemoryWorkspaceFacts } from '@src/store/long-term-memory';
 import {
   assertIdentityEpoch,
   assertWipeEpoch,
@@ -159,6 +170,52 @@ async function captureIdentity(): Promise<SyncIdentity> {
     wipeEpoch: currentWipeEpoch(),
     identityEpoch: currentIdentityEpoch(),
   };
+}
+
+/**
+ * Opaque worker-issued revision of the authenticated identity a view
+ * is showing: hash of server + owner + session token + categories.
+ * The token itself never leaves the worker; any sign-in, sign-out,
+ * server change or category change yields a different revision.
+ */
+async function revisionOf(id: Pick<SyncIdentity, 'serverUrl' | 'email' | 'token' | 'categories'>): Promise<string> {
+  const material = JSON.stringify([id.serverUrl, id.email, id.token, id.categories]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  return [...new Uint8Array(digest)]
+    .slice(0, 16)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** Current identity + revision for the status reply a view renders. */
+export async function syncIdentityStatus(): Promise<{
+  revision: string;
+  connected: boolean;
+  authenticatedEmail: string;
+  authenticatedServerUrl: string;
+}> {
+  const id = await captureIdentity();
+  return {
+    revision: await revisionOf(id),
+    connected: !!id.token,
+    authenticatedEmail: id.token ? id.email : '',
+    authenticatedServerUrl: id.token ? id.serverUrl : '',
+  };
+}
+
+/**
+ * Reject a stale view before anything is collected or sent. `expected`
+ * is the revision the deciding view displayed; undefined is only for
+ * internal callers with no view (the worker dispatch always passes the
+ * view's revision, '' when the view sent none, which never matches).
+ */
+async function assertExpectedRevision(id: SyncIdentity, expected: string | undefined, what: string): Promise<void> {
+  if (expected === undefined) return;
+  if (expected !== (await revisionOf(id)))
+    throw new Error(
+      `${what}: the sync account changed since this view loaded — stale view, nothing was sent or applied. ` +
+        'The view has been refreshed to the current account; check it and retry.',
+    );
 }
 
 /**
@@ -285,14 +342,15 @@ export async function syncAuth(
   await persistSession(base, accountEmail, j, epochs);
 }
 
-export async function syncPush(passphrase: string): Promise<string[]> {
+export async function syncPush(passphrase: string, expectedRevision?: string): Promise<string[]> {
   checkedPassphrase(passphrase);
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Push');
   const done: string[] = [];
   for (const category of SYNC_CATEGORIES) {
     if (!id.categories[category]) continue;
     const version = (id.versions[category] ?? 0) + 1;
-    const collected = await collectCategory(category);
+    const collected = await collectCategory(category, memoryWorkspaceForOwner(id.serverUrl, id.email));
     if (!collected) {
       done.push(
         `${category} skipped (no vault exists yet — create one in Settings → Memory → Vault, or turn vault sync off)`,
@@ -334,9 +392,10 @@ export async function syncPush(passphrase: string): Promise<string[]> {
   return done;
 }
 
-export async function syncPull(passphrase: string): Promise<string[]> {
+export async function syncPull(passphrase: string, expectedRevision?: string): Promise<string[]> {
   checkedPassphrase(passphrase);
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Pull');
   const done: string[] = [];
   for (const category of SYNC_CATEGORIES) {
     if (!id.categories[category]) continue;
@@ -369,7 +428,7 @@ export async function syncPull(passphrase: string): Promise<string[]> {
     // final identity check inside the lock is the linearization point.
     const summary = await withDataLock(async () => {
       await assertIdentity(id);
-      const applied = await applyCategory(category, plaintext); // schema/allowlist inside
+      const applied = await applyCategory(category, plaintext, memoryWorkspaceForOwner(id.serverUrl, id.email)); // schema/allowlist inside
       await commitSyncCursor(id.serverUrl, id.email, category, env.version);
       return applied;
     });
@@ -379,9 +438,10 @@ export async function syncPull(passphrase: string): Promise<string[]> {
   return done;
 }
 
-export async function syncDeleteCategory(category: SyncCategory): Promise<void> {
+export async function syncDeleteCategory(category: SyncCategory, expectedRevision?: string): Promise<void> {
   if (!SYNC_CATEGORIES.includes(category)) throw new Error(`Unknown sync category ${String(category)}`);
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Delete category');
   const version = (id.versions[category] ?? 0) + 1;
   const res = await apiForIdentity(
     id,
@@ -411,7 +471,7 @@ export async function exportBackup(passphrase: string): Promise<{ text: string; 
   const done: string[] = [];
   for (const category of SYNC_CATEGORIES) {
     if (!config.categories[category]) continue;
-    const collected = await collectCategory(category);
+    const collected = await collectCategory(category, memoryWorkspaceFor(config));
     if (!collected) {
       done.push(`${category} skipped (no vault exists yet)`);
       continue;
@@ -458,7 +518,7 @@ export async function importBackup(text: string, passphrase: string): Promise<st
     // serialized against the erase clear on the data lock.
     const summary = await withDataLock(async () => {
       assertWipeEpoch(wipeEpoch, 'Backup import');
-      return applyCategory(category, plaintext);
+      return applyCategory(category, plaintext, memoryWorkspaceFor(config));
     });
     done.push(`${category} (${summary})`);
   }
@@ -645,8 +705,9 @@ export interface SyncSession {
   expiresAt: number;
   current: boolean;
 }
-export async function syncSessions(): Promise<SyncSession[]> {
+export async function syncSessions(expectedRevision?: string): Promise<SyncSession[]> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Sessions');
   const res = await apiForIdentity(id, '/v1/sessions');
   const j = await readJson(res);
   if (!res.ok) throw new Error(serverError(j, `Sessions failed (${res.status})`));
@@ -665,23 +726,26 @@ export async function syncSessions(): Promise<SyncSession[]> {
     }))
     .filter(s => s.id);
 }
-export async function syncRevokeSession(sessionId: string): Promise<void> {
+export async function syncRevokeSession(sessionId: string, expectedRevision?: string): Promise<void> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new Error('Invalid session id');
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Revoke session');
   const res = await apiForIdentity(id, `/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(`Revoke failed (${res.status})`);
   await assertIdentity(id);
 }
-export async function syncRevokeOthers(): Promise<number> {
+export async function syncRevokeOthers(expectedRevision?: string): Promise<number> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Revoke other devices');
   const res = await apiForIdentity(id, '/v1/sessions/revoke-others', { method: 'POST', body: '{}' });
   const j = await readJson(res);
   if (!res.ok) throw new Error(serverError(j, `Revoke others failed (${res.status})`));
   await assertIdentity(id);
   return typeof j.revoked === 'number' && Number.isInteger(j.revoked) && j.revoked >= 0 ? j.revoked : 0;
 }
-export async function syncLogout(): Promise<void> {
+export async function syncLogout(expectedRevision?: string): Promise<void> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Logout');
   // Invalidate pending sync work first; the logout request itself uses
   // the captured base+token, and the local clear only touches the
   // session if it is still the captured one (a late logout must never
@@ -702,9 +766,10 @@ export async function syncLogout(): Promise<void> {
 
 /** Create a recovery key, wrap the sync passphrase, upload only the wrap.
  *  The key is returned once for the user to store offline. */
-export async function syncCreateRecovery(passphrase: string): Promise<string> {
+export async function syncCreateRecovery(passphrase: string, expectedRevision?: string): Promise<string> {
   checkedPassphrase(passphrase);
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Recovery key');
   const recoveryKey = generateRecoveryKey();
   const wrap = await wrapSyncPassphrase(passphrase, recoveryKey);
   const res = await apiForIdentity(id, '/v1/recovery-wrap', { method: 'PUT', body: JSON.stringify(wrap) });
@@ -712,9 +777,10 @@ export async function syncCreateRecovery(passphrase: string): Promise<string> {
   await assertIdentity(id);
   return recoveryKey;
 }
-export async function syncRecoverPassphrase(recoveryKey: string): Promise<string> {
+export async function syncRecoverPassphrase(recoveryKey: string, expectedRevision?: string): Promise<string> {
   if (typeof recoveryKey !== 'string' || recoveryKey.length > 256) throw new Error('Recovery key looks incomplete');
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Recover passphrase');
   const res = await apiForIdentity(id, '/v1/recovery-wrap');
   if (res.status === 404) throw new Error('No recovery wrap on this account');
   if (!res.ok) throw new Error(`Recovery download failed (${res.status}) — sign in first`);
@@ -723,8 +789,9 @@ export async function syncRecoverPassphrase(recoveryKey: string): Promise<string
   return unwrapSyncPassphrase(wrap, recoveryKey);
 }
 
-export async function syncDeleteAccount(): Promise<void> {
+export async function syncDeleteAccount(expectedRevision?: string): Promise<void> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Delete account');
   await assertIdentity(id);
   bumpIdentityEpoch(); // pending work for this account is invalidated now
   const res = await api(
@@ -742,6 +809,9 @@ export async function syncDeleteAccount(): Promise<void> {
     // account starts at version 1 and must not inherit a stale cursor.
     const cursors = { ...config.cursors };
     delete cursors[syncOwnerKey(id.serverUrl, id.email)];
+    // .30 P0-1: the deleted account's local facts go with it; other
+    // workspaces (local-only, other accounts) are untouched.
+    await removeMemoryWorkspaceFacts(memoryWorkspaceForOwner(id.serverUrl, id.email));
     await setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '', email: '', versions: {}, cursors });
   });
 }
@@ -752,8 +822,9 @@ export interface AccountStatus {
   quarantine: { quarantined: boolean; blobs?: number; recovery?: boolean; quarantinedAt?: number; expiresAt?: number };
 }
 /** Verified + quarantine status for the signed-in account (.25 F). */
-export async function syncAccountStatus(): Promise<AccountStatus> {
+export async function syncAccountStatus(expectedRevision?: string): Promise<AccountStatus> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Account status');
   const res = await apiForIdentity(id, '/v1/account');
   const j = await readJson(res);
   if (!res.ok) throw new Error(serverError(j, `Account status failed (${res.status})`));
@@ -772,8 +843,9 @@ export async function syncAccountStatus(): Promise<AccountStatus> {
   };
 }
 /** Restore quarantined pre-claim data with the OLD account password. */
-export async function syncQuarantineRestore(password: string): Promise<number> {
+export async function syncQuarantineRestore(password: string, expectedRevision?: string): Promise<number> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Quarantine restore');
   const res = await apiForIdentity(id, '/v1/account/quarantine/restore', {
     method: 'POST',
     body: JSON.stringify({ password }),
@@ -795,8 +867,9 @@ export async function syncForgotPassword(serverUrl: string, email: string): Prom
   const j = await readJson(res);
   if (!res.ok) throw new Error(serverError(j, `Forgot password failed (${res.status})`));
 }
-export async function syncChangePassword(newPassword: string): Promise<number> {
+export async function syncChangePassword(newPassword: string, expectedRevision?: string): Promise<number> {
   const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Change password');
   const res = await apiForIdentity(id, '/v1/account/password', {
     method: 'POST',
     body: JSON.stringify({ newPassword }),
@@ -805,4 +878,29 @@ export async function syncChangePassword(newPassword: string): Promise<number> {
   if (!res.ok) throw new Error(serverError(j, `Password change failed (${res.status})`));
   await assertIdentity(id);
   return typeof j.revokedOtherSessions === 'number' ? j.revokedOtherSessions : 0;
+}
+
+/** Category opt-ins from a view, bound to the revision it displayed:
+ *  a stale tab must not change the current account's categories. */
+export async function syncSetCategories(
+  categories: Record<SyncCategory, boolean>,
+  expectedRevision?: string,
+): Promise<void> {
+  const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Sync categories');
+  await setSyncConfig({ categories });
+}
+
+/** Save server/Google setup from a view, revision-bound like the rest:
+ *  a stale tab must not relabel the current session's server. */
+export async function syncSaveGoogleSetup(
+  serverUrl: string,
+  clientId: string,
+  expectedRevision?: string,
+): Promise<void> {
+  const check = validateSyncServerUrl(serverUrl);
+  if (!check.ok) throw new Error(check.error);
+  const id = await captureIdentity();
+  await assertExpectedRevision(id, expectedRevision, 'Save setup');
+  await setSyncConfig({ serverUrl: check.url, googleClientId: clientId.trim() });
 }

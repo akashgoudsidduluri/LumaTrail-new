@@ -90,3 +90,19 @@ export function isOriginRefused(error: unknown): boolean {
   if (unwrapped instanceof TypeError) return true;
   return getApiCallStatusCode(unwrapped) === 403;
 }
+
+/** Friendly, actionable provider failure text; raw JSON/URLs/wallet addresses never reach the user. */
+export function friendlyProviderError(error: unknown): string | null {
+  const text = errorText(error);
+  const status = getApiCallStatusCode(error);
+  if (/err_free_prompt_cap|free_rate_limited|longer than the free tier allows/i.test(text))
+    return 'This free model refused the request size (free prompt cap). Context was shortened where possible; switch to a larger/local model or add credits, then say "continue" — your progress is kept.';
+  if (
+    status === 402 ||
+    /out of .*credits|insufficient.*(credits|deposits|funds|balance)|insufficient_deposits/i.test(text)
+  )
+    return 'This model provider is out of credits. Switch to a free/local model or add credits, then say "continue" — your progress is kept.';
+  if (status === 429 || /rate limit/i.test(text))
+    return 'Rate limit reached on this model. Wait a bit, switch model, or say "continue" to retry — your progress is kept.';
+  return null;
+}

@@ -1500,7 +1500,9 @@ export const server = createServer(async (req, res) => {
       if (req.method === 'PUT') {
         if (!validEnvelope(body, category)) return json(res, 400, { error: 'invalid ciphertext envelope' });
         const existing = await store.blob(accountId, category);
-        const gate = await uploadGate(!!existing || (await store.listBlobs(accountId)).length > 0);
+        // .28 C: grandfathering is same-category only — a legacy blob in
+        // one category never authorizes a first upload in a new category.
+        const gate = await uploadGate(!!existing);
         if (gate) return json(res, 403, gate);
         const ifMatch = Number(req.headers['if-match'] ?? NaN);
         if (existing && body.version <= existing.version)

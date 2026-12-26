@@ -206,14 +206,23 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
       // An empty reply (aborted before any text) is not sent: providers refuse empty assistant messages.
       if (content.length) push({ role: 'assistant', content } as ModelMessage);
     } else {
+      const entryIndex = entries.indexOf(e);
+      const recent = entryIndex >= entries.length - 6;
       const content: ToolPart[] = m.parts
         .filter((p): p is Extract<MessagePart, { type: 'tool-result' }> => p.type === 'tool-result')
-        .map(p => ({
-          type: 'tool-result',
-          toolCallId: p.toolCallId,
-          toolName: p.toolName,
-          output: p.isError ? { type: 'error-text', value: p.text } : { type: 'text', value: p.text },
-        }));
+        .map(p => {
+          // Cap read_more/page accumulation: older large results keep head+tail only.
+          const value =
+            !recent && p.text.length > 6000
+              ? `${p.text.slice(0, 3000)}\n[older tool result truncated to fit context budget: ${p.text.length} chars]\n${p.text.slice(-1500)}`
+              : p.text;
+          return {
+            type: 'tool-result' as const,
+            toolCallId: p.toolCallId,
+            toolName: p.toolName,
+            output: p.isError ? { type: 'error-text' as const, value } : { type: 'text' as const, value },
+          };
+        });
       if (content.length) push({ role: 'tool', content } as ModelMessage);
       images.push(
         ...userParts(

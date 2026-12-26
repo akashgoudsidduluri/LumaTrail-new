@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Resolve and revalidate a target at action time: a few CDP calls, never a snapshot.
 import { LayerError } from '../../protocol/errors';
 import type { Target } from '../../protocol/schemas';
@@ -142,32 +143,45 @@ export async function resolveTarget(
   try {
     return await resolveRecord(ctx, record, via);
   } catch (error) {
-    // One-shot re-resolve: a timer row re-rendered and replaced the node. Same role + stable (volatile-stripped)
-    // label + same nth among matches, from a fresh observation the session is shown. Anything else fails closed.
+    // Bounded re-resolve (.30 P1): a timer row re-renders and replaces
+    // the node, possibly again while we re-observe. Same role + stable
+    // (volatile-stripped) label + same nth among matches, unique, from a
+    // fresh observation the session is shown; anything else fails
+    // closed. All of this is before dispatch — nothing was sent.
     if (via !== 'ref' || !(error instanceof LayerError) || !['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code))
       throw error;
-    const fresh = await observeTab(ctx).catch(() => null);
-    if (!fresh) throw error;
-    const wantRole = record.print.role.toLowerCase();
-    const wantName = stripVolatile(record.print.name);
-    const matches: ONode[] = [];
-    walk(fresh.tree, n => {
-      if (
-        n.ref &&
-        n.frameId === record.frameId &&
-        n.rawRole.toLowerCase() === wantRole &&
-        stripVolatile(n.rawName ?? n.name) === wantName
-      )
-        matches.push(n);
-    });
-    const pick =
-      record.print.nth !== null && matches.length > 1
-        ? matches[record.print.nth]
-        : matches.length === 1
-          ? matches[0]
-          : undefined;
-    if (!pick?.ref || pick.backendNodeId === record.backendNodeId) throw error;
-    return resolveRecord(ctx, asShown(ctx, fresh, pick.ref), via);
+    let lastError: unknown = error;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const fresh = await observeTab(ctx).catch(() => null);
+      if (!fresh) throw lastError;
+      const wantRole = record.print.role.toLowerCase();
+      const wantName = stripVolatile(record.print.name);
+      const matches: ONode[] = [];
+      walk(fresh.tree, n => {
+        if (
+          n.ref &&
+          n.frameId === record.frameId &&
+          n.rawRole.toLowerCase() === wantRole &&
+          stripVolatile(n.rawName ?? n.name) === wantName
+        )
+          matches.push(n);
+      });
+      const pick =
+        record.print.nth !== null && matches.length > 1
+          ? matches[record.print.nth]
+          : matches.length === 1
+            ? matches[0]
+            : undefined;
+      if (!pick?.ref || pick.backendNodeId === record.backendNodeId) throw lastError;
+      try {
+        return await resolveRecord(ctx, asShown(ctx, fresh, pick.ref), via);
+      } catch (retryError) {
+        if (!(retryError instanceof LayerError) || !['NODE_DETACHED', 'TARGET_CHANGED'].includes(retryError.code))
+          throw retryError;
+        lastError = retryError;
+      }
+    }
+    throw lastError;
   }
 }
 

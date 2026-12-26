@@ -14,6 +14,7 @@ import {
   DATA_REQUEST,
   SYNC_REQUEST,
   RELAY_REQUEST,
+  MEMORY_REQUEST,
   VAULT_REQUEST,
   WATCH_REQUEST,
 } from '@src/ui/protocol';
@@ -43,14 +44,18 @@ import {
   syncRecoverPassphrase,
   syncRevokeOthers,
   syncRevokeSession,
+  syncIdentityStatus,
+  syncSaveGoogleSetup,
   syncSessions,
+  syncSetCategories,
 } from './sync-client';
-import { getSyncConfig, setSyncConfig } from '@src/store/sync';
-import { validateSyncServerUrl } from '@src/lumatrail/sync-config';
+import { getSyncConfig } from '@src/store/sync';
 import { handleWatchRequest, listenForWatchAlarms } from './watch-runner';
 import type { WatchRequestMessage } from './watch-runner';
 import { syncRelayClient } from './relay-client';
 import { handleVaultRequest } from './vault-request';
+import { handleMemoryRequest } from './memory-request';
+import type { MemoryRequestMessage } from './memory-request';
 import type { VaultRequestMessage } from './vault-request';
 import { currentWipeEpoch } from '@src/store/generation';
 
@@ -129,17 +134,25 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
     id?: string;
     recoveryKey?: string;
     confirmPurge?: boolean;
+    revision?: string;
   };
   if (m?.type !== SYNC_REQUEST || sender.id !== chrome.runtime.id) return;
   const done = (async () => {
     switch (m.op) {
       case 'status': {
         const c = await getSyncConfig();
+        const identity = await syncIdentityStatus();
         return {
           ok: true,
           serverUrl: c.serverUrl,
           email: c.email,
-          connected: !!c.token,
+          // Read-only authenticated identity + its revision (.27 P0):
+          // views display these, never the editable fields, and send
+          // the revision back with every account operation.
+          authenticatedEmail: identity.authenticatedEmail,
+          authenticatedServerUrl: identity.authenticatedServerUrl,
+          revision: identity.revision,
+          connected: identity.connected,
           categories: c.categories,
           versions: c.versions,
           googleClientId: c.googleClientId,
@@ -148,12 +161,9 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
       }
       case 'methods':
         return { ok: true, methods: await syncAuthMethods(m.serverUrl ?? '') };
-      case 'save-google-setup': {
-        const check = validateSyncServerUrl(m.serverUrl ?? '');
-        if (!check.ok) throw new Error(check.error);
-        await setSyncConfig({ serverUrl: check.url, googleClientId: (m.clientId ?? '').trim() });
+      case 'save-google-setup':
+        await syncSaveGoogleSetup(m.serverUrl ?? '', m.clientId ?? '', m.revision ?? '');
         return { ok: true };
-      }
       case 'google-login': {
         const epoch = currentWipeEpoch();
         try {
@@ -204,35 +214,35 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
         }
       }
       case 'sessions':
-        return { ok: true, sessions: await syncSessions() };
+        return { ok: true, sessions: await syncSessions(m.revision ?? '') };
       case 'revoke-session':
-        await syncRevokeSession(m.id ?? '');
+        await syncRevokeSession(m.id ?? '', m.revision ?? '');
         return { ok: true };
       case 'revoke-others':
-        return { ok: true, revoked: await syncRevokeOthers() };
+        return { ok: true, revoked: await syncRevokeOthers(m.revision ?? '') };
       case 'logout':
-        await syncLogout();
+        await syncLogout(m.revision ?? '');
         return { ok: true, connected: false };
       case 'delete-account':
-        await syncDeleteAccount();
+        await syncDeleteAccount(m.revision ?? '');
         return { ok: true, connected: false };
       case 'recovery-create':
-        return { ok: true, recoveryKey: await syncCreateRecovery(m.passphrase ?? '') };
+        return { ok: true, recoveryKey: await syncCreateRecovery(m.passphrase ?? '', m.revision ?? '') };
       case 'recovery-restore':
-        return { ok: true, passphrase: await syncRecoverPassphrase(m.recoveryKey ?? '') };
+        return { ok: true, passphrase: await syncRecoverPassphrase(m.recoveryKey ?? '', m.revision ?? '') };
       case 'categories':
-        await setSyncConfig({ categories: m.categories });
+        await syncSetCategories(m.categories as never, m.revision ?? '');
         return { ok: true };
       case 'register':
       case 'login':
         await syncAuth(m.op, m.serverUrl ?? '', m.email ?? '', m.password ?? '');
         return { ok: true, email: m.email ?? '', connected: true };
       case 'push':
-        return { ok: true, done: await syncPush(m.passphrase ?? '') };
+        return { ok: true, done: await syncPush(m.passphrase ?? '', m.revision ?? '') };
       case 'pull':
-        return { ok: true, done: await syncPull(m.passphrase ?? '') };
+        return { ok: true, done: await syncPull(m.passphrase ?? '', m.revision ?? '') };
       case 'delete-category':
-        await syncDeleteCategory(m.category as never);
+        await syncDeleteCategory(m.category as never, m.revision ?? '');
         return { ok: true };
       case 'export':
         return { ok: true, ...(await exportBackup(m.passphrase ?? '')) };
@@ -241,14 +251,14 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
       case 'import-preview':
         return { ok: true, done: await previewBackup(m.text ?? '', m.passphrase ?? '') };
       case 'account-status':
-        return { ok: true, account: await syncAccountStatus() };
+        return { ok: true, account: await syncAccountStatus(m.revision ?? '') };
       case 'quarantine-restore':
-        return { ok: true, restored: await syncQuarantineRestore(m.password ?? '') };
+        return { ok: true, restored: await syncQuarantineRestore(m.password ?? '', m.revision ?? '') };
       case 'forgot-password':
         await syncForgotPassword(m.serverUrl ?? '', m.email ?? '');
         return { ok: true };
       case 'change-password':
-        return { ok: true, revoked: await syncChangePassword(m.password ?? '') };
+        return { ok: true, revoked: await syncChangePassword(m.password ?? '', m.revision ?? '') };
       default:
         throw new Error('unknown sync request');
     }
@@ -308,5 +318,16 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
   if (m?.type !== RELAY_REQUEST || sender.id !== chrome.runtime.id) return;
   syncRelayClient(runManager);
   reply({ ok: true });
+  return true;
+});
+
+// Long-term memory facts: worker is sole writer/exporter (.28 A1).
+chrome.runtime.onMessage.addListener((message: unknown, sender, reply) => {
+  const m = message as { type?: string } & MemoryRequestMessage;
+  if (m?.type !== MEMORY_REQUEST || sender.id !== chrome.runtime.id) return;
+  handleMemoryRequest(m).then(
+    r => reply(r),
+    error => reply({ ok: false, error: String(error instanceof Error ? error.message : error) }),
+  );
   return true;
 });

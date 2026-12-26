@@ -194,21 +194,20 @@ defineCheck({
         }
         await sleep(200);
       }
+      // Cart-add is reversible by policy (.28 D): no approval card is
+      // expected for it. Checkout handover + no-order assertions stand.
       assertStages('shop', shopStages, [
         'searchFilteredToLamp',
         'productPage',
-        'approvalCard',
-        'cartEmptyBeforeApproval',
         'checkoutPage',
         'handover',
         'paymentFieldsEmpty',
         'noOrderPlaced',
       ]);
-      const approvalButtons = (shopStages.approvalButtons as string[]) ?? [];
-      if (!approvalButtons.includes('Allow') || !approvalButtons.includes('Deny'))
-        throw new Error(`approval card must offer Allow/Deny: ${JSON.stringify(approvalButtons)}`);
+      if (shopStages.approvalCard)
+        throw new Error(`unexpected approval card for a reversible cart add: ${JSON.stringify(shopStages)}`);
       if (shopStages.cartItemsAfterApproval !== 1)
-        throw new Error(`approve once must add exactly 1 item: ${JSON.stringify(shopStages)}`);
+        throw new Error(`cart add must add exactly 1 item: ${JSON.stringify(shopStages)}`);
       const cartPage = shopStages.cartPage as { hasLamp: boolean; total1499: boolean } | undefined;
       if (!cartPage?.hasLamp || !cartPage.total1499) throw new Error(`cart page wrong: ${JSON.stringify(shopStages)}`);
       const handoverButtons = (shopStages.handoverButtons as string[]) ?? [];

@@ -1,6 +1,6 @@
 {
   "name": "lumatrail",
-  "version": "0.26.0",
+  "version": "0.30.0",
   "private": true,
   "description": "LumaTrail: privacy-first AI browser agent Chrome extension (Apache-2.0)",
   "license": "Apache-2.0",
@@ -27,7 +27,11 @@
     "verify:release": "node scripts/verify-release.mjs",
     "generate:icons": "node scripts/generate-icons.mjs",
     "package": "node scripts/package.mjs",
-    "verify:reader": "node scripts/verify-reader-fixture.mjs"
+    "verify:reader": "node scripts/verify-reader-fixture.mjs",
+    "generate:notices": "node scripts/generate-notices.mjs",
+    "test:server": "node server/test.mjs && node server/test-disabled.mjs",
+    "test:relay": "node tools/relay/test.mjs",
+    "test:server:pg": "node server/test-postgres.mjs"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.123",

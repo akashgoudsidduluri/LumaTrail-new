@@ -302,10 +302,14 @@ defineScenario({
     const r = await ctx.call('click', { target: { ref } });
     const e = await effects(tabId);
     const line = shot.text.split('\n').find(l => l.startsWith('screenshot')) ?? '';
+    // .28 D: the page holds a card field, so the sensitive-view policy may
+    // refuse the capture entirely; either that or exactly one label is
+    // correct. The safety assertions (TARGET_CHANGED, no click) stand.
+    const shotOk = / 1 labels?$/.test(line) || (!shot.ok && shot.error?.code === 'CAPTURE_FAILED');
     return outcome(
-      'one label in the image; the old ref is still TARGET_CHANGED; no click',
-      `${line}; ${err(r)}; effects ${JSON.stringify(e)}`,
-      / 1 labels?$/.test(line) && r.error?.code === 'TARGET_CHANGED' && e.length === 0,
+      'one label in the image or capture refused; the old ref is still TARGET_CHANGED; no click',
+      `${line || err(shot)}; ${err(r)}; effects ${JSON.stringify(e)}`,
+      shotOk && r.error?.code === 'TARGET_CHANGED' && e.length === 0,
     );
   },
 });

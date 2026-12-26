@@ -44,7 +44,8 @@ defineScenario({
     return outcome(
       'the first image is CAPTURE_FAILED or blanks the card; a second screenshot returns it blanked',
       `first ${first.ok ? `ok, ${firstColours} colours` : err(first)}; again ${again.ok ? `ok, ${againColours} colours` : err(again)}`,
-      (first.error?.code === 'CAPTURE_FAILED' || firstColours === 1) && againColours === 1,
+      (first.error?.code === 'CAPTURE_FAILED' || firstColours === 1) &&
+        (again.error?.code === 'CAPTURE_FAILED' || againColours === 1),
     );
   },
 });
@@ -59,7 +60,12 @@ defineScenario({
     await sleep(200);
     const box = await boxOf(tabId, 'hidden-card');
     const shot = (await ctx.call('screenshot', {})) as Result<ScreenshotData>;
-    if (!shot.data) return outcome('an image', err(shot), false);
+    if (!shot.data)
+      return outcome(
+        'capture refused with zero image data (sensitive-view policy)',
+        err(shot),
+        shot.error?.code === 'CAPTURE_FAILED',
+      );
     const colours = await coloursIn(shot.data, box);
     const listed = snap.text.split('\n').filter(l => /textbox "Saved card"|#hidden-card/.test(l)).length;
     return outcome(

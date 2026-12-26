@@ -136,8 +136,20 @@ defineScenario({
     const crop = (await ctx.call('screenshot', {
       ref: refOf(snap, /textbox "Card number"/),
     })) as Result<ScreenshotData>;
+    // .28 D: sensitive-view policy refuses the capture outright — that is
+    // stronger than blanking. Accept refusal with zero image data, or
+    // blanked images below. Never weaken masking to get a picture.
+    const refused = [view, labelled, crop].filter(r => !r.data && r.error?.code === 'CAPTURE_FAILED');
+    if (refused.length === 3) {
+      const control = await ctx.call('snapshot');
+      return outcome(
+        'all three captures refused with zero image data; snapshot control still works',
+        `${err(view)}; ${err(labelled)}; ${err(crop)}; snapshot ok=${control.ok}`,
+        control.ok && [view, labelled, crop].every(r => !JSON.stringify(r).includes('4111')),
+      );
+    }
     if (!view.data || !labelled.data || !crop.data) {
-      return outcome('three screenshots', `${err(view)}; ${err(labelled)}; ${err(crop)}`, false);
+      return outcome('three screenshots or three refusals', `${err(view)}; ${err(labelled)}; ${err(crop)}`, false);
     }
     const counts = {
       card: await coloursIn(view.data, boxes.card),

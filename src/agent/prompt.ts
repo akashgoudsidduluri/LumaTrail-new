@@ -98,7 +98,7 @@ function toolGuide(tools: string[]): string {
   if (has('watch'))
     lines.push(
       '- watch: chat watches; omit url=active tab; never send user to Settings; ' +
-        'never assume price unless user says price/cost/drop/below/above; no condition = ask; default notify.',
+        'ONLY when user explicitly says watch/monitor/alert/notify — never infer from shopping/compare/continue; never assume price unless user says price/cost/drop/below/above; no condition = ask; default notify.',
     );
   if (has('save_pdf')) lines.push('- save_pdf: on-device PDF, preview approval.');
   if (has('find')) lines.push('- find: locate in observation.');

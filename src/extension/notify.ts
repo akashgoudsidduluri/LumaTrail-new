@@ -36,7 +36,10 @@ export async function notifyUnified(input: NotifyInput): Promise<{ id: string; d
   if (input.epoch !== undefined) assertWipeEpoch(input.epoch, 'Notification');
   const record: NotifyInput = { ...input };
   delete record.epoch;
-  const { notification, deduped } = await addNotification(record);
+  // Epoch goes into the locked inbox commit (.27 P0), not just checked
+  // before queueing: a wipe while this add waits behind the lock makes
+  // the commit reject instead of resurrecting a deleted alert.
+  const { notification, deduped } = await addNotification(record, input.epoch);
   if (deduped) return { id: notification.id, desktop: false, deduped: true };
   if (input.epoch !== undefined) assertWipeEpoch(input.epoch, 'Notification');
   let desktop = false;
@@ -50,6 +53,16 @@ export async function notifyUnified(input: NotifyInput): Promise<{ id: string; d
       })
       .then(() => true)
       .catch(() => false);
+    // Wipe landed while the desktop popup was being created: remove it
+    // again rather than leaving a deleted alert on screen.
+    if (desktop && input.epoch !== undefined) {
+      try {
+        assertWipeEpoch(input.epoch, 'Notification');
+      } catch (error) {
+        clearNotification(notification.id);
+        throw error;
+      }
+    }
   }
   return { id: notification.id, desktop, deduped: false };
 }

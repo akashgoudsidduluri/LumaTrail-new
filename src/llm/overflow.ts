@@ -23,6 +23,10 @@ const OVERFLOW_PATTERNS: RegExp[] = [
   /request too large/i,
   /exceeds the limit of \d+ tokens/i,
   /exceeds? (the )?context limit/i, // a server that counts the output limit in the context
+  /err_free_prompt_cap/i, // OrcaRouter free tier prompt cap (live .26 failure)
+  /free_rate_limited/i,
+  /longer than the free tier allows/i,
+  /prompt.*free tier/i,
 ];
 
 /** Whether a provider's error says the request was too large for the model's context. */

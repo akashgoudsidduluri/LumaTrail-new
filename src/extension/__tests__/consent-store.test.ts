@@ -156,3 +156,39 @@ describe('remembered consent store (30-day expiry, compromise)', () => {
     expect(grants[0].dataClasses).toContain('attachments');
   });
 });
+
+it('connector access is one run only even if a view asks to remember it (.28 A2)', async () => {
+  for (const category of ['gmail', 'drive', 'github', 'calendar']) {
+    const grant = rememberedGrant({ present: [category] }, { categories: [category] });
+    expect(grant.dataClasses).toContain(category);
+    expect(grant.remembered).toBe(false);
+    expect(grant.expiresAt - NOW).toBe(30 * 60_000);
+    const storage = fakeStorage({ [REMEMBERED_CONSENT_KEY]: [{ ...grant, remembered: true }] });
+    const store = createRememberedConsentStore(storage);
+    await store.save(grant);
+    expect(await store.list(NOW)).toEqual([]);
+    expect(storage.data[REMEMBERED_CONSENT_KEY]).toEqual([]);
+  }
+});
+
+it('disconnected connectors are not offered; unchecked categories are not granted (.28 A2)', () => {
+  expect(proposal().optional).not.toContain('gmail');
+  expect(proposal().optional).not.toContain('drive');
+  expect(proposal().optional).not.toContain('github');
+  expect(proposal().optional).not.toContain('calendar');
+  const p = proposal({ present: ['gmail', 'drive', 'github', 'calendar', 'memory'] });
+  expect(p.optional).toEqual(expect.arrayContaining(['gmail', 'drive', 'github', 'calendar', 'memory']));
+  const gate = new ConsentGate();
+  const grant = gate.decide(p, { outcome: 'allow', categories: ['memory'], screenshots: false, remember: true }, NOW)!;
+  for (const c of ['gmail', 'drive', 'github', 'calendar', 'attachments', 'prior-history'])
+    expect(grant.dataClasses).not.toContain(c);
+  expect(grant.dataClasses).toContain('memory');
+  // A category never offered cannot be granted even if a view sends it.
+  const gate2 = new ConsentGate();
+  const grant2 = gate2.decide(
+    proposal(),
+    { outcome: 'allow', categories: ['gmail', 'unknown' as never], screenshots: false },
+    NOW,
+  )!;
+  expect(grant2.dataClasses).not.toContain('gmail');
+});

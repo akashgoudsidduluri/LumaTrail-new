@@ -48,7 +48,7 @@ for (const dir of ['dist', 'dist-reader']) {
     check(!/sk-[A-Za-z0-9]{20,}/.test(text), `${dir}: no bundled API key pattern in ${f.split('/').pop()}`);
   }
 }
-for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip']) {
+for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip', 'release/lumatrail-source.zip']) {
   try {
     const list = execFileSync(
       'python3',
@@ -57,17 +57,47 @@ for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip'
     )
       .trim()
       .split('\n');
-    check(list.includes('manifest.json'), `${zip}: manifest.json at root (${list.length} entries)`);
+    if (!zip.includes('source'))
+      check(list.includes('manifest.json'), `${zip}: manifest.json at root (${list.length} entries)`);
+    else
+      check(
+        list.includes('package.json') && list.includes('pnpm-lock.yaml'),
+        `${zip}: source package+lockfile (${list.length} entries)`,
+      );
     check(!list.some(n => n.endsWith('.map')), `${zip}: no source maps`);
     // .24: packaged artifacts, never raw dist — no developer test panel,
     // licence/notices present (Codex packaging finding).
-    check(!list.some(n => /testpanel/i.test(n)), `${zip}: no test panel`);
+    if (!zip.includes('source')) check(!list.some(n => /testpanel/i.test(n)), `${zip}: no test panel`);
     check(list.includes('LICENSE') && list.includes('NOTICE'), `${zip}: LICENSE + NOTICE included`);
-    if (zip.includes('agent')) check(list.includes('CHANGES.md'), `${zip}: CHANGES.md included`);
+    check(
+      list.includes('THIRD-PARTY-NOTICES.md') && list.includes('sbom.json'),
+      `${zip}: THIRD-PARTY-NOTICES.md + sbom.json included`,
+    );
+    check(list.includes('CHANGES.md'), `${zip}: CHANGES.md included`);
   } catch (e) {
     if (e.code === 'ENOENT' || /No such file/.test(String(e.stderr ?? e)))
       console.log('skip -', zip, 'not packaged yet');
     else throw e;
   }
 }
+// .29 SBOM/notices: inventory matches package.json, MIT/ISC texts present,
+// no AGPL-licensed dependency, Nanobrowser Apache provenance stated.
+const sbom = JSON.parse(await readFile(join(root, 'sbom.json'), 'utf8'));
+const notices = await readFile(join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
+check(sbom.version === pkg.version, `sbom version matches package (${sbom.version})`);
+check(
+  JSON.stringify(sbom.directRuntime.map(d => d.name).sort()) === JSON.stringify(Object.keys(pkg.dependencies).sort()),
+  `sbom direct runtime inventory == package.json dependencies (${sbom.directRuntime.length})`,
+);
+check(sbom.lockedPackages.length > sbom.directRuntime.length, `sbom locked inventory (${sbom.lockedPackages.length})`);
+check(!sbom.directRuntime.some(d => /AGPL|GPL/i.test(d.licence)), 'sbom: no AGPL/GPL direct runtime licence');
+check(
+  (notices.match(/Permission is hereby granted/g) ?? []).length >=
+    sbom.directRuntime.filter(d => d.licence === 'MIT').length,
+  'notices: MIT licence texts present in full',
+);
+check(
+  notices.includes('09ffdf47e53b1f2b35ccc815fbc83c56f266965f') && notices.includes('modified derivative'),
+  'notices: Nanobrowser Apache provenance + modified-file notice',
+);
 console.log('verify-release: all checks passed');

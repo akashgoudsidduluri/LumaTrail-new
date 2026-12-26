@@ -34,7 +34,7 @@ function zipDir(dir, zipPath) {
       '        dirs.sort()',
       '        for f in sorted(files):',
       '            p = os.path.join(base, f)',
-      '            z.write(p, os.path.relpath(p, src))',
+      '            info = zipfile.ZipInfo(os.path.relpath(p, src), date_time=(2026,12,26,0,0,0)); info.external_attr = 0o644 << 16; info.compress_type = zipfile.ZIP_DEFLATED; z.writestr(info, open(p,\"rb\").read())',
     ].join('\n'),
     dir,
     zipPath,
@@ -48,13 +48,15 @@ await rm(join(agentStage, 'testpanel.html'), { force: true });
 for (const f of await walk(agentStage)) {
   if (/^(chunks|assets)\/testpanel-/.test(f) || f.endsWith('.map')) await rm(join(agentStage, f), { force: true });
 }
-for (const f of ['LICENSE', 'NOTICE', 'CHANGES.md']) await cp(join(root, f), join(agentStage, f));
+for (const f of ['LICENSE', 'NOTICE', 'CHANGES.md', 'THIRD-PARTY-NOTICES.md', 'sbom.json'])
+  await cp(join(root, f), join(agentStage, f));
 zipDir(agentStage, join(release, 'lumatrail-agent.zip'));
 
 // Reader.
 const readerStage = join(stage, 'reader');
 await cp(join(root, 'dist-reader'), readerStage, { recursive: true });
-for (const f of ['LICENSE', 'NOTICE']) await cp(join(root, f), join(readerStage, f));
+for (const f of ['LICENSE', 'NOTICE', 'CHANGES.md', 'THIRD-PARTY-NOTICES.md', 'sbom.json'])
+  await cp(join(root, f), join(readerStage, f));
 zipDir(readerStage, join(release, 'lumatrail-reader.zip'));
 
 // Source: git selection (tracked + unignored untracked) + generated icons.

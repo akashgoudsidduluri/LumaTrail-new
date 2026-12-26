@@ -4,7 +4,7 @@
 // Every record is strictly validated on read; expired or malformed records
 // are pruned and never trusted. Revocation deletes the record, so the next
 // run asks again before anything is released.
-import { rememberedGrantCovers, validateRememberedGrant } from '@src/lumatrail/provider-consent';
+import { isConnectorCategory, rememberedGrantCovers, validateRememberedGrant } from '@src/lumatrail/provider-consent';
 import type { ConsentProposal, ProviderGrant } from '@src/lumatrail/provider-consent';
 import { REMEMBERED_CONSENT_KEY } from '@src/store/consent';
 
@@ -60,7 +60,13 @@ export function createRememberedConsentStore(storage: ConsentStorage): Remembere
       }),
     save: grant =>
       run(async () => {
-        if (!grant.remembered) return;
+        // Connector grants are run-only: never persist, and purge any
+        // legacy record for this binding (.28 A2).
+        if (!grant.remembered || grant.dataClasses.some(isConnectorCategory)) {
+          const kept = (await read(Date.now())).filter(g => !sameBinding(g, grant));
+          await write(kept);
+          return;
+        }
         const grants = (await read(Date.now())).filter(g => !sameBinding(g, grant));
         grants.push(grant);
         await write(grants.slice(-MAX_GRANTS));

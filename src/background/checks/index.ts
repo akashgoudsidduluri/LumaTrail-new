@@ -77,3 +77,4 @@ import './stage9-auth';
 import './account-entry';
 import './chat-watch';
 import './watch-failures';
+import './two-tab-memory-consent';

@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // The agent loop, shaped like pi's runLoop: turns of one model call and its tool batch, with all browser policy in six
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
@@ -22,8 +23,24 @@ import { browserState } from './header';
 import { assistantDisplay, userDisplay } from './display';
 import type { HostPort, LayerPort } from './ports';
 import { note, RunWriter, storedResult } from './records';
-import { clearsDebt, createsDebt, debtLabel, refusal, unverifiedLines } from './completion';
-import type { DebtEntry } from './completion';
+import {
+  applyOutcome,
+  clearsDebt,
+  createsDebt,
+  debtLabel,
+  incompleteSummary,
+  OUTCOME_TOOLS,
+  receiptLines,
+  refusal,
+  unresolvedLines,
+  unresolvedRefusal,
+  unreceiptedEffectClaims,
+  unreceiptedSummary,
+  unverifiedLines,
+  type DebtEntry,
+  type OutcomeReceipt,
+  type UnresolvedOutcome,
+} from './completion';
 import { Guards } from './guards';
 import { contextThreshold, elisionChunk, hardLimit, planElision } from './elision';
 import { runCompaction, runShorten } from './compaction';
@@ -52,6 +69,7 @@ import {
 import type { ObservedText } from '../lumatrail/evidence';
 import type { ConsentCallInfo, ConsentScope } from './consent-categories';
 import { isFallbackEligible } from '../lumatrail/model-fallback';
+import { watchIntentRefusal } from '../lumatrail/watch-intent';
 import type { FailureInfo } from '../lumatrail/model-fallback';
 
 /** Context handed to the worker's fallback router for one failed turn. */
@@ -164,7 +182,7 @@ export interface LoopOptions {
   now?: () => Date;
   timeZone?: string;
   /** A run continued after Continue or Resume keeps the debt and guard state it had. */
-  restore?: { debt: DebtEntry[]; guards: GuardState };
+  restore?: { debt: DebtEntry[]; guards: GuardState; unresolved?: UnresolvedOutcome[]; receipts?: OutcomeReceipt[] };
   /** Messages the user sent while the run worked, taken once each. */
   takeSteering?: () => string[];
   /** Makes a small thumbnail of a screenshot for the activity block; none when absent. */
@@ -185,6 +203,8 @@ export interface LoopEnd {
   /** The provider's failure that ended the run, as its status code says. */
   providerError?: { status?: number; overflow: boolean; network?: boolean };
   summary?: string;
+  unresolved?: UnresolvedOutcome[];
+  receipts?: OutcomeReceipt[];
   usage: Usage;
   turns: number;
   /** Repeated identical observations seen in this run (stall signal). */
@@ -295,6 +315,10 @@ export class AgentLoop {
   #mutated = false;
   #plainEndings = 0;
   #doneRefusals = 0;
+  /** Failed/canceled/unavailable outcome tools not yet resolved by a matching receipt (.28 B, .30 P0-2). */
+  #unresolved: UnresolvedOutcome[] = [];
+  /** Durable receipts for completed outcome operations (.30 P0-2). */
+  #receipts: OutcomeReceipt[] = [];
   /** The session's current tab, as the header last read it. */
   #activeTab: number | null = null;
   /** Until this turn the ratio is not applied: the cooldown after a compaction. */
@@ -314,6 +338,14 @@ export class AgentLoop {
     return this.#debt;
   }
 
+  get unresolved(): UnresolvedOutcome[] {
+    return this.#unresolved;
+  }
+
+  get receipts(): OutcomeReceipt[] {
+    return this.#receipts;
+  }
+
   constructor(readonly options: LoopOptions) {
     this.plan = resolveSegmentPlan({
       turnCap: options.turnCap,
@@ -330,7 +362,11 @@ export class AgentLoop {
     });
     this.writer = new RunWriter(options.conversationId, options.runId);
     this.guards = new Guards(options.restore?.guards);
-    if (options.restore) this.#debt = options.restore.debt.map(d => ({ ...d }));
+    if (options.restore) {
+      this.#debt = options.restore.debt.map(d => ({ ...d }));
+      this.#unresolved = (options.restore.unresolved ?? []).map(u => ({ ...u }));
+      this.#receipts = (options.restore.receipts ?? []).map(r => ({ ...r }));
+    }
     this.#toolNames = new Set(options.tools.map(t => t.name));
   }
 
@@ -355,13 +391,17 @@ export class AgentLoop {
    */
   async prepareNextTurn(request: Request): Promise<{ stop?: string; request?: Request }> {
     const { profile } = this.options.model;
-    const window = this.window;
+    // Free-tier routes cap prompts far below the model window (live
+    // OrcaRouter err_free_prompt_cap): budget against 16k proactively
+    // so elision/compaction run before the provider refuses.
+    const freeRoute = /(^|[/@-])free($|[/@-])/i.test(this.options.model.ref.model);
+    const window = freeRoute ? Math.min(this.window, 16_384) : this.window;
     const limit = hardLimit(profile, window);
     // In the cooldown only the hard limit applies, so one large result does not compact on every turn.
     const threshold = this.#turns < this.#cooldownUntil ? limit : contextThreshold(profile, window);
     let tokens = this.estimate(request);
     let rebuilt: Request | undefined;
-    if (tokens > threshold / 2) {
+    if (tokens > threshold / 2 || (freeRoute && tokens > 6_000)) {
       const plan = planElision(await activeBranch(this.options.conversationId));
       const saved = plan.reduce((n, e) => n + e.saved, 0) / 4;
       if (plan.length && (tokens > threshold || saved >= elisionChunk(window))) {
@@ -729,6 +769,10 @@ export class AgentLoop {
       observedText: this.#observedTexts.map(o => o.text).join('\n'),
     });
     if (identity) return { call, kind, isError: true, text: identity };
+    if (call.toolName === 'watch') {
+      const refusal = watchIntentRefusal(this.#userText, args.action);
+      if (refusal) return { call, kind, isError: true, text: refusal };
+    }
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -805,6 +849,7 @@ export class AgentLoop {
       unverified: [
         ...this.#debt.filter(d => d.state === 'open').map(d => `${d.label}: not verified.`),
         ...unverifiedLines(this.#debt),
+        ...unresolvedLines(this.#unresolved),
       ],
       turns: this.#turns,
       toolCalls: this.budget.toolCallsUsed,
@@ -901,8 +946,35 @@ export class AgentLoop {
     const page = outcome.result?.page;
     if (page) this.#seen.set(page.tabId, page.url);
     const notes: string[] = [];
+    if (outcome.skipped && !outcome.done && OUTCOME_TOOLS.has(outcome.call.toolName)) {
+      // .30: a skipped compound call never ran — record it canceled so a
+      // later done(success) cannot claim it (Codex .29 Gate 1).
+      const applied = applyOutcome(
+        this.#unresolved,
+        outcome.call.toolName,
+        outcome.call.input,
+        true,
+        `canceled: ${outcome.text}`,
+      );
+      this.#unresolved = applied.unresolved;
+      await this.writer.run({ unresolved: this.#unresolved, receipts: this.#receipts }).catch(() => undefined);
+    }
     if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
       this.#trackDebt(outcome);
+      // .30 P0-2: only a success with the same tool+verb+subject clears
+      // an unresolved operation; watch.list cannot clear watch.create.
+      const applied = applyOutcome(
+        this.#unresolved,
+        outcome.call.toolName,
+        outcome.call.input,
+        outcome.isError,
+        outcome.text,
+      );
+      const changed = applied.unresolved.length !== this.#unresolved.length || applied.receipt !== undefined;
+      this.#unresolved = applied.unresolved;
+      if (applied.receipt) this.#receipts = [...this.#receipts, applied.receipt].slice(-50);
+      if (changed)
+        await this.writer.run({ unresolved: this.#unresolved, receipts: this.#receipts }).catch(() => undefined);
       const verdict = this.guards.record(
         outcome.call.toolName,
         (outcome.call.input ?? {}) as Record<string, unknown>,
@@ -1087,6 +1159,24 @@ export class AgentLoop {
     let summary = String(args.summary ?? '');
     await this.#retireLostTabs();
     const open = this.#debt.filter(d => d.state === 'open');
+    if (outcomeArg === 'success' && this.#unresolved.length) {
+      this.#doneRefusals++;
+      const text = unresolvedRefusal(this.#unresolved);
+      if (this.#doneRefusals >= 2) {
+        return {
+          call,
+          kind,
+          text,
+          isError: true,
+          done: {
+            outcome: 'partial',
+            // Model success prose is replaced, never shown beside partial.
+            summary: incompleteSummary(this.#unresolved, this.#receipts),
+          },
+        };
+      }
+      return { call, kind, text, isError: true };
+    }
     if (outcomeArg === 'success' && open.length) {
       this.#doneRefusals++;
       if (this.#doneRefusals >= 2) {
@@ -1102,6 +1192,18 @@ export class AgentLoop {
       return { call, kind, text: refusal(open), isError: true };
     }
     this.#doneRefusals = 0;
+    // Model prose is never effect proof: a success claim with no
+    // matching receipt ends partial with the correction as the answer.
+    const unreceipted = unreceiptedEffectClaims(summary, this.#receipts);
+    if (unreceipted.length && outcomeArg === 'success') {
+      return {
+        call,
+        kind,
+        text: 'refused: claimed effect has no tool receipt.',
+        isError: true,
+        done: { outcome: 'partial', summary: unreceiptedSummary(unreceipted, this.#receipts) },
+      };
+    }
     // False-reporting guard (BUG-05): unverified amounts are labelled, a
     // truncated list gets its caveat, and a "success" carrying unverified
     // figures is honestly downgraded to partial.
@@ -1110,6 +1212,16 @@ export class AgentLoop {
     const outcome = outcomeArg === 'success' && guarded.unverified > 0 ? 'partial' : outcomeArg;
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
+    if (outcome !== 'success' && this.#unresolved.length) summary = incompleteSummary(this.#unresolved, this.#receipts);
+    else if (outcome !== 'success' && unreceipted.length) summary = unreceiptedSummary(unreceipted, this.#receipts);
+    else if (outcome === 'success') {
+      // Mutating-operation receipts ride with the final answer, so a
+      // "created, first check pending" state cannot be retold as checked.
+      const mutating = this.#receipts.filter(r => r.tool !== 'watch' || (r.verb !== 'list' && r.verb !== 'check'));
+      const readOnly = new Set(['gmail_search', 'drive_search', 'drive_read', 'github_repo', 'calendar_freebusy']);
+      const lines = receiptLines(mutating.filter(r => !readOnly.has(r.tool)));
+      if (lines.length) summary = `${summary}\n\n${lines.map(l => `- ${l}`).join('\n')}`;
+    }
     return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome, summary } };
   }
 
@@ -1198,15 +1310,39 @@ export class AgentLoop {
 
   /** After a turn: whether the run ends. */
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
-    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
+    await this.writer.run({
+      turns: this.#turns,
+      debt: this.#debt,
+      guards: this.guards.state,
+      unresolved: this.#unresolved,
+      receipts: this.#receipts,
+    });
     const done = outcomes.find(o => o.done)?.done;
     if (done) {
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';
       return { status, outcome: done.outcome, summary: done.summary, usage: this.#usage, turns: this.#turns };
     }
     if (this.#guardStop) return this.salvage(this.#guardStop.reason, `guard_${this.#guardStop.guard}`);
-    if (!reply.toolCalls.length && !this.#mutated) {
+    if (!reply.toolCalls.length && !this.#mutated && !this.#unresolved.length) {
+      const claims = unreceiptedEffectClaims(reply.text ?? '', this.#receipts);
+      // The persisted reply text already is the correction (see #stream).
+      if (claims.length) return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
       return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
+    }
+    if (!reply.toolCalls.length && this.#unresolved.length) {
+      this.#plainEndings++;
+      if (this.#plainEndings >= 2)
+        return {
+          status: 'done',
+          outcome: 'partial',
+          summary: incompleteSummary(this.#unresolved, this.#receipts),
+          usage: this.#usage,
+          turns: this.#turns,
+        };
+      await this.writer.appNote(
+        `a requested action is unresolved (${this.#unresolved.map(u => `${u.tool} ${u.state}`).join(', ')}); retry it safely, ask the user, or finish with done "partial" naming what did not happen.`,
+      );
+      return null;
     }
     // Segment boundary first (BUG-01): checkpoint and auto-continue on
     // progress, or stop as a stall. Only the final segment's end — or a
@@ -1299,6 +1435,19 @@ export class AgentLoop {
     const outcome: 'partial' | 'failed' = args.outcome === 'failed' ? 'failed' : 'partial';
     const modelSummary = String(args.summary ?? '').trim();
     if (!modelSummary) return fallback;
+    // Unresolved requested operations: deterministic incomplete answer,
+    // no model success prose beside a partial outcome (.30 P0-2).
+    if (this.#unresolved.length) {
+      const summary = incompleteSummary(this.#unresolved, this.#receipts);
+      if (capped) return { ...fallback, summary };
+      return { status: 'done', outcome: 'partial', reason, cause, summary, usage: this.#usage, turns: this.#turns };
+    }
+    const claims = unreceiptedEffectClaims(modelSummary, this.#receipts);
+    if (claims.length) {
+      const summary = unreceiptedSummary(claims, this.#receipts);
+      if (capped) return { ...fallback, summary };
+      return { status: 'done', outcome: 'partial', reason, cause, summary, usage: this.#usage, turns: this.#turns };
+    }
     // The synthesis draft goes through the same claim guard as done (BUG-05).
     const summary = labelPartialSummary(this.#guardDraft(modelSummary).text, input);
     if (capped) return { ...fallback, summary };
@@ -1423,6 +1572,8 @@ export class AgentLoop {
       usage: this.#usage,
       turns: this.#turns,
       repeats: this.#repeatTracker.repeats,
+      unresolved: this.#unresolved,
+      receipts: this.#receipts,
       toolCalls: this.budget.toolCallsUsed,
       segments: this.#segment,
       checkpoints: this.checkpoints,
@@ -1486,17 +1637,24 @@ export class AgentLoop {
     const fb = this.options.modelFallback;
     let timedOut = false;
     let attemptSignal = signal;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (fb && fb.timeoutMs > 0) {
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      signal.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, fb.timeoutMs);
-      attemptSignal = controller.signal;
-    }
+    // Hang guard (.27): every model call is bounded — a local small
+    // model once ran 6m41s with no progress. Default 240s per call
+    // (fallback chain may set a shorter one); warn once at 60s.
+    const timeoutMs = fb && fb.timeoutMs > 0 ? fb.timeoutMs : 240_000;
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    const slowTimer = setTimeout(() => {
+      void this.#noteOnce(
+        'model-slow',
+        'The model is taking over a minute for one reply — small/local models can be slow and less reliable at tool choice. You can press Stop and switch to a stronger model; progress so far is kept.',
+      );
+    }, 60_000);
+    attemptSignal = controller.signal;
     let replyModelRef = model.ref;
     let reply = await streamTurn({
       chat: model.chat,
@@ -1510,7 +1668,8 @@ export class AgentLoop {
       signal: attemptSignal,
       onTextDelta,
     });
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
+    clearTimeout(slowTimer);
     this.options.onModelUsage?.({
       providerId: model.ref.providerId,
       model: model.ref.model,
@@ -1569,7 +1728,12 @@ export class AgentLoop {
       reply = {
         ...reply,
         finish: 'error',
-        error: { message: 'The model call timed out.', overflow: false, network: true },
+        error: {
+          message:
+            'The model call timed out after 4 minutes with no reply. Progress is kept — say continue, or switch to a faster/stronger model.',
+          overflow: false,
+          network: true,
+        },
       };
     }
     learnFrom(model, reply);
@@ -1581,7 +1745,13 @@ export class AgentLoop {
       this.#reported = { input: reply.usage.input, chars: request.chars };
     }
     const parts: MessagePart[] = [];
-    if (reply.text) parts.push({ type: 'text', text: reply.text });
+    if (reply.text) {
+      // An effect claim with no receipt (and no tool call in this reply
+      // that could produce one) is not persisted as fact above the
+      // correction; the deterministic correction replaces it.
+      const claims = reply.toolCalls.length ? [] : unreceiptedEffectClaims(reply.text, this.#receipts);
+      parts.push({ type: 'text', text: claims.length ? unreceiptedSummary(claims, this.#receipts) : reply.text });
+    }
     if (reply.finish !== 'aborted' && !reply.error) {
       for (const c of reply.toolCalls) {
         parts.push({

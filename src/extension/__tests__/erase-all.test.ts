@@ -201,3 +201,38 @@ describe('eraseAllLocalData', () => {
     expect(notifications).toEqual({});
   });
 });
+
+describe('queued inbox alert vs real erase (.27 P0)', () => {
+  it('alert blocked behind the notifications lock does not return after a successful wipe', async () => {
+    const { withNotificationsLock, listNotifications } = await import('@src/store/notifications');
+    const { currentWipeEpoch } = await import('@src/store/generation');
+    const { notifyUnified } = await import('../notify');
+    for (let round = 0; round < 3; round++) {
+      localData['lt.notifications.v1'] = [];
+      let release!: () => void;
+      let entered!: () => void;
+      const enteredP = new Promise<void>(r => (entered = r));
+      const held = withNotificationsLock(async () => {
+        entered();
+        await new Promise<void>(r => (release = r));
+      });
+      await enteredP;
+      const epoch = currentWipeEpoch();
+      const alert = notifyUnified({
+        epoch,
+        id: `notice-queued-${round}`,
+        kind: 'watch',
+        title: 'LumaTrail watch: Aster',
+        message: 'INR 499',
+      });
+      const wipe = eraseAllLocalData(); // bumps epoch, queues on data -> notifications
+      release();
+      await held;
+      await expect(alert).rejects.toThrow(/invalidated by delete-everything/);
+      await wipe; // wipe reports success...
+      expect(await listNotifications()).toEqual([]); // ...and stays empty
+      expect(localData).toEqual({});
+      expect(notifications).toEqual({});
+    }
+  });
+});

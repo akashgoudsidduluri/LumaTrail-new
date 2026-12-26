@@ -406,6 +406,13 @@ Do not restate the user's task or instructions: their messages are kept word for
  * The summary call: the conversation's model, no tools, the contract, over the units being replaced and the summary in
  * force. Null when the call fails or returns nothing.
  */
+/** Hard deadline for one summary call (.27): the per-turn hang guard in
+ *  loop.ts never covered compaction, and standalone compaction supplies
+ *  no signal at all — a stalled summary once left the panel waiting
+ *  minutes with no progress. On deadline the summary is missing (the
+ *  ledger still compacts) instead of hanging the run. */
+export const SUMMARY_TIMEOUT_MS = 120_000;
+
 export async function summarise(
   model: ResolvedModel,
   units: Unit[],
@@ -436,9 +443,16 @@ export async function summarise(
     maxOutputTokens: Math.min(2_000, Math.floor(model.profile.contextWindow / 8), model.profile.maxOutput),
     beforeAttempt: checkConsent,
     ...turnEffort(model, 'none'),
-    signal,
+    // Deadline-bound even when the caller passes no signal; a caller
+    // Stop still aborts immediately via the combined signal.
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(SUMMARY_TIMEOUT_MS)])
+      : AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
   });
   learnFrom(model, reply);
+  // .29: a stopped/timed-out summary stream may carry partial text with no
+  // error; partial notes are never stored as the summary.
+  if (reply.finish === 'aborted' || signal?.aborted) return null;
   const text = reply.error ? '' : reply.text.trim();
   return text && !text.startsWith(NOTE_LABEL) ? text : null;
 }
@@ -508,6 +522,10 @@ export async function runCompaction(options: {
     options.consentCheck,
     options.sinceEntryId ? SUMMARY_CATEGORIES.filter(c => c !== 'prior-history') : SUMMARY_CATEGORIES,
   ).catch(() => null);
+  // .29: Stop during compaction writes nothing — no compaction entry and
+  // no notices after the user stopped the run. The next run compacts again
+  // from the unchanged branch.
+  if (options.signal?.aborted) return null;
   const entry = await appendEntry(conversationId, {
     type: 'compaction',
     ledger,

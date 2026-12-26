@@ -6,7 +6,7 @@
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel } from './panel-chat';
 
 type Theme = 'light' | 'dark';
 const THEMES: Theme[] = ['light', 'dark'];
@@ -69,6 +69,8 @@ defineCheck({
       await panel(page.id!, 'type-send', { text: 'Send the reply' });
       let body = '';
       for (let i = 0; i < 50 && !body.includes('Send this?'); i++) {
+        // .29: the model-consent card comes first on a fresh profile.
+        await approveConsentIfShown(page.id!).catch(() => false);
         await sleep(200);
         body = (await panel(page.id!, 'read')).body;
       }
