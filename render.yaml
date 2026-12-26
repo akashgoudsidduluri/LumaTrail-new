@@ -1,5 +1,6 @@
-# LumaTrail sync server on Render + Neon Postgres (.25, deploy-ready;
-# not deployed by this repo). See docs/DEPLOY-RENDER-NEON.md.
+# LumaTrail sync server on Render + Neon Postgres. Private staging
+# LIVE since .26: https://lumatrail-sync.onrender.com (free plan,
+# restricted registration). See docs/DEPLOY-RENDER-NEON.md.
 # Staging default: REGISTRATION_MODE=restricted — set
 # REGISTRATION_ALLOWLIST / INVITE_CODES in the Render dashboard, and
 # only switch to open deliberately.
@@ -7,6 +8,7 @@ services:
   - type: web
     name: lumatrail-sync
     runtime: node
+    plan: free
     rootDir: server
     buildCommand: npm install --omit=dev
     startCommand: npm start

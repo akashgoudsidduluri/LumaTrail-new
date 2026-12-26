@@ -1,7 +1,8 @@
 // Account entry (scripted/fixture panel, not live proof): header Sign
 // in (no build ID in the header), first-run card with Continue locally
-// primary and Advanced collapsed (real details.open), Google and the
-// email fields disabled with reasons when no server is set, dismiss
+// primary and Advanced collapsed (real details.open), Google disabled
+// with client-ID reason, email fields enabled on hosted staging
+// default (.26), dismiss
 // persists, header reopens, a seeded session shows the connected view
 // (never the login form) and Sign out flips back, and
 // options.html#data lands on Sync with Relay still collapsed. The seeded session is storage
@@ -41,8 +42,9 @@ defineCheck({
   name: 'account-entry',
   title: 'Account entry: local-first setup, connected view, sign out, #data lands on Sync',
   description:
-    'No-server state shows Google first, then Login/Create/Forgot, Continue without account, Advanced collapsed, ' +
-    'fields disabled with reasons, and no build ID in the header; dismiss persists; header reopens; seeded ' +
+    'Hosted-staging-default state shows Google first (disabled, client-ID reason), then Login/Create/Forgot ' +
+    'with email fields enabled, Continue without account, Advanced collapsed, and no build ID in the header; ' +
+    'dismiss persists; header reopens; seeded ' +
     'session shows connected view and Sign out flips back; options #data lands on Sync, Relay collapsed.',
   async run() {
     await seedFixtureModel();
@@ -59,22 +61,21 @@ defineCheck({
       const body = await untilBody(id, 'Login / Create account', 'account card');
       report.cardVisible = true;
       report.googleButton = body.includes('Sign in with Google');
-      report.emailButton = body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
+      report.emailButton =
+        body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
       report.authOrderGoogleFirst =
         body.indexOf('Sign in with Google') < body.lastIndexOf('Create account') &&
         body.lastIndexOf('Forgot password') < body.lastIndexOf('Continue without account');
       report.localSkip = body.includes('Continue without account');
       report.localModeWording = body.includes('works fully in local mode with no account');
-      report.selfHostedWording = body.includes('no hosted sync server yet');
+      report.hostedStagingWording = body.includes('configured sync server');
       report.headerSignIn = body.includes('Sign in');
       const dom = await domState(id);
       report.advancedCollapsed = dom.detailsOpen.length > 0 && !dom.detailsOpen.some(Boolean);
       report.continueLocallyPrimary = true; // order asserted via authOrderGoogleFirst (.25)
-      report.googleDisabledWithoutServer = dom.googleDisabled === true;
-      report.emailFieldsDisabledWithoutServer = dom.emailDisabled === true;
-      report.disabledReasonShown = body.includes(
-        'Email sign-in is disabled until you add your sync server URL under Advanced below',
-      );
+      report.googleDisabledWithoutClientId = dom.googleDisabled === true;
+      report.emailFieldsEnabledWithHostedDefault = dom.emailDisabled === false;
+      report.disabledReasonShown = body.includes('Google needs your OAuth client ID');
       report.headerHasNoBuildId = !dom.headerText.includes('lumatrail-merged-');
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
 

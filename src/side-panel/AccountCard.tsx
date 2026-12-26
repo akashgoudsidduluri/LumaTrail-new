@@ -1,7 +1,8 @@
 // Chat-first account entry. Sign-in is optional: local mode works
-// without any account. There is no hosted sync server yet, so the card
-// is an honest self-hosted setup (your server URL + your Google OAuth
-// client ID), never dead disabled buttons with no explanation.
+// without any account. Hosted private staging is the default server
+// (.26, restricted registration); Google stays disabled with its
+// reason until a client ID exists. Self-hosted setup (your server
+// URL + your Google OAuth client ID) stays under Advanced.
 // Settings → Data (#data, landing on Sync) keeps the full sync form.
 // Nothing forces a login: Continue locally is the primary action, the
 // self-hosted setup stays collapsed under Advanced, and every disabled
@@ -254,7 +255,7 @@ export function AccountCard({
   const emailDisabledReason = !urlCheck.ok
     ? serverUrl.trim()
       ? `${urlCheck.error} Fix the sync server URL under Advanced below to enable email sign-in.`
-      : 'Email sign-in is disabled until you add your sync server URL under Advanced below — there is no hosted server yet.'
+      : 'Email sign-in is disabled until you add a sync server URL under Advanced below.'
     : !email.trim() || !password
       ? 'Enter your email and account password to enable email sign-in.'
       : '';
@@ -380,7 +381,7 @@ export function AccountCard({
                 className={input}
                 value={serverUrl}
                 onChange={e => setServerUrl(e.target.value)}
-                placeholder="https://your-sync.example.com (no hosted default yet)"
+                placeholder="https://lumatrail-sync.onrender.com (hosted staging default)"
               />
             </label>
             <label className="flex flex-col gap-1">

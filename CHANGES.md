@@ -2,6 +2,15 @@
 
 Apache-2.0; see LICENSE and NOTICE.
 
+## Hosted staging default (2026-12-26, build .26)
+- Private staging LIVE: https://lumatrail-sync.onrender.com (Render
+  free plan + Neon Postgres, restricted registration, owner
+  allowlist); /health verified storage=postgres. Extension
+  DEFAULT_SYNC_SERVER_URL points there, so email Login/Create works
+  out of the box for allowlisted accounts. Google client ID not
+  created yet: Google sign-in stays disabled with its reason.
+  render.yaml pins plan: free. Public registration still off.
+
 ## Codex .24 review fixes (2026-12-26, build .25)
 - P0 two-tab vault resurrection: worker is sole vault writer/owner;
   generation-bound requests reject stale editors after wipe.

@@ -173,7 +173,7 @@ export function SyncCard() {
   return (
     <SettingsCard
       title="Sync & encrypted backup"
-      description="Cross-device, end-to-end encrypted. Synced blobs are ciphertext only — never plaintext, never your sync passphrase; the server also stores account metadata (email, sessions, audit events). History sync is off unless you opt in. There is no hosted sync server yet: this is a server you run yourself (docs/SYNC.md)."
+      description="Cross-device, end-to-end encrypted. Synced blobs are ciphertext only — never plaintext, never your sync passphrase; the server also stores account metadata (email, sessions, audit events). History sync is off unless you opt in. Default server is hosted private staging (restricted registration, allowlist only); or run your own (docs/SYNC.md)."
       className="flex flex-col gap-2">
       <label className="text-sm">
         Sync server URL (HTTPS; http://localhost only for testing)

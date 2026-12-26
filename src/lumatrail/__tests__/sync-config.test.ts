@@ -10,8 +10,9 @@ import {
 } from '../sync-config';
 
 describe('sync server URL validation (.21)', () => {
-  it('has no hosted default yet (honest self-hosted seam)', () => {
-    expect(DEFAULT_SYNC_SERVER_URL).toBe('');
+  it('ships the hosted staging default; Google client ID not created yet (.26)', () => {
+    expect(DEFAULT_SYNC_SERVER_URL).toBe('https://lumatrail-sync.onrender.com');
+    expect(validateSyncServerUrl(DEFAULT_SYNC_SERVER_URL)).toMatchObject({ ok: true, local: false });
     expect(DEFAULT_GOOGLE_CLIENT_ID).toBe('');
   });
   it('accepts https remote and trims trailing slash', () => {

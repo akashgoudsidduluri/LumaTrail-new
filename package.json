@@ -1,6 +1,6 @@
 {
   "name": "lumatrail",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": true,
   "description": "LumaTrail: privacy-first AI browser agent Chrome extension (Apache-2.0)",
   "license": "Apache-2.0",

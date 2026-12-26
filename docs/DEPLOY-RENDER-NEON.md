@@ -1,7 +1,16 @@
 # Deploy: Render (sync server) + Neon (Postgres)
 
-Status: deploy-ready config, **not deployed**. No hosted server exists
-until the owner runs these steps and fills the extension defaults.
+Status: **private staging LIVE** (26 Dec 2026, build .26):
+`https://lumatrail-sync.onrender.com` on Render free plan +
+Neon project `lumatrail-staging`. Verified `GET /health` →
+`{ok:true, storage:postgres, registrationMode:restricted}`,
+`GET /ready` true. Registration restricted to the owner allowlist;
+public registration stays off until the .25 P0 fixes are
+independently re-verified. Extension default
+`DEFAULT_SYNC_SERVER_URL` points here; `DEFAULT_GOOGLE_CLIENT_ID`
+stays empty (Google OAuth client not created yet), so Google
+sign-in is honestly disabled and email Login/Create is the path.
+Steps below are the reproducible deploy recipe.
 
 ## 1. Neon
 1. Create a Neon project/database (free tier is fine for staging).
@@ -35,12 +44,13 @@ until the owner runs these steps and fills the extension defaults.
    registrationMode) and `GET /ready`.
 
 ## 3. Point the extension at it
-In `src/lumatrail/sync-config.ts` set (only after the service is live):
-- `DEFAULT_SYNC_SERVER_URL = 'https://<your-service>.onrender.com'`
-- `DEFAULT_GOOGLE_CLIENT_ID = '<same GOOGLE_CLIENT_ID>'`
-Until then both stay empty and sign-in is self-hosted/Advanced-only —
-normal users see Login / Create account / Google / Forgot password /
-Continue without account, with no server URL or client ID fields.
+Done in .26 for staging:
+- `DEFAULT_SYNC_SERVER_URL = 'https://lumatrail-sync.onrender.com'`
+- `DEFAULT_GOOGLE_CLIENT_ID = ''` — fill with the same
+  `GOOGLE_CLIENT_ID` once the Google OAuth client exists.
+Normal users see Login / Create account / Google (disabled with
+reason until client ID) / Forgot password / Continue without
+account, with no server URL or client ID fields (Advanced only).
 
 ## 4. Verify before opening registration
 - Register (allowlisted) → upload is blocked until email verified →

@@ -40,13 +40,17 @@ client-side — see docs/AUTH.md.
 Limits: prototype, unaudited; no account password reset; history category syncs conversation storage keys
 only; vault sync replaces the vault record on pull.
 
-## Self-hosted sign-in (build .21 — no hosted server)
+## Hosted staging + self-hosted sign-in (build .26)
 
-**There is no hosted LumaTrail sync server today.** The extension
-ships with empty defaults (`DEFAULT_SYNC_SERVER_URL` /
-`DEFAULT_GOOGLE_CLIENT_ID` in `src/lumatrail/sync-config.ts`); sign-in
-is optional and local mode works fully without an account. To sync,
-run your own server:
+**Private staging is live:** `https://lumatrail-sync.onrender.com`
+(Render free + Neon Postgres, restricted registration, owner
+allowlist only). The extension ships it as
+`DEFAULT_SYNC_SERVER_URL`; `DEFAULT_GOOGLE_CLIENT_ID` stays empty
+until the Google OAuth client is created, so Google sign-in is
+disabled with its reason and email Login/Create works for
+allowlisted accounts. Sign-in is optional and local mode works
+fully without an account. To self-host instead, run your own
+server and paste its URL under Advanced:
 
 ```sh
 PORT=8793 \

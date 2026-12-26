@@ -1,10 +1,13 @@
-// Sync sign-in configuration seam + pure validation (build .21).
+// Sync sign-in configuration seam + pure validation (build .21,
+// hosted staging default added .26).
 //
-// There is NO hosted LumaTrail sync server today. These defaults stay
-// empty until a real hosted deployment exists; the UI then shows the
-// honest self-hosted setup instead of dead disabled buttons. Filling
-// them in later is the only change needed to offer a hosted default.
-export const DEFAULT_SYNC_SERVER_URL = '';
+// Private staging is live on Render + Neon (restricted registration,
+// allowlist only): https://lumatrail-sync.onrender.com — /health
+// verified {ok:true, storage:postgres, registrationMode:restricted}.
+// Google client ID is not created yet, so Google stays honestly
+// disabled with its reason; email Login/Create work out of the box
+// for allowlisted accounts. Self-hosting stays under Advanced.
+export const DEFAULT_SYNC_SERVER_URL = 'https://lumatrail-sync.onrender.com';
 export const DEFAULT_GOOGLE_CLIENT_ID = '';
 
 export type SyncServerUrlCheck =
@@ -87,7 +90,7 @@ export function validateSyncServerUrl(raw: string): SyncServerUrlCheck {
       ok: false,
       empty: true,
       error:
-        'No sync server set. LumaTrail has no hosted sync server yet — run your own (docs/SYNC.md) and paste its URL.',
+        'No sync server set. Paste a server URL under Advanced (hosted staging default is https://lumatrail-sync.onrender.com, or run your own — docs/SYNC.md).',
     };
   let parsed: URL;
   try {
