@@ -27,6 +27,8 @@ export interface PanelState {
   queue: QueuedMessage[];
   /** Earlier history is off while earlier messages exist: show the memory banner. */
   historyOff: boolean;
+  /** Standalone compaction running (Stop button shown). */
+  compacting: boolean;
   /** Queued messages given back on Stop, for the composer. */
   returned: QueuedMessage[];
   prompts: OpenPrompt[];
@@ -50,6 +52,7 @@ export const INITIAL: PanelState = {
   status: 'idle',
   queue: [],
   historyOff: false,
+  compacting: false,
   returned: [],
   prompts: [],
   error: null,
@@ -95,6 +98,7 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         startedAt: event.startedAt,
         queue: event.queue,
         historyOff: event.historyOff ?? false,
+        compacting: event.compacting ?? false,
         prompts: event.prompts,
         streaming: event.streaming ?? null,
         error: null,
@@ -130,6 +134,8 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
       };
     case 'queue':
       return { ...state, queue: event.items, returned: event.returned ?? state.returned };
+    case 'compacting':
+      return { ...state, compacting: event.active };
     case 'consent_scope':
       return { ...state, historyOff: event.historyOff };
     case 'prompt_open':

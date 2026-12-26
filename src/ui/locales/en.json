@@ -99,6 +99,9 @@
   "whatsNew.legacy": "Legacy conversations are not supported",
   "whatsNew.export": "Export",
   "whatsNew.gotIt": "Got it",
+  "whatsNew.v029.data": "Settings → Data is calmer: watches, connectors and phone relay start collapsed.",
+  "whatsNew.v029.consent": "Connector consent is clearly labelled per service and lasts for one run only.",
+  "whatsNew.v029.csv": "Saved CSV tables are formula-safe when opened in a spreadsheet.",
   "rating.title": "Enjoying LumaTrail?",
   "rating.body": "LumaTrail is free and open source. A quick rating on the {store} helps others find it, and your feedback makes it better.",
   "rating.store.chrome": "Chrome Web Store",
@@ -523,5 +526,11 @@
   "card.vaultLogout.decline": "Stay signed in",
   "card.consent.cat.gmail": "Gmail search results, metadata only (subject/from/date/snippet; bodies never fetched)",
   "card.consent.cat.drive": "Google Drive metadata / selected file text",
-  "card.consent.cat.github": "GitHub repository metadata / README"
+  "card.consent.cat.github": "GitHub repository metadata / README",
+  "card.consent.connectorOnce": "Connector access lasts for this run only, up to {minutes} minutes. You will be asked again next time.",
+  "card.consent.connectorAccount": "Connector data comes from the account you connected in Settings, limited to the checked categories above, and is sent only to the provider and destination named above (including a fallback provider only after its own card).",
+  "card.consent.accountUnknown": "account not verified — unlock the vault and reconnect if this persists",
+  "whatsNew.v030.memory": "Memory facts are separated per account; earlier facts are held aside until you import them.",
+  "whatsNew.v030.receipts": "A canceled watch can no longer be reported as created; finished steps carry receipts.",
+  "whatsNew.v030.consent": "Connector consent now names the connected account it covers."
 }

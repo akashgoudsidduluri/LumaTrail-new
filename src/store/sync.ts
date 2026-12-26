@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Sync category collect/apply. Per-category opt-in; history off by
 // default. Plaintext exists only on this device, inside the envelope.
 //
@@ -21,7 +22,7 @@ import { db } from './db';
 import type { Conversation, Entry, StoredBlob } from './types';
 import type { HistoryData, SyncCategory } from '../lumatrail/sync';
 import { normalizeSyncEmail, tokenBindingMatches, validateSyncServerUrl } from '../lumatrail/sync-config';
-import { listMemoryFacts, writeMemoryFacts } from './long-term-memory';
+import { listMemoryFacts, LOCAL_ONLY_WORKSPACE, writeMemoryFacts } from './long-term-memory';
 import { settingsStorage, mergeSettings } from './settings';
 import { readVaultRecord, writeVaultRecord } from './vault';
 import { bumpIdentityEpoch } from './generation';
@@ -51,6 +52,17 @@ export interface SyncConfig {
 /** Partition key for one sync owner; '' when no account is configured. */
 export const syncOwnerKey = (serverUrl: string, email: string): string =>
   serverUrl && email ? `${serverUrl}|${email}` : '';
+
+/** Memory workspace (.30 P0-1) for a sync owner: facts partition by server+principal. */
+export const memoryWorkspaceForOwner = (serverUrl: string, email: string): string => {
+  const owner = syncOwnerKey(serverUrl, email);
+  return owner ? `sync:${owner}` : LOCAL_ONLY_WORKSPACE;
+};
+
+/** Memory workspace for a config: the token-bound account, else local-only. */
+export function memoryWorkspaceFor(config: Pick<SyncConfig, 'token' | 'tokenServerUrl' | 'tokenEmail'>): string {
+  return config.token ? memoryWorkspaceForOwner(config.tokenServerUrl, config.tokenEmail) : LOCAL_ONLY_WORKSPACE;
+}
 export const SYNC_CONFIG_KEY = 'lt.sync.v1';
 const DEFAULTS: SyncConfig = {
   serverUrl: '',
@@ -222,7 +234,10 @@ const b64encode = (bytes: Uint8Array): string => {
  * whole operation (.24; a new account's default push used to throw
  * "No vault exists to sync").
  */
-export async function collectCategory(category: SyncCategory): Promise<CollectedCategory | null> {
+export async function collectCategory(
+  category: SyncCategory,
+  workspace: string = LOCAL_ONLY_WORKSPACE,
+): Promise<CollectedCategory | null> {
   switch (category) {
     case 'vault': {
       const record = await readVaultRecord();
@@ -230,7 +245,7 @@ export async function collectCategory(category: SyncCategory): Promise<Collected
       return { plaintext: JSON.stringify(record), summary: `${record.entryNames.length} vault entr(ies)` };
     }
     case 'memory': {
-      const facts = await listMemoryFacts();
+      const facts = await listMemoryFacts(workspace);
       return { plaintext: JSON.stringify(facts), summary: `${facts.length} memory fact(s)` };
     }
     case 'settings': {
@@ -301,14 +316,18 @@ export async function collectCategory(category: SyncCategory): Promise<Collected
  * History merges by id into IndexedDB in one transaction; existing
  * conversations not in the backup are kept.
  */
-export async function applyCategory(category: SyncCategory, plaintext: string): Promise<string> {
+export async function applyCategory(
+  category: SyncCategory,
+  plaintext: string,
+  workspace: string = LOCAL_ONLY_WORKSPACE,
+): Promise<string> {
   const parsed = parseCategoryPlaintext(category, plaintext);
   switch (parsed.category) {
     case 'vault':
       await writeVaultRecord(parsed.data);
       return `${parsed.data.entryNames.length} vault entr(ies)`;
     case 'memory':
-      await writeMemoryFacts(parsed.data);
+      await writeMemoryFacts(parsed.data, workspace);
       return `${parsed.data.length} memory fact(s)`;
     case 'settings': {
       const current = await settingsStorage.get();

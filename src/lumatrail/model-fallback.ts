@@ -96,8 +96,13 @@ export interface FailureInfo {
 export function isFallbackEligible(f: FailureInfo): boolean {
   if (f.timedOut || f.network) return true;
   const s = f.status;
-  if (s !== undefined) return s === 402 || s === 408 || s === 429 || s >= 500;
-  return !!f.message && /\b(timeout|timed out|etimedout|econnreset|fetch failed)\b/i.test(f.message);
+  if (s !== undefined && (s === 402 || s === 408 || s === 429 || s >= 500)) return true;
+  return (
+    !!f.message &&
+    /\b(timeout|timed out|etimedout|econnreset|fetch failed)\b|err_free_prompt_cap|free prompt cap|out of .*credits|insufficient.*(credits|deposits|funds|balance)|rate limit/i.test(
+      f.message,
+    )
+  );
 }
 
 export type AttemptOutcome<T> = { ok: true; value: T } | ({ ok: false } & FailureInfo);

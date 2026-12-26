@@ -329,6 +329,7 @@ export function WatchesCard() {
                 ? ` · next ${new Date(watch.nextRunAt).toLocaleString()}`
                 : ''}
               {watch.lastStatus ? ` · last ${watch.lastStatus}${watch.lastValue ? ` (${watch.lastValue})` : ''}` : ''}
+              {watch.schedulingError ? ` · ${watch.schedulingError}` : ''}
               {watch.consecutiveFailures ? ` · ${watch.consecutiveFailures} failure(s) in a row` : ''}
             </span>
             <span className="flex-1" />

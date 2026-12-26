@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // What the extension stores. Plain JSON, so IndexedDB and chrome.storage hold it as it is.
 import type { ReasoningEffort, WireEffort } from '../llm/catalogue';
 import type { ProviderKind } from '../llm/providers';
@@ -202,6 +203,33 @@ export interface DebtItem {
   label: string;
 }
 
+/**
+ * A requested agent-tool operation that did not complete (.30 P0-2):
+ * bound to tool + verb + canonical subject/parameters, so a later read,
+ * a different target, or a model success claim cannot clear it. Only a
+ * matching durable receipt (same binding, success) resolves it.
+ */
+export interface UnresolvedOutcomeRecord {
+  tool: string;
+  /** Compound-tool verb, e.g. watch `create` vs `list`. */
+  verb?: string;
+  /** Canonical subject/parameter binding (target, filename, query…). */
+  subject: string;
+  /** canceled | blocked | failed | unavailable */
+  state: string;
+  evidence: string;
+}
+
+/** Durable receipt for a completed agent-tool operation (.30 P0-2). */
+export interface OutcomeReceiptRecord {
+  tool: string;
+  verb?: string;
+  subject: string;
+  /** The tool's own result line (extension words, bounded). */
+  evidence: string;
+  at: string;
+}
+
 export interface PendingPrompt {
   kind: 'write-card' | 'handover' | 'ask-user' | 'save-file';
   request: unknown;
@@ -228,6 +256,9 @@ export interface RunRecord {
   usage: Usage;
   debt: DebtItem[];
   guards: GuardState;
+  /** Unresolved requested operations + receipts (.30 P0-2); survive restart/resume. */
+  unresolved?: UnresolvedOutcomeRecord[];
+  receipts?: OutcomeReceiptRecord[];
   /** The session's tabs, to rebuild the layer session. */
   tabs: number[];
   pendingPrompt?: PendingPrompt;

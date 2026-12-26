@@ -111,3 +111,21 @@ describe('cards', () => {
     expect(containsCardNumber('call 555-1234')).toBe(false);
   });
 });
+
+it('connector permissions have their own labels and unknown scopes have no checkbox (.28 A2)', () => {
+  const html = render(
+    card('model-consent', {
+      optional: ['attachments', 'gmail', 'drive', 'github', 'calendar', 'memory', 'unrecognized'],
+    }),
+  );
+  expect(html.match(/Attached files and selections/g)).toHaveLength(1);
+  expect(html.match(/type="checkbox"/g)).toHaveLength(6);
+  for (const term of [
+    'Gmail search results',
+    'Google Drive metadata',
+    'GitHub repository',
+    'Google Calendar',
+    'long-term memory',
+  ])
+    expect(html).toContain(term);
+});

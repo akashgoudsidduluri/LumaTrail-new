@@ -31,6 +31,8 @@ export interface MemoryFact {
   approvedAt: number;
   /** Epoch ms; facts never live past this. */
   expiresAt: number;
+  /** Optimistic-concurrency version (.28 A1); legacy records read as 1. */
+  version?: number;
 }
 
 export const MEMORY_FACT_MAX_CHARS = 280;
@@ -95,11 +97,11 @@ export function checkMemoryProposal(args: Record<string, unknown>): MemoryPropos
   // verbatim; the worker verifies the quote against actual user messages
   // before any card. A model-supplied source label alone proved nothing.
   const evidenceQuote = typeof args.evidenceQuote === 'string' ? args.evidenceQuote.replace(/\s+/g, ' ').trim() : '';
-  if (source === 'user-message' && (evidenceQuote.length < 8 || evidenceQuote.length > 280))
+  if (source === 'user-message' && (evidenceQuote.length < 2 || evidenceQuote.length > 280))
     return {
       ok: false,
       reason:
-        "evidenceQuote is required: quote the user's exact words (8-280 chars) that state this fact. It is verified against their messages; page text does not count.",
+        "evidenceQuote is required: quote the user's exact words (2-280 chars) that state this fact. Short explicit statements (e.g. a name alone) are accepted when the whole message matches. It is verified against their messages; page text does not count.",
     };
   const sensitive = sensitiveMemoryCategory(text);
   if (sensitive)
@@ -129,6 +131,7 @@ export function newMemoryFact(
     createdAt: now,
     approvedAt: now,
     expiresAt: now + proposal.ttlMs,
+    version: 1,
   };
 }
 
@@ -154,6 +157,7 @@ export function validateMemoryFact(raw: unknown, now: number = Date.now()): Memo
     createdAt: f.createdAt as number,
     approvedAt: f.approvedAt as number,
     expiresAt: f.expiresAt as number,
+    version: typeof f.version === 'number' && Number.isInteger(f.version) && f.version >= 1 ? f.version : 1,
   };
 }
 
@@ -238,7 +242,12 @@ export function findEvidenceEntry(
 ): string | null {
   const norm = (v: string) => v.replace(/\s+/g, ' ').trim().toLowerCase();
   const needle = norm(quote);
-  if (needle.length < 8) return null;
-  for (const m of userMessages) if (norm(m.text).includes(needle)) return m.entryId;
+  if (needle.length < 2) return null;
+  // Short quotes bind only as the WHOLE user message (e.g. "akash" after
+  // "who am i"), never as a substring of a longer sentence.
+  for (const m of userMessages) {
+    const text = norm(m.text);
+    if (needle.length < 8 ? text === needle : text.includes(needle)) return m.entryId;
+  }
   return null;
 }

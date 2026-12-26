@@ -108,6 +108,8 @@ export interface WatchRecipe {
   onTrigger: 'notify';
   windowHours?: number;
   nextRunAt?: number;
+  /** Alarm scheduling failure, persisted — never swallowed (.28 B). */
+  schedulingError?: string;
   lastCheckedAt?: number;
   lastStatus?: WatchRunStatus;
   lastValue?: string;
@@ -1091,6 +1093,7 @@ export function sanitizeWatches(raw: unknown): WatchRecipe[] {
       onTrigger: 'notify',
       windowHours: valid.input.windowHours,
       nextRunAt,
+      schedulingError: typeof w.schedulingError === 'string' ? w.schedulingError.slice(0, 300) : undefined,
       lastCheckedAt,
       lastStatus: w.lastStatus,
       lastValue: typeof w.lastValue === 'string' ? w.lastValue : undefined,

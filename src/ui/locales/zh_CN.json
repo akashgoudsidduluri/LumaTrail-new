@@ -99,6 +99,9 @@
   "whatsNew.legacy": "不再支持旧版对话",
   "whatsNew.export": "导出",
   "whatsNew.gotIt": "知道了",
+  "whatsNew.v029.data": "设置 → 数据更清爽：监视、连接器和手机中继默认折叠。",
+  "whatsNew.v029.consent": "连接器同意按服务清楚标注，且仅对单次运行有效。",
+  "whatsNew.v029.csv": "保存的 CSV 表格在电子表格中打开时不会执行公式。",
   "rating.title": "喜欢 LumaTrail 吗？",
   "rating.body": "LumaTrail 免费且开源。在{store}评个分，能让更多人发现它，你的反馈也会让它变得更好。",
   "rating.store.chrome": " Chrome 应用商店",
@@ -523,5 +526,11 @@
   "card.vaultLogout.decline": "保持登录",
   "card.consent.cat.gmail": "Gmail 元数据搜索结果（无邮件正文）",
   "card.consent.cat.drive": "Google Drive 元数据 / 所选文件文本",
-  "card.consent.cat.github": "GitHub 仓库元数据 / README"
+  "card.consent.cat.github": "GitHub 仓库元数据 / README",
+  "card.consent.connectorOnce": "连接器访问权限仅限本次运行，最长 {minutes} 分钟。下次运行会再次询问。",
+  "card.consent.connectorAccount": "连接器数据来自你在设置中连接的账户，仅限上方勾选的类别，且仅发送到上方命名的服务商和目的地（备用服务商需单独确认）。",
+  "card.consent.accountUnknown": "账户未验证 — 请解锁保险库，如仍有问题请重新连接",
+  "whatsNew.v030.memory": "记忆事实按账户分离；之前的事实会先保留，待你导入。",
+  "whatsNew.v030.receipts": "已取消的监控不会再被报告为已创建；完成的步骤带有凭证。",
+  "whatsNew.v030.consent": "连接器同意现在会标明所涵盖的已连接账户。"
 }

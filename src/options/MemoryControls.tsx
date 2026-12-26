@@ -23,6 +23,21 @@ export function MemoryControls() {
   }, []);
   useEffect(() => {
     void refresh();
+    // .28 A1: a wipe in another tab clears this snapshot; export re-reads.
+    const onChanged = (changes: Record<string, unknown>, area: string) => {
+      if (area === 'local' && Object.keys(changes).length > 3) {
+        setItems([]);
+        setOpenId(null);
+        void refresh();
+      }
+    };
+    const onFocus = () => void refresh();
+    chrome.storage?.onChanged?.addListener(onChanged);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      chrome.storage?.onChanged?.removeListener(onChanged);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [refresh]);
 
   const exportRedacted = async () => {
@@ -30,7 +45,13 @@ export function MemoryControls() {
     const built = exportMemoryRedacted({
       profileName: settings.profileName,
       customInstructions: settings.customInstructions,
-      conversations: items ?? [],
+      conversations: await (async () => {
+        const cs = await listConversations();
+        const out: ConversationMemory[] = [];
+        for (const c of cs) out.push(summarizeConversation(c, await getEntries(c.id)));
+        setItems(out);
+        return out;
+      })(),
       buildId: BUILD_ID,
     });
     // The worker owns the unlocked vault (.25 A): it scrubs vault values

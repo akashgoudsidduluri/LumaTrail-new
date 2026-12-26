@@ -540,3 +540,46 @@ describe('watch product binding (.25 I)', () => {
     expect(extractProductPreview(parseHtml(html))).toMatchObject({ ok: true, amount: 549, currency: 'INR' });
   });
 });
+
+describe('watch product identity: Aster accessory (.27)', () => {
+  const aster = (offerName: string, offerPrice: number, visible: string) => `<html><body>
+    <h1>Aster Wireless Headphones</h1>${visible}
+    <script type="application/ld+json">{"@type":"Product","name":"${offerName}","offers":{"price":${offerPrice},"priceCurrency":"INR"}}</script>
+    </body></html>`;
+  it('carry-case offer ₹499 against ₹5,499 headphones is uncertain, never a match', async () => {
+    const { parseHtml, extractPrice, extractProductPreview } = await import('../watch-extract');
+    const html = aster('Aster Headphones Carry Case', 499, '<p>Price: ₹5,499</p>');
+    expect(extractPrice(parseHtml(html))).toEqual({ ok: false, reason: 'multiple' });
+    expect(extractProductPreview(parseHtml(html)).ok).toBe(false);
+  });
+  it('accessory mismatch alone (no visible price) is uncertain', async () => {
+    const { parseHtml, extractPrice } = await import('../watch-extract');
+    expect(extractPrice(parseHtml(aster('Aster Headphones Carry Case', 499, '')))).toEqual({
+      ok: false,
+      reason: 'multiple',
+    });
+    expect(extractPrice(parseHtml(aster('Aster Wireless Headphones Strap', 299, '')))).toEqual({
+      ok: false,
+      reason: 'multiple',
+    });
+  });
+  it('one shared brand word does not bind the offer', async () => {
+    const { parseHtml, extractPrice } = await import('../watch-extract');
+    expect(extractPrice(parseHtml(aster('Aster', 499, '')))).toEqual({ ok: false, reason: 'multiple' });
+    expect(extractPrice(parseHtml(aster('Aster Speaker', 499, '')))).toEqual({ ok: false, reason: 'multiple' });
+  });
+  it('visible heading-product price conflicting with structured price is uncertain', async () => {
+    const { parseHtml, extractPrice } = await import('../watch-extract');
+    // Name matches substantially; only the visible ₹5,499 vs structured ₹499 conflicts.
+    expect(extractPrice(parseHtml(aster('Aster Wireless Headphones', 499, '<p>₹5,499</p>')))).toEqual({
+      ok: false,
+      reason: 'multiple',
+    });
+  });
+  it('matching product + agreeing visible price still extracts', async () => {
+    const { parseHtml, extractPrice, extractProductPreview } = await import('../watch-extract');
+    const html = aster('Aster Wireless Headphones', 5499, '<p>Price: ₹5,499</p>');
+    expect(extractPrice(parseHtml(html))).toMatchObject({ ok: true, amount: 5499, currency: 'INR' });
+    expect(extractProductPreview(parseHtml(html))).toMatchObject({ ok: true, amount: 5499 });
+  });
+});

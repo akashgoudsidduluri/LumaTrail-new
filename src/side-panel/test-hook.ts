@@ -3,8 +3,27 @@
 // The options page uses the same hook, addressed as 'options'.
 export function installTestHook(tabId: number, target: 'panel' | 'options' = 'panel'): void {
   if (!import.meta.env.WXT_AUTORUN_URL) return;
+  // .29: options pages can be addressed per tab (two-tab replay). The page
+  // learns its own tab id once; a message naming another tab is left for
+  // that tab's hook to answer. Without targetTabId the old broadcast
+  // behaviour (first page answers) is kept for existing checks.
+  let ownTabId: Promise<number | undefined> | undefined;
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.nbTest !== target || (target === 'panel' && message.tabId !== tabId)) return;
+    if (message?.nbTest !== target || (target === 'panel' && message.tabId !== tabId)) return undefined;
+    if (message.targetTabId !== undefined) {
+      ownTabId ??= chrome.tabs
+        .getCurrent()
+        .then(tab => tab?.id)
+        .catch(() => undefined);
+      void ownTabId.then(id => {
+        if (id === message.targetTabId) handle(message, sendResponse as (response: unknown) => boolean);
+      });
+      return true;
+    }
+    return handle(message, sendResponse as (response: unknown) => boolean);
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function handle(message: any, sendResponse: (response: unknown) => boolean): boolean | undefined {
     const input = document.querySelector<HTMLTextAreaElement>('#nb-composer-input');
     switch (message.op) {
       case 'type-send': {
@@ -36,6 +55,22 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
             ? {}
             : { buttonTexts: [...document.querySelectorAll('button')].map(b => (b as HTMLElement).innerText) }),
         });
+      }
+      case 'click-near': {
+        // The button labelled `label` inside the smallest row/card that
+        // also contains the text `near` (e.g. one fact's Edit button).
+        const rows = [...document.querySelectorAll<HTMLElement>('li, article, section, div')]
+          .filter(el => el.innerText?.includes(message.near))
+          .sort((a, b) => (a.innerText?.length ?? 0) - (b.innerText?.length ?? 0));
+        let button: HTMLElement | undefined;
+        for (const row of rows) {
+          button = [...row.querySelectorAll<HTMLElement>('button')].find(
+            b => b.getAttribute('aria-label') === message.label || b.innerText.trim() === message.label,
+          );
+          if (button) break;
+        }
+        button?.click();
+        return sendResponse({ ok: !!button });
       }
       case 'fill': {
         const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${message.label}"]`);
@@ -93,9 +128,13 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           return true;
         }
         if (!select) return sendResponse({ ok: false });
+        // React's value tracker would swallow the change as a no-op for a
+        // controlled select; clear it first (test hook only, .29).
+        (select as unknown as { _valueTracker?: { setValue(v: string): void } })._valueTracker?.setValue('');
         Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, message.value);
+        select.dispatchEvent(new Event('input', { bubbles: true }));
         select.dispatchEvent(new Event('change', { bubbles: true }));
-        return sendResponse({ ok: true });
+        return sendResponse({ ok: true, value: select.value, options: [...select.options].map(o => o.value) });
       }
       case 'key': {
         // A key pressed where the focus is, bubbling to the document as a typed key does.
@@ -164,6 +203,30 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
             );
           })(),
           headerText: document.querySelector('header')?.innerText ?? '',
+          // .29 deferred checks: theme, collapsed groups, visible control
+          // counts (Data-page density) and checkbox/button states.
+          dark: document.documentElement.classList.contains('dark'),
+          details: [...document.querySelectorAll('details')].map(d => ({
+            id: d.id,
+            open: d.open,
+            summary: d.querySelector('summary')?.innerText.trim() ?? '',
+          })),
+          // checkVisibility, not offsetParent: closed <details> content
+          // is content-visibility:hidden in current Chrome and still
+          // reports an offsetParent.
+          visibleButtons: [...document.querySelectorAll('button')].filter(b => b.checkVisibility()).length,
+          visibleInputs: [...document.querySelectorAll('input, select, textarea')].filter(b =>
+            (b as HTMLElement).checkVisibility(),
+          ).length,
+          checkboxes: [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(box => ({
+            label: box.closest('label')?.innerText.trim() ?? box.getAttribute('aria-label') ?? '',
+            checked: box.checked,
+          })),
+          buttonStates: [...document.querySelectorAll<HTMLButtonElement>('button')].map(b => ({
+            text: b.innerText.trim(),
+            hidden: b.hidden || !b.checkVisibility(),
+            disabled: b.disabled,
+          })),
         });
       case 'read':
         return sendResponse({
@@ -208,5 +271,6 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           ),
         });
     }
-  });
+    return undefined;
+  }
 }

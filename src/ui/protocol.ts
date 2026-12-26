@@ -207,7 +207,9 @@ export type AgentEvent =
   | { type: 'tool_execution_update'; messageId: string; row: ToolRow }
   | { type: 'tool_execution_end'; messageId: string; row: ToolRow }
   /** Compaction ran. */
-  | { type: 'compacted'; tokensBefore: number; tokensAfter: number };
+  | { type: 'compacted'; tokensBefore: number; tokensAfter: number }
+  /** Standalone /compact running: panel shows a real Stop button. */
+  | { type: 'compacting'; active: boolean };
 
 export type PanelEventBody =
   | AgentEvent
@@ -235,6 +237,7 @@ export type PanelEventBody =
       live?: LivePair;
       /** Earlier history is off for this conversation (see consent_scope). */
       historyOff?: boolean;
+      compacting?: boolean;
     }
   | { type: 'queue'; items: QueuedMessage[]; returned?: QueuedMessage[] }
   /**
@@ -272,3 +275,5 @@ export const VAULT_REQUEST = 'lt.vault';
 export const WATCH_REQUEST = 'lt.watch';
 /** Settings -> Data -> Relay asks the worker to (re)sync the relay client. */
 export const RELAY_REQUEST = 'lt.relay';
+/** Settings → Memory facts: per-operation worker commands bound to view generation + workspace (.28 A1); stale views rejected, nothing restored. */
+export const MEMORY_REQUEST = 'lt.memory';

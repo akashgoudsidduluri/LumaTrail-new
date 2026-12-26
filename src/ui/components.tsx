@@ -62,14 +62,38 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 }
 
 /** A boxed note, in the size and shape of the Auto notice in Settings: 14 px text and 12 px corners. */
-export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'error' | 'ok'; children: ReactNode }) {
+export function Notice({
+  tone = 'info',
+  children,
+  onDismiss,
+  dismissLabel = 'Close',
+}: {
+  tone?: 'info' | 'warn' | 'error' | 'ok';
+  children: ReactNode;
+  /** .29: stale success/error notices can be dismissed instead of lingering. */
+  onDismiss?: () => void;
+  dismissLabel?: string;
+}) {
   const tones = {
     info: 'border-nb-accent/20 bg-nb-surface',
     warn: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100',
     error: 'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100',
     ok: 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100',
   };
-  return <div className={`rounded-xl border px-3 py-2 text-sm leading-relaxed ${tones[tone]}`}>{children}</div>;
+  return (
+    <div className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-sm leading-relaxed ${tones[tone]}`}>
+      <div className="min-w-0 flex-1">{children}</div>
+      {onDismiss ? (
+        <button
+          type="button"
+          aria-label={dismissLabel}
+          className="shrink-0 rounded px-1 leading-none opacity-70 transition-opacity hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent"
+          onClick={onDismiss}>
+          ×
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 /** An on/off switch. It carries its own `aria-label`, as the settings rows expect. */

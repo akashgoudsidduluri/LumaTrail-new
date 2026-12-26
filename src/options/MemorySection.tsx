@@ -25,6 +25,13 @@ function CustomInstructions() {
     clearTimeout(timer.current);
     void settingsStorage.set(s => ({ ...s, customInstructions: text })).then(() => setSaved(true));
   };
+  useEffect(() => {
+    const onChanged = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area === 'local' && 'nb.settings' in changes && !changes['nb.settings']?.newValue) setDraft(null);
+    };
+    chrome.storage?.onChanged?.addListener(onChanged);
+    return () => chrome.storage?.onChanged?.removeListener(onChanged);
+  }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <SettingsCard
@@ -72,6 +79,13 @@ function ProfileName() {
     clearTimeout(timer.current);
     void settingsStorage.set(s => ({ ...s, profileName: text.trim() })).then(() => setSaved(true));
   };
+  useEffect(() => {
+    const onChanged = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area === 'local' && 'nb.settings' in changes && !changes['nb.settings']?.newValue) setDraft(null);
+    };
+    chrome.storage?.onChanged?.addListener(onChanged);
+    return () => chrome.storage?.onChanged?.removeListener(onChanged);
+  }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <SettingsCard

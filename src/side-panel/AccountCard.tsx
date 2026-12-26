@@ -25,6 +25,9 @@ export interface SyncStatus {
   ok: boolean;
   connected?: boolean;
   email?: string;
+  authenticatedEmail?: string;
+  authenticatedServerUrl?: string;
+  revision?: string;
   serverUrl?: string;
   googleClientId?: string;
   redirectUri?: string;
@@ -208,9 +211,13 @@ export function AccountCard({
       <section
         aria-label="Account"
         className="mx-3 mb-2 rounded-2xl border border-nb-border/60 bg-nb-surface p-3 text-left shadow-sm">
-        <h2 className="text-sm font-medium text-nb-fg">Signed in{status?.email ? ` as ${status.email}` : ''}</h2>
+        <h2 className="text-sm font-medium text-nb-fg">
+          Signed in
+          {status?.authenticatedEmail || status?.email ? ` as ${status?.authenticatedEmail || status?.email}` : ''}
+        </h2>
         <p className="mt-1 text-xs text-nb-muted">
-          Encrypted sync server: {host || 'not set'}. The server stores ciphertext only.
+          Encrypted sync server: {host || 'not set'}. The server stores encrypted blobs plus account metadata (email,
+          sessions, audit) — never plaintext or your sync passphrase.
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button type="button" className={btn} onClick={openAccountSettings}>
@@ -222,7 +229,7 @@ export function AccountCard({
             className={btn}
             onClick={() => {
               setBusy(true);
-              void send('logout', {}).then(async r => {
+              void send('logout', { revision: status?.revision ?? '' }).then(async r => {
                 setBusy(false);
                 setNote(r.ok ? 'Signed out on this device. Local data stays.' : `Sign out failed: ${r.error ?? ''}`);
                 if (r.ok) await afterAuth();
@@ -254,11 +261,24 @@ export function AccountCard({
   });
   const emailDisabledReason = !urlCheck.ok
     ? serverUrl.trim()
-      ? `${urlCheck.error} Fix the sync server URL under Advanced below to enable email sign-in.`
-      : 'Email sign-in is disabled until you add a sync server URL under Advanced below.'
-    : !email.trim() || !password
-      ? 'Enter your email and account password to enable email sign-in.'
-      : '';
+      ? `${urlCheck.error} Fix the sync server URL under Advanced below.`
+      : 'Add a sync server URL under Advanced below.'
+    : '';
+  const validateEmail = (needPassword: boolean): boolean => {
+    if (!urlCheck.ok) {
+      setNote(emailDisabledReason);
+      return false;
+    }
+    if (!email.trim()) {
+      setNote('Enter your email first.');
+      return false;
+    }
+    if (needPassword && !password) {
+      setNote('Enter your account password first.');
+      return false;
+    }
+    return true;
+  };
   const skip = () => {
     setDismissed(true);
     void chrome.storage.local.set({ [DISMISSED_KEY]: true }).catch(() => undefined);
@@ -268,17 +288,26 @@ export function AccountCard({
     <section
       aria-label="Optional sign-in"
       className="mx-3 mb-2 rounded-2xl border border-nb-border/60 bg-nb-surface p-3 text-left shadow-sm">
-      <h2 className="text-sm font-medium text-nb-fg">Login / Create account — sync across devices (optional)</h2>
+      <h2 className="text-sm font-medium text-nb-fg">Local-only is the default — sync is optional</h2>
       <p className="mt-1 text-xs text-nb-muted">
-        LumaTrail works fully in local mode with no account. Sign in only for end-to-end-encrypted sync — the server
-        stores encrypted blobs plus account metadata (email, sessions). Sign-in uses the configured sync server
-        (Advanced below if self-hosting, see docs/SYNC.md in the repo).
+        LumaTrail works fully in local mode with no account, and local-only is the clear default. Sign in only for
+        end-to-end-encrypted sync — the server stores encrypted blobs plus account metadata (email, sessions, audit).
+        The default server is private staging: registration is restricted (allowlist), verified ownership is required
+        before uploads, and Google/magic-link sign-in may be unavailable there — check sign-in methods under Advanced
+        before relying on sync. Self-hosting setup is under Advanced (docs/SYNC.md).
       </p>
       <div className="mt-2 flex flex-col gap-2">
         <button
           type="button"
+          className="rounded-full bg-nb-accent px-3 py-1.5 text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent"
+          onClick={skip}>
+          Continue without account
+        </button>
+        <button
+          type="button"
           disabled={busy || !gate.enabled}
-          className="rounded-full bg-nb-accent px-3 py-1.5 text-sm font-medium text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent disabled:opacity-40"
+          aria-disabled={busy || !gate.enabled}
+          className={`rounded-full px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent ${gate.enabled ? 'bg-nb-accent text-white' : 'cursor-not-allowed bg-nb-border/50 text-nb-muted opacity-60'}`}
           onClick={() => {
             // FIRST synchronous call in the click handler: Chrome only
             // accepts the permission request while the click lasts.
@@ -294,7 +323,7 @@ export function AccountCard({
               });
             })();
           }}>
-          Sign in with Google
+          {gate.enabled ? 'Sign in with Google' : 'Sign in with Google — coming soon (OAuth not configured)'}
         </button>
         {!gate.enabled ? <p className="text-xs text-nb-muted">{gate.reason}</p> : null}
         <input
@@ -321,29 +350,34 @@ export function AccountCard({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={busy || !urlCheck.ok || !email.trim() || !password}
-            aria-describedby={emailDisabledReason ? 'account-email-disabled-reason' : undefined}
+            disabled={busy}
             className={btn}
-            onClick={() =>
-              void act('Login', 'login', { serverUrl: urlCheck.ok ? urlCheck.url : serverUrl, email, password })
-            }>
+            onClick={() => {
+              if (validateEmail(true))
+                void act('Login', 'login', { serverUrl: urlCheck.ok ? urlCheck.url : serverUrl, email, password });
+            }}>
             Login
           </button>
           <button
             type="button"
-            disabled={busy || !urlCheck.ok || !email.trim() || !password}
-            aria-describedby={emailDisabledReason ? 'account-email-disabled-reason' : undefined}
+            disabled={busy}
             className={btn}
-            onClick={() =>
-              void act('Register', 'register', { serverUrl: urlCheck.ok ? urlCheck.url : serverUrl, email, password })
-            }>
+            onClick={() => {
+              if (validateEmail(true))
+                void act('Register', 'register', {
+                  serverUrl: urlCheck.ok ? urlCheck.url : serverUrl,
+                  email,
+                  password,
+                });
+            }}>
             Create account
           </button>
           <button
             type="button"
-            disabled={busy || !urlCheck.ok || !email.trim()}
+            disabled={busy}
             className={btn}
             onClick={() => {
+              if (!validateEmail(false)) return;
               setBusy(true);
               void send('forgot-password', { serverUrl: urlCheck.ok ? urlCheck.url : serverUrl, email }).then(r => {
                 setBusy(false);
@@ -357,12 +391,6 @@ export function AccountCard({
             Forgot password
           </button>
         </div>
-        <button
-          type="button"
-          className="rounded-full border border-nb-border px-3 py-1.5 text-sm text-nb-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent"
-          onClick={skip}>
-          Continue without account
-        </button>
         {emailDisabledReason ? (
           <p id="account-email-disabled-reason" className="text-xs text-nb-muted">
             {emailDisabledReason}

@@ -1,26 +1,29 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Settings → Memory → long-term facts (Stage 4): view, add your own,
 // edit, erase, export. Agent proposals arrive on a card in the panel and
 // are stored only after approval; sensitive facts are refused.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
-import {
-  checkMemoryProposal,
-  exportMemoryFacts,
-  MEMORY_PROMPT_MAX_CHARS,
-  MEMORY_SCOPES,
-  memoryPromptBlock,
-  newMemoryFact,
-} from '@src/lumatrail/long-term-memory';
+import { MEMORY_PROMPT_MAX_CHARS, MEMORY_SCOPES, memoryPromptBlock } from '@src/lumatrail/long-term-memory';
 import type { MemoryFact, MemoryScope } from '@src/lumatrail/long-term-memory';
-import {
-  addMemoryFact,
-  eraseAllMemoryFacts,
-  eraseMemoryFact,
-  listMemoryFacts,
-  writeMemoryFacts,
-} from '@src/store/long-term-memory';
-import { BUILD_ID } from '@src/lumatrail/build-id';
+import { MEMORY_REQUEST } from '@src/ui/protocol';
+
+interface MemoryReply {
+  ok?: boolean;
+  error?: string;
+  generation?: string;
+  workspace?: string;
+  facts?: MemoryFact[];
+  legacyCount?: number;
+  imported?: number;
+  markdown?: string;
+}
+const memoryCommand = (op: string, extra: Record<string, unknown> = {}): Promise<MemoryReply> =>
+  chrome.runtime.sendMessage({ type: MEMORY_REQUEST, op, ...extra }).catch((e: unknown) => ({
+    ok: false,
+    error: String(e),
+  }));
 
 export function LongTermMemoryCard() {
   const [facts, setFacts] = useState<MemoryFact[] | null>(null);
@@ -29,8 +32,41 @@ export function LongTermMemoryCard() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [notice, setNotice] = useState('');
+  const [binding, setBinding] = useState<{ generation: string; workspace: string } | null>(null);
+  const [legacyCount, setLegacyCount] = useState(0);
+  const bindingRef = useRef<{ generation: string; workspace: string } | null>(null);
 
-  const refresh = useCallback(async () => setFacts(await listMemoryFacts()), []);
+  // .28 A1: the worker owns facts. This view only holds a snapshot bound
+  // to a generation+workspace; any invalidation clears editors/drafts.
+  // .30: a generation/workspace change observed on ANY refresh (focus
+  // included) clears drafts — even when the wipe removed no storage key
+  // this tab was watching (empty-store wipe, Codex .28).
+  const applySnapshot = useCallback((reply: MemoryReply) => {
+    if (reply.generation && reply.workspace) {
+      const prev = bindingRef.current;
+      if (prev && (prev.generation !== reply.generation || prev.workspace !== reply.workspace)) {
+        setEditing(null);
+        setEditText('');
+        setDraft('');
+      }
+      bindingRef.current = { generation: reply.generation, workspace: reply.workspace };
+      setBinding(bindingRef.current);
+    }
+    if (Array.isArray(reply.facts)) setFacts(reply.facts);
+    if (typeof reply.legacyCount === 'number') setLegacyCount(reply.legacyCount);
+  }, []);
+  const invalidate = useCallback(
+    async (message?: string) => {
+      setEditing(null);
+      setEditText('');
+      setDraft('');
+      setFacts([]);
+      if (message) setNotice(message);
+      applySnapshot(await memoryCommand('list'));
+    },
+    [applySnapshot],
+  );
+  const refresh = useCallback(async () => applySnapshot(await memoryCommand('list')), [applySnapshot]);
   // Exact prompt budget: what the model actually gets, and how many
   // stored facts the cap leaves out (newest facts win).
   const promptBlock = facts?.length ? memoryPromptBlock(facts) : null;
@@ -38,28 +74,55 @@ export function LongTermMemoryCard() {
   const omittedFacts = facts ? facts.length - includedFacts : 0;
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    // A wipe/account change in another tab clears this snapshot+editor.
+    // Correctness does not rely on this: the worker revalidates on save.
+    const onChanged = (changes: Record<string, unknown>, area: string) => {
+      if (area === 'local' && Object.keys(changes).some(k => k.startsWith('lt.longTermMemory') || k === 'lt.sync.v1'))
+        void invalidate();
+    };
+    const onFocus = () => void refresh();
+    chrome.storage?.onChanged?.addListener(onChanged);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      chrome.storage?.onChanged?.removeListener(onChanged);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [refresh, invalidate]);
+
+  const run = async (op: string, extra: Record<string, unknown>, okNotice: string) => {
+    const reply = await memoryCommand(op, { ...binding, ...extra });
+    if (!reply.ok) {
+      await invalidate(reply.error ?? 'Memory command failed — nothing was written.');
+      return false;
+    }
+    applySnapshot(reply);
+    setNotice(okNotice);
+    return true;
+  };
 
   const addOwn = async () => {
-    const check = checkMemoryProposal({ fact: draft, source: 'user-entered', scope });
-    if (!check.ok) return setNotice(check.reason);
-    setFacts(await addMemoryFact(newMemoryFact(check)));
-    setDraft('');
-    setNotice('Fact stored. It is sent to a model only when the consent card’s memory box is checked.');
+    if (
+      await run(
+        'add',
+        { text: draft, scope },
+        'Fact stored. It is sent to a model only when the consent card’s memory box is checked.',
+      )
+    )
+      setDraft('');
   };
 
   const saveEdit = async (fact: MemoryFact) => {
-    const check = checkMemoryProposal({ fact: editText, source: 'user-entered', scope: fact.scope });
-    if (!check.ok) return setNotice(check.reason);
-    const next = (facts ?? []).map(f => (f.id === fact.id ? { ...f, text: check.text } : f));
-    await writeMemoryFacts(next);
-    setFacts(next);
-    setEditing(null);
-    setNotice('Fact updated.');
+    if (await run('edit', { id: fact.id, expectedVersion: fact.version ?? 1, text: editText }, 'Fact updated.'))
+      setEditing(null);
   };
 
-  const exportFacts = () => {
-    const url = URL.createObjectURL(new Blob([exportMemoryFacts(facts ?? [], BUILD_ID)], { type: 'text/markdown' }));
+  const exportFacts = async () => {
+    const reply = await memoryCommand('export', { ...binding });
+    if (!reply.ok || typeof reply.markdown !== 'string') {
+      await invalidate(reply.error ?? 'Export failed — nothing was downloaded.');
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([reply.markdown], { type: 'text/markdown' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: 'lumatrail-memory-facts.md' });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -70,7 +133,36 @@ export function LongTermMemoryCard() {
       title="Long-term memory facts"
       description="Only facts you approved on a card, or typed here. Page content is never memorized; credentials, codes, payment, health and ID facts are refused. Each fact has a scope and expiry, and reaches a model only under the consent card’s memory box."
       className="flex flex-col gap-3">
-      {notice ? <Notice tone="ok">{notice}</Notice> : null}
+      {notice ? (
+        <Notice tone="ok" onDismiss={() => setNotice('')}>
+          {notice}
+        </Notice>
+      ) : null}
+      {binding ? (
+        <p className="text-sm text-nb-muted">
+          {binding.workspace === 'local-only'
+            ? 'These facts belong to this device only (not signed in). Signing in shows that account’s own facts instead.'
+            : `These facts belong to ${binding.workspace.replace(/^sync:[^|]*\|/, '')}. Other accounts and local-only facts stay separate.`}
+        </p>
+      ) : null}
+      {legacyCount > 0 ? (
+        <div className="flex flex-col gap-2 rounded-lg border border-nb-border px-3 py-2">
+          <p className="text-sm">
+            {legacyCount} fact{legacyCount === 1 ? '' : 's'} from before account separation{' '}
+            {legacyCount === 1 ? 'is' : 'are'} held aside — not shown to any account, not sent to models and not synced.
+            Import {legacyCount === 1 ? 'it' : 'them'} into the current workspace, or discard{' '}
+            {legacyCount === 1 ? 'it' : 'them'}.
+          </p>
+          <div className="flex gap-2">
+            <Button onClick={() => void run('import-legacy', {}, 'Earlier facts imported into this workspace.')}>
+              Import into this workspace
+            </Button>
+            <Button variant="danger" onClick={() => void run('discard-legacy', {}, 'Earlier facts discarded.')}>
+              Discard
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {facts?.length ? (
         <p className="text-sm text-nb-muted" role="status">
           Prompt block: {(promptBlock?.length ?? 0).toLocaleString()} / {MEMORY_PROMPT_MAX_CHARS.toLocaleString()}{' '}
@@ -96,7 +188,10 @@ export function LongTermMemoryCard() {
                     value={editText}
                     maxLength={280}
                     className="rounded-lg border border-nb-border bg-nb-bg px-3 py-2 text-[15px]"
-                    onChange={e => setEditText(e.target.value)}
+                    onChange={e => {
+                      setNotice('');
+                      setEditText(e.target.value);
+                    }}
                   />
                   <div className="flex gap-2">
                     <Button onClick={() => void saveEdit(fact)}>Save</Button>
@@ -117,7 +212,11 @@ export function LongTermMemoryCard() {
                       }}>
                       Edit
                     </Button>
-                    <Button variant="danger" onClick={() => void eraseMemoryFact(fact.id).then(setFacts)}>
+                    <Button
+                      variant="danger"
+                      onClick={() =>
+                        void run('erase', { id: fact.id, expectedVersion: fact.version ?? 1 }, 'Fact erased.')
+                      }>
                       Erase
                     </Button>
                   </div>
@@ -138,7 +237,10 @@ export function LongTermMemoryCard() {
           maxLength={280}
           placeholder="Add a fact about yourself…"
           className="min-w-64 flex-1 rounded-lg border border-nb-border bg-nb-bg px-3 py-2 text-[15px]"
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => {
+            setNotice('');
+            setDraft(e.target.value);
+          }}
         />
         <select
           aria-label="Fact scope"
@@ -154,17 +256,10 @@ export function LongTermMemoryCard() {
         <Button onClick={() => void addOwn()}>Add fact</Button>
       </div>
       <div className="flex gap-2">
-        <Button variant="ghost" onClick={exportFacts}>
+        <Button variant="ghost" onClick={() => void exportFacts()}>
           Export facts
         </Button>
-        <Button
-          variant="danger"
-          onClick={() =>
-            void eraseAllMemoryFacts().then(async () => {
-              await refresh();
-              setNotice('All long-term memory facts erased.');
-            })
-          }>
+        <Button variant="danger" onClick={() => void run('erase-all', {}, 'All long-term memory facts erased.')}>
           Erase all facts
         </Button>
       </div>

@@ -259,7 +259,7 @@ export function App() {
     setDraftPair(next);
     void settingsStorage.set(s => ({ ...s, defaultModel: next.model, reasoning: next.reasoning }));
   };
-  const active = isActive(state.status);
+  const active = isActive(state.status) || state.compacting;
   const ratingCard = useRatingCard(state.conversationId, state.startedAt, active, !!whatsNew);
   /** Sends a command the user gave that starts a run; with the rating card showing, it is their Maybe later. */
   const startRun = (command: PanelCommand) => {
@@ -301,13 +301,13 @@ export function App() {
       }
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (document.querySelector('[role="dialog"]') || document.activeElement?.closest('[role="menu"]')) return;
-      if (isActive(state.status) && state.conversationId && client) {
+      if ((isActive(state.status) || state.compacting) && state.conversationId && client) {
         client.send({ type: 'stop', conversationId: state.conversationId });
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [state.status, state.conversationId, client]);
+  }, [state.status, state.compacting, state.conversationId, client]);
 
   const newChat = (confirmed = false) => {
     if (isActive(state.status) && !confirmed) {

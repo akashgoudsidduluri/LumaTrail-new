@@ -1,7 +1,7 @@
 // Settings → Data → Sync & backup. E2E encrypted: server stores
 // ciphertext only; sync passphrase never leaves this device and is
 // different from the account password.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SettingsCard } from './SettingsCard';
 import { SYNC_REQUEST } from '@src/ui/protocol';
 import { SYNC_CATEGORIES } from '@src/lumatrail/sync';
@@ -24,6 +24,9 @@ interface Reply {
   text?: string;
   serverUrl?: string;
   email?: string;
+  authenticatedEmail?: string;
+  authenticatedServerUrl?: string;
+  revision?: string;
   connected?: boolean;
   categories?: Record<SyncCategory, boolean>;
   versions?: Partial<Record<SyncCategory, number>>;
@@ -48,6 +51,13 @@ export function SyncCard() {
   const [password, setPassword] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [connected, setConnected] = useState(false);
+  // Read-only authenticated identity + worker revision (.27 P0): the
+  // identity line and every account operation bind to these, never to
+  // the editable sign-in fields below.
+  const [authEmail, setAuthEmail] = useState('');
+  const [authServer, setAuthServer] = useState('');
+  const [revision, setRevision] = useState('');
+  const identityRef = useRef('');
   const [categories, setCategories] = useState<Record<SyncCategory, boolean>>({
     vault: true,
     memory: true,
@@ -69,7 +79,7 @@ export function SyncCard() {
   const [oldPassword, setOldPassword] = useState('');
   const [pendingImport, setPendingImport] = useState<{ text: string; preview: string[] } | null>(null);
   const send = async (op: string, extra: Record<string, unknown> = {}): Promise<Reply> =>
-    ((await chrome.runtime.sendMessage({ type: SYNC_REQUEST, op, ...extra }).catch(() => null)) as Reply) ?? {
+    ((await chrome.runtime.sendMessage({ type: SYNC_REQUEST, op, revision, ...extra }).catch(() => null)) as Reply) ?? {
       ok: false,
       error: 'No response from worker',
     };
@@ -78,10 +88,35 @@ export function SyncCard() {
     if (!r.ok) return;
     setConnected(!!r.connected);
     if (r.redirectUri) setRedirectUri(r.redirectUri);
+    // Focus refresh always updates the authenticated identity, server,
+    // categories and revision (.27 P0: it used to return early, so a
+    // stale tab kept showing account A while Push went to B).
+    setAuthEmail(r.authenticatedEmail ?? '');
+    setAuthServer(r.authenticatedServerUrl ?? '');
+    if (r.revision) setRevision(r.revision);
+    if (r.categories) setCategories(r.categories);
+    const identity = `${r.connected ? 'in' : 'out'}|${r.authenticatedServerUrl ?? ''}|${r.authenticatedEmail ?? ''}`;
+    const identityChanged = identityRef.current !== '' && identityRef.current !== identity;
+    identityRef.current = identity;
+    if (identityChanged) {
+      // Nothing typed/confirmed under the old identity carries over:
+      // passphrases, recovery data, sessions and import previews die.
+      setPassphrase('');
+      setPassword('');
+      setOldPassword('');
+      setRecoveryKeyInput('');
+      setShownRecoveryKey('');
+      setPendingImport(null);
+      setSessions([]);
+      setAccountInfo(null);
+      setServerUrl(r.serverUrl ?? '');
+      setEmail(r.email ?? '');
+      if (r.googleClientId) setGoogleClientId(r.googleClientId);
+      return;
+    }
     if (keepEdits) return; // focus refresh must not clobber typed setup
     setServerUrl(r.serverUrl ?? '');
     setEmail(r.email ?? '');
-    if (r.categories) setCategories(r.categories);
     if (r.googleClientId) setGoogleClientId(r.googleClientId);
   };
   useEffect(() => {
@@ -148,7 +183,9 @@ export function SyncCard() {
   const toggle = async (c: SyncCategory, on: boolean) => {
     const next = { ...categories, [c]: on };
     setCategories(next);
-    await send('categories', { categories: next });
+    const r = await send('categories', { categories: next });
+    if (!r.ok) setNote(`Categories failed: ${r.error ?? ''}`);
+    await refresh(true); // categories are part of the revision
   };
   const download = async () => {
     const r = await act('Backup export', 'export', { passphrase });
@@ -210,8 +247,10 @@ export function SyncCard() {
           onClick={() => void act('Login', 'login', { serverUrl: cleanUrl, email, password })}>
           Login
         </button>
-        <span className="text-sm text-nb-muted">
-          {connected ? `Signed in${email ? ' as ' + email : ''}` : 'Not signed in'}
+        <span className="text-sm text-nb-muted" aria-label="Authenticated sync identity">
+          {connected
+            ? `Signed in as ${authEmail || '(unknown)'}${authServer ? ' on ' + authServer : ''}`
+            : 'Not signed in'}
         </span>
       </div>
 
@@ -266,186 +305,202 @@ export function SyncCard() {
           ) : null}
         </div>
       ) : null}
-      <label className="text-sm">
-        Google OAuth client ID (your own, free; must match the server GOOGLE_CLIENT_ID)
-        <input
-          className={input}
-          value={googleClientId}
-          onChange={e => setGoogleClientId(e.target.value)}
-          placeholder="…apps.googleusercontent.com"
-        />
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <button
-          className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
-          disabled={!gate.enabled}
-          onClick={() => {
-            // FIRST synchronous call in the click handler (identity permission).
-            const perm = requestOptionalPermissions(['identity']);
-            void (async () => {
-              if (!(await perm)) {
-                setNote('Identity permission was not granted; Google sign-in needs it.');
-                return;
-              }
-              await act('Google sign-in', 'google-login', { serverUrl: cleanUrl, clientId: googleClientId, password });
-            })();
-          }}>
-          Sign in with Google
-        </button>
-        <button
-          className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
-          disabled={!urlCheck.ok}
-          onClick={() =>
-            void act('Save setup', 'save-google-setup', { serverUrl: cleanUrl, clientId: googleClientId })
-          }>
-          Save setup
-        </button>
-        <button
-          className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
-          disabled={!urlCheck.ok || checkingMethods}
-          onClick={() => void checkMethods()}>
-          {checkingMethods ? 'Checking…' : 'Check sign-in methods'}
-        </button>
-        <button
-          className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
-          disabled={!urlCheck.ok}
-          onClick={() => void act('Magic link', 'magic-link', { serverUrl: cleanUrl, email })}>
-          Email me a magic link
-        </button>
-      </div>
-      <p className="text-sm text-nb-muted">
-        If an email/password account already exists for your email, Google/magic sign-in links to it only when the
-        account password above is filled in (proof it is yours — synced data is kept). Without it, sign-in stops with an
-        explanation and nothing is deleted.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <button
-          className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
-          disabled={!gate.enabled}
-          onClick={() => {
-            if (
-              !window.confirm(
-                'Claim this email from an account you did not create? Its synced data is quarantined on the server for 30 days (not deleted, restorable with its old password), its password and sessions are revoked, and Google sign-in continues.',
-              )
-            )
-              return;
-            const perm = requestOptionalPermissions(['identity']);
-            void (async () => {
-              if (!(await perm)) {
-                setNote('Identity permission was not granted; nothing claimed.');
-                return;
-              }
-              await act('Google claim (quarantine old data)', 'google-login', {
-                serverUrl: cleanUrl,
-                clientId: googleClientId,
-                confirmPurge: true,
-              });
-            })();
-          }}>
-          Claim email via Google (quarantine old data)
-        </button>
-      </div>
-      {!gate.enabled ? <p className="text-sm text-nb-muted">{gate.reason}</p> : null}
-      {redirectUri ? (
-        <p className="text-sm text-nb-muted">
-          Authorized redirect URI for your Google OAuth client: <code>{redirectUri}</code>
-        </p>
-      ) : null}
-      {methodsNote ? <p className="text-sm text-nb-muted">{methodsNote}</p> : null}
-      <div className="flex flex-wrap gap-2">
-        <input
-          aria-label="Magic link code"
-          className={input}
-          value={magicCode}
-          onChange={e => setMagicCode(e.target.value)}
-          placeholder="Magic-link code from email"
-        />
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={() => void act('Magic-link sign-in', 'magic-consume', { code: magicCode, password })}>
-          Use code
-        </button>
-        <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>
-          Logout this device
-        </button>
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={() => {
-            if (window.confirm('Delete sync account and all synced ciphertext on the server? Local data stays.'))
-              void act('Delete account', 'delete-account');
-          }}>
-          Delete sync account
-        </button>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={async () => {
-            const r = await send('sessions');
-            if (r.ok) setSessions(r.sessions ?? []);
-            else setNote(`Sessions failed: ${r.error ?? ''}`);
-          }}>
-          List signed-in devices
-        </button>
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={() => void act('Revoke other devices', 'revoke-others')}>
-          Revoke other devices
-        </button>
-      </div>
-      {sessions.map(s => (
-        <div key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
-          <span>
-            {s.deviceLabel || 'Device'} · since {new Date(s.createdAt).toLocaleString()} · last seen{' '}
-            {new Date(s.lastSeenAt).toLocaleString()}
-            {s.current ? ' · this device' : ''}
-          </span>
-          {!s.current ? (
+      {/* .29 Data split: secondary sync controls collapse; the primary
+          flow (sign in, passphrase, categories, push/pull) stays visible. */}
+      <details id="sync-advanced">
+        <summary className="cursor-pointer text-sm font-medium">
+          Advanced sync: Google, magic link, devices, recovery
+        </summary>
+        <div className="mt-3 flex flex-col gap-2">
+          <label className="text-sm">
+            Google OAuth client ID (your own, free; must match the server GOOGLE_CLIENT_ID)
+            <input
+              className={input}
+              value={googleClientId}
+              onChange={e => setGoogleClientId(e.target.value)}
+              placeholder="…apps.googleusercontent.com"
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
             <button
-              className="rounded border border-nb-border px-2 py-0.5"
-              onClick={async () => {
-                await act('Revoke device', 'revoke-session', { id: s.id });
-                setSessions(sessions.filter(x => x.id !== s.id));
+              className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
+              disabled={!gate.enabled}
+              onClick={() => {
+                // FIRST synchronous call in the click handler (identity permission).
+                const perm = requestOptionalPermissions(['identity']);
+                void (async () => {
+                  if (!(await perm)) {
+                    setNote('Identity permission was not granted; Google sign-in needs it.');
+                    return;
+                  }
+                  await act('Google sign-in', 'google-login', {
+                    serverUrl: cleanUrl,
+                    clientId: googleClientId,
+                    password,
+                  });
+                })();
               }}>
-              Revoke
+              Sign in with Google
             </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
+              disabled={!urlCheck.ok}
+              onClick={() =>
+                void act('Save setup', 'save-google-setup', { serverUrl: cleanUrl, clientId: googleClientId })
+              }>
+              Save setup
+            </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
+              disabled={!urlCheck.ok || checkingMethods}
+              onClick={() => void checkMethods()}>
+              {checkingMethods ? 'Checking…' : 'Check sign-in methods'}
+            </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
+              disabled={!urlCheck.ok}
+              onClick={() => void act('Magic link', 'magic-link', { serverUrl: cleanUrl, email })}>
+              Email me a magic link
+            </button>
+          </div>
+          <p className="text-sm text-nb-muted">
+            If an email/password account already exists for your email, Google/magic sign-in links to it only when the
+            account password above is filled in (proof it is yours — synced data is kept). Without it, sign-in stops
+            with an explanation and nothing is deleted.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="rounded border border-nb-border px-3 py-1 disabled:opacity-40"
+              disabled={!gate.enabled}
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    'Claim this email from an account you did not create? Its synced data is quarantined on the server for 30 days (not deleted, restorable with its old password), its password and sessions are revoked, and Google sign-in continues.',
+                  )
+                )
+                  return;
+                const perm = requestOptionalPermissions(['identity']);
+                void (async () => {
+                  if (!(await perm)) {
+                    setNote('Identity permission was not granted; nothing claimed.');
+                    return;
+                  }
+                  await act('Google claim (quarantine old data)', 'google-login', {
+                    serverUrl: cleanUrl,
+                    clientId: googleClientId,
+                    confirmPurge: true,
+                  });
+                })();
+              }}>
+              Claim email via Google (quarantine old data)
+            </button>
+          </div>
+          {!gate.enabled ? <p className="text-sm text-nb-muted">{gate.reason}</p> : null}
+          {redirectUri ? (
+            <p className="text-sm text-nb-muted">
+              Authorized redirect URI for your Google OAuth client: <code>{redirectUri}</code>
+            </p>
           ) : null}
+          {methodsNote ? <p className="text-sm text-nb-muted">{methodsNote}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <input
+              aria-label="Magic link code"
+              className={input}
+              value={magicCode}
+              onChange={e => setMagicCode(e.target.value)}
+              placeholder="Magic-link code from email"
+            />
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={() => void act('Magic-link sign-in', 'magic-consume', { code: magicCode, password })}>
+              Use code
+            </button>
+            <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>
+              Logout this device
+            </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={() => {
+                if (window.confirm('Delete sync account and all synced ciphertext on the server? Local data stays.'))
+                  void act('Delete account', 'delete-account');
+              }}>
+              Delete sync account
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={async () => {
+                const r = await send('sessions');
+                if (r.ok) setSessions(r.sessions ?? []);
+                else setNote(`Sessions failed: ${r.error ?? ''}`);
+              }}>
+              List signed-in devices
+            </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={() => void act('Revoke other devices', 'revoke-others')}>
+              Revoke other devices
+            </button>
+          </div>
+          {sessions.map(s => (
+            <div key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <span>
+                {s.deviceLabel || 'Device'} · since {new Date(s.createdAt).toLocaleString()} · last seen{' '}
+                {new Date(s.lastSeenAt).toLocaleString()}
+                {s.current ? ' · this device' : ''}
+              </span>
+              {!s.current ? (
+                <button
+                  className="rounded border border-nb-border px-2 py-0.5"
+                  onClick={async () => {
+                    const r = await act('Revoke device', 'revoke-session', { id: s.id });
+                    if (r.ok) {
+                      const listed = await send('sessions');
+                      if (listed.ok) setSessions(listed.sessions ?? []);
+                    }
+                  }}>
+                  Revoke
+                </button>
+              ) : null}
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={async () => {
+                const r = await act('Recovery key', 'recovery-create', { passphrase });
+                if (r.ok && r.recoveryKey) setShownRecoveryKey(r.recoveryKey);
+              }}>
+              Create recovery key for sync passphrase
+            </button>
+          </div>
+          {shownRecoveryKey ? (
+            <p className="text-sm">
+              Save this recovery key offline — shown once, the server cannot unwrap it:
+              <br />
+              <code>{shownRecoveryKey}</code>
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <input
+              aria-label="Recovery key"
+              className={input}
+              value={recoveryKeyInput}
+              onChange={e => setRecoveryKeyInput(e.target.value)}
+              placeholder="LT-XXXX-XXXX-…"
+            />
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={async () => {
+                const r = await act('Recover passphrase', 'recovery-restore', { recoveryKey: recoveryKeyInput });
+                if (r.ok && r.passphrase) setPassphrase(r.passphrase);
+              }}>
+              Recover sync passphrase
+            </button>
+          </div>
         </div>
-      ))}
-      <div className="flex flex-wrap gap-2">
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={async () => {
-            const r = await act('Recovery key', 'recovery-create', { passphrase });
-            if (r.ok && r.recoveryKey) setShownRecoveryKey(r.recoveryKey);
-          }}>
-          Create recovery key for sync passphrase
-        </button>
-      </div>
-      {shownRecoveryKey ? (
-        <p className="text-sm">
-          Save this recovery key offline — shown once, the server cannot unwrap it:
-          <br />
-          <code>{shownRecoveryKey}</code>
-        </p>
-      ) : null}
-      <div className="flex flex-wrap gap-2">
-        <input
-          aria-label="Recovery key"
-          className={input}
-          value={recoveryKeyInput}
-          onChange={e => setRecoveryKeyInput(e.target.value)}
-          placeholder="LT-XXXX-XXXX-…"
-        />
-        <button
-          className="rounded border border-nb-border px-3 py-1"
-          onClick={async () => {
-            const r = await act('Recover passphrase', 'recovery-restore', { recoveryKey: recoveryKeyInput });
-            if (r.ok && r.passphrase) setPassphrase(r.passphrase);
-          }}>
-          Recover sync passphrase
-        </button>
-      </div>
+      </details>
       <label className="text-sm">
         Sync passphrase (encrypts on this device; same on every device; losing it loses synced data)
         <input type="password" className={input} value={passphrase} onChange={e => setPassphrase(e.target.value)} />

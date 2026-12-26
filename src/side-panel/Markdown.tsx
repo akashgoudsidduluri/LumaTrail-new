@@ -110,7 +110,15 @@ function tableRows(node: HTMLTableElement | null): string[][] {
 }
 
 export function toCsv(rows: string[][]): string {
-  return rows.map(r => r.map(c => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(',')).join('\n');
+  // .29: quote \r too, and neutralise spreadsheet formula cells from
+  // page/model text (=, +, -, @, tab/CR-led) so a saved table cannot run
+  // a formula when opened. Plain numbers (incl. negatives) stay numbers.
+  const cell = (c: string) => {
+    const formula = /^[=+\-@\t\r]/.test(c) && !/^-?\d+(\.\d+)?$/.test(c.trim());
+    const value = formula ? `'${c}` : c;
+    return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  };
+  return rows.map(r => r.map(cell).join(',')).join('\n');
 }
 
 function Table({ children }: { children?: ReactNode }) {
@@ -134,7 +142,9 @@ function Table({ children }: { children?: ReactNode }) {
       <div className="mt-1 flex gap-1 font-sans">
         <CopyButton
           text={tableRows(node)
-            .map(r => r.join('\t'))
+            .map(r =>
+              r.map(c => (/^[=+\-@\t\r]/.test(c) && !/^-?\d+(\.\d+)?$/.test(c.trim()) ? `'${c}` : c)).join('\t'),
+            )
             .join('\n')}
           label={t('markdown.copy')}
         />

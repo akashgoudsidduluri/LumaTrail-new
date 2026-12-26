@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // Cards. Titles and fixed lines are the extension's own strings; page and agent text is shown as plain text with
 // control, zero-width and bidirectional characters removed. A card never takes focus when it appears, and its keys work
 // only while it has focus.
@@ -324,6 +325,9 @@ const CONSENT_CATEGORIES: Record<string, MessageKey> = {
   profile: 'card.consent.cat.profile',
   memory: 'card.consent.cat.memory',
   calendar: 'card.consent.cat.calendar',
+  gmail: 'card.consent.cat.gmail',
+  drive: 'card.consent.cat.drive',
+  github: 'card.consent.cat.github',
 };
 
 /**
@@ -335,7 +339,10 @@ const CONSENT_CATEGORIES: Record<string, MessageKey> = {
  */
 function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
-  const optional = Array.isArray(d.optional) ? d.optional.map(String) : [];
+  // Unknown categories get no checkbox — never a fallback label (.28 A2).
+  const optional = Array.isArray(d.optional)
+    ? d.optional.map(String).filter(c => Object.hasOwn(CONSENT_CATEGORIES, c))
+    : [];
   const present = new Set(Array.isArray(d.present) ? d.present.map(String) : []);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const toggle = (category: string, on: boolean) =>
@@ -346,6 +353,7 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
       return next;
     });
   const reasons = Array.isArray(d.reasons) ? d.reasons.map(String).join(', ') : '';
+  const singleRun = ['calendar', 'gmail', 'drive', 'github'].some(c => checked.has(c));
   return (
     <Frame title={t('card.consent.title')} tone="yours">
       {reasons ? <Line>{t('card.consent.changed', { reasons })}</Line> : null}
@@ -365,23 +373,34 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
                 onChange={e => toggle(category, e.target.checked)}
               />
               <span>
-                {t(CONSENT_CATEGORIES[category] ?? 'card.consent.cat.attachments')}
+                {t(CONSENT_CATEGORIES[category]!)}
                 {present.has(category) ? ` (${t('card.consent.present')})` : ''}
+                {typeof (d.connectorAccounts as Record<string, unknown> | undefined)?.[category] === 'string' &&
+                (d.connectorAccounts as Record<string, string>)[category]
+                  ? ` — ${(d.connectorAccounts as Record<string, string>)[category]}`
+                  : ['gmail', 'drive', 'github'].includes(category)
+                    ? ` — ${t('card.consent.accountUnknown')}`
+                    : ''}
               </span>
             </label>
           ))}
         </>
       ) : null}
+      {singleRun ? <Line muted>{t('card.consent.connectorAccount')}</Line> : null}
       <Line muted>
-        {t('card.consent.duration', {
-          minutes: String(d.durationMinutes ?? 30),
-          expiry: String(d.rememberedExpiresAt ?? ''),
-        })}
+        {singleRun
+          ? t('card.consent.connectorOnce', { minutes: String(d.durationMinutes ?? 30) })
+          : t('card.consent.duration', {
+              minutes: String(d.durationMinutes ?? 30),
+              expiry: String(d.rememberedExpiresAt ?? ''),
+            })}
       </Line>
       <Line muted>{t('card.consent.revoke')}</Line>
       <Buttons>
         <button
           type="button"
+          hidden={singleRun}
+          disabled={singleRun}
           className={primary}
           onClick={() =>
             answer({
@@ -422,6 +441,7 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
       <Line muted>
         {t('card.memory.meta', { scope: plain(d.scope), source: plain(d.source), expires: plain(d.expiresAt) })}
       </Line>
+      {d.workspace ? <Line muted>Saved to: {plain(d.workspace)}</Line> : null}
       <Line muted>{t('card.memory.body')}</Line>
       <Buttons>
         <button type="button" className={primary} onClick={() => answer('approve')}>

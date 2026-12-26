@@ -1,6 +1,7 @@
 // Settings → Data: the Privacy choices, how much is stored, where to delete one conversation, the conversations the previous version left
 // (export or delete), and Delete everything, which the worker carries out so that running tasks stop first.
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { PrivacyCard } from './PrivacyCard';
@@ -53,7 +54,7 @@ function PreviousCard({ onDeleted }: { onDeleted: () => void }) {
         </div>
       ) : (
         <div className="flex gap-2">
-          <Button onClick={() => void exportOldChats()}>{t('history.export')}</Button>
+          <Button onClick={() => void exportOldChats()}>Export as Markdown</Button>
           <Button variant="danger" onClick={() => setConfirming(true)}>
             {t('history.delete')}
           </Button>
@@ -67,9 +68,49 @@ function size(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+type DataGroup = 'watches' | 'connectors' | 'relay';
+
+/** .29 Data split: secondary groups start collapsed behind one labelled
+ *  row each, so the page opens on Privacy + Sync + Delete only. */
+function CollapsedGroup({
+  id,
+  title,
+  hint,
+  open,
+  onToggle,
+  children,
+}: {
+  id: string;
+  title: string;
+  hint: string;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <details id={id} open={open} onToggle={e => onToggle((e.target as HTMLDetailsElement).open)}>
+      <summary className="cursor-pointer rounded-xl border border-nb-border bg-nb-bg px-5 py-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent sm:px-8">
+        <span className="text-base font-medium">{title}</span> <span className="text-sm text-nb-muted">{hint}</span>
+      </summary>
+      <div className="mt-4 flex flex-col gap-6">{children}</div>
+    </details>
+  );
+}
+
 export function DataSection() {
   const [used, setUsed] = useState<number | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<DataGroup>>(new Set());
+  const setGroup = (group: DataGroup, open: boolean) =>
+    setOpenGroups(prev => {
+      const next = new Set(prev);
+      if (open) next.add(group);
+      else next.delete(group);
+      return next;
+    });
+  const jumpTo = (group: DataGroup) => {
+    setGroup(group, true);
+    requestAnimationFrame(() => document.getElementById(`data-${group}`)?.scrollIntoView({ block: 'start' }));
+  };
   const syncRef = useRef<HTMLDivElement>(null);
   // Deep link options.html#data (account card "Full sync settings"):
   // land on Sync, the card that link is about. The Advanced phone-relay
@@ -96,29 +137,62 @@ export function DataSection() {
   return (
     <div className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.data')}</h2>
+      <nav aria-label={t('settings.nav.data')} className="flex flex-wrap gap-2 text-sm">
+        {(
+          [
+            ['watches', 'Watches'],
+            ['connectors', 'Connectors'],
+            ['relay', 'Phone relay'],
+          ] as Array<[DataGroup, string]>
+        ).map(([group, label]) => (
+          <Button key={group} variant="ghost" onClick={() => jumpTo(group)}>
+            {label}
+          </Button>
+        ))}
+      </nav>
       <PrivacyCard />
       <div id="data-sync" ref={syncRef} className="scroll-mt-4">
         <SyncCard />
       </div>
-      <WatchesCard />
-      <ConnectorsCard />
+      <CollapsedGroup
+        id="data-watches"
+        title="Watches"
+        hint="Price/page monitoring you created."
+        open={openGroups.has('watches')}
+        onToggle={open => setGroup('watches', open)}>
+        <WatchesCard />
+      </CollapsedGroup>
+      <CollapsedGroup
+        id="data-connectors"
+        title="Connectors (experimental)"
+        hint="Gmail, Drive, GitHub and Calendar access."
+        open={openGroups.has('connectors')}
+        onToggle={open => setGroup('connectors', open)}>
+        <ConnectorsCard />
+      </CollapsedGroup>
       <PreviousCard onDeleted={measure} />
-      <details
+      <CollapsedGroup
         id="data-relay"
-        className="flex flex-col gap-6"
-        open={advancedOpen}
-        onToggle={e => setAdvancedOpen((e.target as HTMLDetailsElement).open)}>
-        <summary className="cursor-pointer text-sm font-medium">Advanced: phone relay</summary>
-        <div className="mt-4 flex flex-col gap-6">
-          <RelayCard />
-        </div>
-      </details>
+        title="Advanced: phone relay"
+        hint="Send/stop from your phone; approvals stay here."
+        open={openGroups.has('relay')}
+        onToggle={open => setGroup('relay', open)}>
+        <RelayCard />
+      </CollapsedGroup>
       <SettingsCard
         title={t('data.everything')}
         description={`${used === null ? '' : `${t('data.usageLine', { used: size(used) })} `}${t('data.conversationsHint')} ${t('data.everythingHint')}`}
         className="flex flex-col gap-2">
-        {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
-        {deleteError ? <Notice tone="warn">{deleteError}</Notice> : null}
+        {deleted ? (
+          <Notice tone="ok" onDismiss={() => setDeleted(false)} dismissLabel={t('common.close')}>
+            {t('data.deleted')}
+          </Notice>
+        ) : null}
+        {deleteError ? (
+          <Notice tone="warn" onDismiss={() => setDeleteError('')} dismissLabel={t('common.close')}>
+            {deleteError}
+          </Notice>
+        ) : null}
         {confirming ? (
           <div className="flex gap-2">
             <Button
@@ -150,7 +224,14 @@ export function DataSection() {
             </Button>
           </div>
         ) : (
-          <Button className="self-start" variant="danger" onClick={() => setConfirming(true)}>
+          <Button
+            className="self-start"
+            variant="danger"
+            onClick={() => {
+              setDeleted(false);
+              setDeleteError('');
+              setConfirming(true);
+            }}>
             {t('data.everything')}
           </Button>
         )}

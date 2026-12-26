@@ -47,6 +47,10 @@ export type DataClass =
 export const REQUIRED_CATEGORIES: readonly DataClass[] = ['goal', 'messages', 'observations', 'tool-errors'];
 
 /** Categories that need an explicit opt-in on the consent card, off by default. */
+/** Connector categories: run-only consent, never remembered (.28 A2). */
+export const CONNECTOR_CATEGORIES: readonly DataClass[] = ['calendar', 'gmail', 'drive', 'github'];
+export const isConnectorCategory = (c: string): boolean => CONNECTOR_CATEGORIES.includes(c as DataClass);
+
 export const OPTIONAL_CATEGORIES: readonly DataClass[] = [
   'prior-history',
   'attachments',
@@ -314,7 +318,9 @@ export function buildConsentProposal(options: BuildProposalOptions): ConsentProp
       // The profile name / approved memory facts are only offered when present.
       (c !== 'profile' || present.includes('profile')) &&
       (c !== 'memory' || present.includes('memory')) &&
-      (c !== 'calendar' || present.includes('calendar')),
+      // Connectors are offered only when actually connected/present:
+      // a disconnected or unknown connector can never be granted.
+      (!isConnectorCategory(c) || present.includes(c)),
   );
   return Object.freeze({
     providerId: options.providerId,
@@ -385,6 +391,8 @@ export class ConsentGate {
     const categories = [...new Set(decision.categories)].filter(c => offered.has(c) && c !== 'screenshots');
     for (const c of proposal.required) if (!categories.includes(c)) categories.push(c);
     const screenshotsAllowed = decision.screenshots === true && proposal.optional.includes('screenshots');
+    // Connector access is run-only in the worker, whatever the view asked.
+    const remember = decision.remember === true && !categories.some(isConnectorCategory);
     this.#grant = createProviderGrant({
       providerId: proposal.providerId,
       model: proposal.model,
@@ -393,8 +401,8 @@ export class ConsentGate {
       dataClasses: categories,
       screenshotsAllowed,
       decidedAt: now,
-      expiresAt: decision.remember ? now + REMEMBERED_CONSENT_MS : now + proposal.durationMs,
-      remembered: decision.remember === true,
+      expiresAt: remember ? now + REMEMBERED_CONSENT_MS : now + Math.min(proposal.durationMs, CONSENT_DURATION_MS),
+      remembered: remember,
     });
     this.#state = 'approved';
     return this.#grant;
@@ -406,7 +414,8 @@ export class ConsentGate {
    * the gate stays undecided, so the card is shown before any release.
    */
   adopt(grant: ProviderGrant, now: number = Date.now()): boolean {
-    if (!grant.remembered || grant.expiresAt === NO_EXPIRY || now >= grant.expiresAt) return false;
+    if (!grant.remembered || grant.dataClasses.some(isConnectorCategory)) return false;
+    if (grant.expiresAt === NO_EXPIRY || now >= grant.expiresAt) return false;
     this.#grant = grant;
     this.#decidedAt = grant.decidedAt;
     this.#state = 'approved';

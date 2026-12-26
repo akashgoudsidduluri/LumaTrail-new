@@ -141,3 +141,25 @@ export function connectorGrantCovers(
   }
   return true;
 }
+
+/**
+ * Consent-card account identity (.30 P1): the display label for a bound
+ * connector account (`gmail:a@b` -> `a@b`, `github:123` -> `GitHub
+ * account #123`), or '' when unknown. A grant captured against one
+ * account must never dispatch under another: unknown-at-consent or
+ * changed-since-consent both refuse.
+ */
+export function connectorAccountDisplay(accountId: string | undefined | null): string {
+  if (!accountId) return '';
+  const [kind, ...rest] = accountId.split(':');
+  const id = rest.join(':');
+  if (!id) return '';
+  return kind === 'github' ? `GitHub account #${id}` : id;
+}
+
+export function connectorAccountMatches(
+  captured: string | undefined | null,
+  current: string | undefined | null,
+): boolean {
+  return !!captured && !!current && captured === current;
+}

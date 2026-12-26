@@ -1,3 +1,4 @@
+// Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 import type { StoredConnectorTokens } from '../lumatrail/connector-apis';
 import { vaultPut, vaultRemove, vaultSession, readVaultRecord } from './vault';
 export type ConnectorKey = 'gmail' | 'drive' | 'github';
@@ -39,4 +40,15 @@ export async function clearConnectorTokens(k: ConnectorKey): Promise<boolean> {
   if (!vaultSession.unlocked) return false;
   await vaultRemove(entry(k));
   return true;
+}
+
+/** Bound account id for a connector, or '' when unknown/vault locked (.30 P1). */
+export function connectorAccountId(k: ConnectorKey): string {
+  try {
+    if (!vaultSession.unlocked) return '';
+    const t = readConnectorTokens(k);
+    return typeof t?.accountId === 'string' ? t.accountId : '';
+  } catch {
+    return '';
+  }
 }

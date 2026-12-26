@@ -378,13 +378,129 @@ function headingText(root: HtmlNode): string {
   const title = findAll(root, n => n.tag === 'title')[0];
   return title ? normalizeText(nodeText(title)) : '';
 }
+const singular = (t: string): string =>
+  t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y` : t.length > 3 && t.endsWith('s') ? t.slice(0, -1) : t;
 const nameTokens = (s: string): Set<string> =>
   new Set(
     s
       .toLowerCase()
       .split(/[^\p{L}\p{N}]+/u)
-      .filter(t => t.length >= 3 && !/^\d+$/.test(t)),
+      .filter(t => t.length >= 3 && !/^\d+$/.test(t))
+      .map(singular),
   );
+// Accessory words (.27): an offer for the case/cover/strap of a product
+// is a different product from the product itself, however many brand or
+// model words they share ("Aster Headphones Carry Case" ₹499 is not
+// "Aster Wireless Headphones" ₹5,499). Singularized forms.
+const ACCESSORY_TOKENS = new Set([
+  'case',
+  'cover',
+  'strap',
+  'charger',
+  'cable',
+  'adapter',
+  'adaptor',
+  'mount',
+  'stand',
+  'holder',
+  'pouch',
+  'sleeve',
+  'skin',
+  'protector',
+  'replacement',
+  'spare',
+  'accessory',
+  'dock',
+  'cradle',
+  'bag',
+  'earpad',
+  'cushion',
+  'refill',
+  'filter',
+  'battery',
+  'remote',
+  'stylus',
+  'keyboard',
+  'mouse',
+]);
+const accessoryTokens = (tokens: ReadonlySet<string>): Set<string> =>
+  new Set([...tokens].filter(t => ACCESSORY_TOKENS.has(t)));
+
+/**
+ * Substantial name match (.27): one shared word (usually just the brand)
+ * never binds a structured offer to the heading product. The offer must
+ * share at least half of the shorter name and, for a multi-word heading,
+ * at least two words; accessory words must agree on both sides.
+ */
+const VARIANT_TOKENS = new Set([
+  'pro',
+  'max',
+  'ultra',
+  'plus',
+  'mini',
+  'lite',
+  'air',
+  'fe',
+  'se',
+  'xl',
+  'xs',
+  'premium',
+  'standard',
+  'basic',
+]);
+// Capacity/size variant tokens (.30 P1): a 256GB heading must never bind
+// a 128GB offer's price, and an offer that does not state the heading's
+// variant cannot verify it — abstain ("cannot verify this variant").
+const capacityTokens = (s: string): Set<string> =>
+  new Set(
+    [...s.toLowerCase().matchAll(/(\d+(?:\.\d+)?)\s*(gb|tb|mb|mah|inches|inch|mm|cm|kg|ml|hz|mp)\b/g)].map(
+      m => `${m[1]}${m[2] === 'inches' ? 'inch' : m[2]}`,
+    ),
+  );
+function nameMatchesHeading(headingTokens: ReadonlySet<string>, name: string, heading = ''): boolean {
+  const tokens = nameTokens(name);
+  if (!tokens.size || !headingTokens.size) return false;
+  const headingCapacity = capacityTokens(heading);
+  const offerCapacity = capacityTokens(name);
+  if (headingCapacity.size !== offerCapacity.size || [...offerCapacity].some(t => !headingCapacity.has(t)))
+    return false;
+  // Variant identity (.28 B): Pro heading + Mini offer must abstain.
+  const headingVariant = new Set([...headingTokens].filter(t => VARIANT_TOKENS.has(t)));
+  const offerVariant = new Set([...tokens].filter(t => VARIANT_TOKENS.has(t)));
+  if (headingVariant.size !== offerVariant.size || [...offerVariant].some(t => !headingVariant.has(t))) return false;
+  const headingAccessory = accessoryTokens(headingTokens);
+  const offerAccessory = accessoryTokens(tokens);
+  if (headingAccessory.size !== offerAccessory.size || [...offerAccessory].some(t => !headingAccessory.has(t)))
+    return false;
+  const overlap = [...tokens].filter(t => headingTokens.has(t)).length;
+  const shorter = Math.min(headingTokens.size, tokens.size);
+  if (overlap < Math.ceil(shorter / 2)) return false;
+  if (headingTokens.size >= 2 && overlap < 2) return false;
+  return true;
+}
+
+/** Visible main-content text with struck-through/old-price elements removed. */
+function visibleMainText(root: HtmlNode): string {
+  const body = findAll(root, n => n.tag === 'body')[0] ?? root;
+  const parts: string[] = [];
+  const stack: HtmlNode[] = [body];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.tag === '#text') {
+      parts.push(node.text);
+      continue;
+    }
+    if (node !== body) {
+      if (SKIP_TEXT_TAGS.has(node.tag) || CHROME_TAGS.has(node.tag)) continue;
+      if (['s', 'del', 'strike'].includes(node.tag)) continue;
+      if (/(old|was|cross|mrp|list[-_ ]?price|strike)/i.test(`${node.attrs.class ?? ''} ${node.attrs.id ?? ''}`))
+        continue;
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+  }
+  return normalizeText(parts.join(' ')) || mainText(root);
+}
+
 export function structuredPriceConflictsHeading(
   root: HtmlNode,
   price: { amount: number; currency?: string },
@@ -397,15 +513,23 @@ export function structuredPriceConflictsHeading(
     const r = priceFromMatch(headingPrice);
     if (r.ok && r.amount !== price.amount) return true;
   }
+  // Visible price conflict (.27): the page visibly prices its main
+  // product, and no visible amount is the structured one — the
+  // structured offer is for something else (the ₹499 case beside the
+  // ₹5,499 headphones). Uncertain, never a match.
+  const visible: Array<{ amount: number; currency?: string }> = [];
+  for (const m of visibleMainText(root).matchAll(new RegExp(PRICE_TOKEN, 'gi'))) {
+    const r = priceFromMatch(m);
+    if (r.ok) visible.push({ amount: r.amount, currency: r.currency });
+  }
+  if (
+    visible.length &&
+    !visible.some(v => v.amount === price.amount && (!v.currency || !price.currency || v.currency === price.currency))
+  )
+    return true;
   if (productNames.length) {
     const headingTokens = nameTokens(heading.replace(new RegExp(PRICE_TOKEN, 'gi'), ' '));
-    if (headingTokens.size) {
-      const matches = productNames.some(name => {
-        const tokens = nameTokens(name);
-        return [...tokens].some(t => headingTokens.has(t));
-      });
-      if (!matches) return true;
-    }
+    if (headingTokens.size && !productNames.some(name => nameMatchesHeading(headingTokens, name, heading))) return true;
   }
   return false;
 }
@@ -460,7 +584,10 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
       if (amount === 'ambiguous') return { ok: false, reason: 'ambiguous' };
       if (typeof amount !== 'number') continue;
       const currency = jsonPath(offer, 'priceCurrency') ?? jsonPath(obj, 'priceCurrency');
-      if (typeof jsonPath(obj, 'name') === 'string') ldNames.push(String(jsonPath(obj, 'name')));
+      const offerName = [jsonPath(obj, 'name'), jsonPath(offer, 'name'), jsonPath(obj, 'sku'), jsonPath(offer, 'sku')]
+        .filter((v): v is string => typeof v === 'string' && !!v.trim())
+        .join(' ');
+      if (offerName) ldNames.push(offerName);
       ldPrices.push({
         amount,
         currency: typeof currency === 'string' ? currency.toUpperCase() : undefined,
@@ -513,25 +640,7 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
     const fromItems = distinct(prices);
     if (fromItems) return fromItems;
   }
-  // Main text with struck-through / old-price elements removed (iterative).
-  const body = findAll(root, n => n.tag === 'body')[0] ?? root;
-  const parts: string[] = [];
-  const stack: HtmlNode[] = [body];
-  while (stack.length) {
-    const node = stack.pop()!;
-    if (node.tag === '#text') {
-      parts.push(node.text);
-      continue;
-    }
-    if (node !== body) {
-      if (SKIP_TEXT_TAGS.has(node.tag) || CHROME_TAGS.has(node.tag)) continue;
-      if (['s', 'del', 'strike'].includes(node.tag)) continue;
-      if (/(old|was|cross|mrp|list[-_ ]?price|strike)/i.test(`${node.attrs.class ?? ''} ${node.attrs.id ?? ''}`))
-        continue;
-    }
-    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
-  }
-  const text = normalizeText(parts.join(' ')) || mainText(root);
+  const text = visibleMainText(root);
   const labelledPrices = [];
   for (const m of text.matchAll(
     new RegExp(String.raw`(?:price|now|sale|our price|offer price|deal)\D{0,24}?(${PRICE_TOKEN})`, 'gi'),

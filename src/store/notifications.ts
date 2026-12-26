@@ -4,6 +4,7 @@
 // Desktop notifications are a best-effort mirror of these records; the
 // record (with its click destination) is the source of truth.
 import { withStorageLock } from './storage-lock';
+import { assertWipeEpoch, currentWipeEpoch } from './generation';
 
 export type NotificationKind = 'task-finished' | 'approval-needed' | 'watch' | 'sign-in';
 
@@ -69,8 +70,28 @@ async function writeNotifications(items: readonly AppNotification[]): Promise<vo
  */
 export async function addNotification(
   input: Omit<AppNotification, 'at' | 'read'> & { at?: number },
+  epoch?: number,
 ): Promise<{ notification: AppNotification; deduped: boolean }> {
-  return withStorageLock('notifications', () => addNotificationLocked(input));
+  // Epoch is carried INTO the lock (.27 P0): checking before queueing
+  // was the bug — an add blocked behind the lock while delete-everything
+  // ran committed after the wipe and resurrected the inbox. The check
+  // inside the locked section, after the wait, is the commit boundary.
+  return withStorageLock('notifications', async () => {
+    if (epoch !== undefined) assertWipeEpoch(epoch, 'Notification');
+    return addNotificationLocked(input);
+  });
+}
+
+/**
+ * Hold the inbox lock across a caller's commit. Delete-everything uses
+ * this (nested inside the data lock — the one lock order is
+ * data -> notifications) so its wholesale clear + verification cannot
+ * interleave with an inbox mutation from any context (worker, panel,
+ * Settings): a queued mutation either commits before the clear (and is
+ * cleared) or runs after it (and epoch/no-op checks stop recreation).
+ */
+export function withNotificationsLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withStorageLock('notifications', fn);
 }
 
 async function addNotificationLocked(
@@ -86,12 +107,31 @@ async function addNotificationLocked(
     at: input.at ?? Date.now(),
     read: false,
   };
-  await writeNotifications([...items.filter(n => n.id !== input.id), notification]);
+  // Collapse obsolete approvals (.28 B): a newer approval for the same
+  // conversation supersedes older unread ones; a finished task clears them.
+  const kept = items.filter(n => {
+    if (n.id === input.id) return false;
+    if (
+      n.kind === 'approval-needed' &&
+      !n.read &&
+      input.conversationId &&
+      n.conversationId === input.conversationId &&
+      (input.kind === 'approval-needed' || input.kind === 'task-finished')
+    )
+      return false;
+    return true;
+  });
+  await writeNotifications([...kept, notification]);
   return { notification, deduped: false };
 }
 
-export async function markNotificationsRead(ids?: readonly string[]): Promise<AppNotification[]> {
-  return withStorageLock('notifications', () => markNotificationsReadLocked(ids));
+export async function markNotificationsRead(ids?: readonly string[], epoch?: number): Promise<AppNotification[]> {
+  return withStorageLock('notifications', async () => {
+    // Stale epoch: no write at all, so a pre-wipe mark-read queued
+    // behind the lock cannot recreate the inbox key after the wipe.
+    if (epoch !== undefined && epoch !== currentWipeEpoch()) return listNotifications();
+    return markNotificationsReadLocked(ids);
+  });
 }
 
 async function markNotificationsReadLocked(ids?: readonly string[]): Promise<AppNotification[]> {
@@ -103,13 +143,19 @@ async function markNotificationsReadLocked(ids?: readonly string[]): Promise<App
   return items;
 }
 
-export async function clearNotifications(): Promise<void> {
-  await withStorageLock('notifications', () => chrome.storage.local.remove(NOTIFICATIONS_KEY));
+export async function clearNotifications(epoch?: number): Promise<void> {
+  await withStorageLock('notifications', async () => {
+    if (epoch !== undefined && epoch !== currentWipeEpoch()) return;
+    await chrome.storage.local.remove(NOTIFICATIONS_KEY);
+  });
 }
 
 /** Remove notifications whose id starts with prefix; returns removed ids. */
-export async function removeNotificationsByIdPrefix(prefix: string): Promise<string[]> {
-  return withStorageLock('notifications', () => removeNotificationsByIdPrefixLocked(prefix));
+export async function removeNotificationsByIdPrefix(prefix: string, epoch?: number): Promise<string[]> {
+  return withStorageLock('notifications', async () => {
+    if (epoch !== undefined && epoch !== currentWipeEpoch()) return [];
+    return removeNotificationsByIdPrefixLocked(prefix);
+  });
 }
 
 async function removeNotificationsByIdPrefixLocked(prefix: string): Promise<string[]> {
