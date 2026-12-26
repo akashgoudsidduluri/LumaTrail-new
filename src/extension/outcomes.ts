@@ -3,6 +3,7 @@
 // after the effect cannot cause a replay. Records hold no target text,
 // content, secrets or private data — category/action/origin/digest only.
 import type { OutcomePort } from '@src/browser-control';
+import { currentWipeEpoch, wipeEpochCurrent } from '@src/store/generation';
 import { OutcomeJournal } from '@src/lumatrail/outcome';
 import type { ReceiptStatus, WriteRecord } from '@src/lumatrail/outcome';
 
@@ -21,6 +22,8 @@ export interface OutcomeStore {
   list(): Promise<WriteRecord[]>;
   reconcile(writeId: string, receipt: ReceiptStatus): Promise<'verified' | 'failed' | 'still-uncertain'>;
   markUncertain(writeId: string): Promise<void>;
+  /** Delete-everything: forget in-memory records so a later persist cannot rewrite them. */
+  reset(): Promise<void>;
 }
 
 export function createOutcomeStore(storage: OutcomeStorage): OutcomeStore {
@@ -53,10 +56,13 @@ export function createOutcomeStore(storage: OutcomeStorage): OutcomeStore {
   };
 
   const run = <T>(fn: (j: OutcomeJournal) => Promise<T> | T): Promise<T> => {
+    const epoch = currentWipeEpoch();
     const next = queue.then(async () => {
       const j = await load();
       const result = await fn(j);
-      await persist(j);
+      // A journal write queued before delete-everything must not
+      // resurrect the outcome journal after the wipe (.25 B).
+      if (wipeEpochCurrent(epoch)) await persist(j);
       return result;
     });
     queue = next.catch(() => undefined);
@@ -83,12 +89,23 @@ export function createOutcomeStore(storage: OutcomeStorage): OutcomeStore {
 
   return {
     port,
-    list: () => run(j => j.snapshot()),
+    list: async () => {
+      const j = await load();
+      return j.snapshot();
+    },
     reconcile: (writeId, receipt) => run(j => j.reconcile(writeId, receipt)),
     markUncertain: writeId =>
       run(j => {
         if (j.get(writeId)) j.markUncertain(writeId);
       }),
+    reset() {
+      const next = queue.then(async () => {
+        journal = OutcomeJournal.restore([]);
+        await storage.set({ [OUTCOME_JOURNAL_KEY]: [] });
+      });
+      queue = next.catch(() => undefined);
+      return next;
+    },
   };
 }
 

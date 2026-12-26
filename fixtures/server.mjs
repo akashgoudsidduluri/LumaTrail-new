@@ -73,6 +73,7 @@ const llm = {
 };
 /** The fake PostHog: the events it received, and how many more to refuse. */
 const posthog = { events: [], fail: 0 };
+const watchState = new Map();
 export const autorunEvents = new EventEmitter();
 
 export function queueAutorunJob(job) {
@@ -128,7 +129,56 @@ async function handle(req, res) {
   if (path.startsWith('/__')) {
     if (path === '/__watch/price') {
       const price = url.searchParams.get('p') ?? '949';
-      return send(res, 200, `<html><body><h1>Fixture earbuds</h1><p>Price ₹${price}</p><p>In stock</p></body></html>`, { 'content-type': 'text/html; charset=utf-8' });
+      return send(res, 200, `<html><body><h1>Fixture earbuds</h1><p>Price ₹${price}</p><p>In stock</p></body></html>`, {
+        'content-type': 'text/html; charset=utf-8',
+      });
+    }
+    if (path === '/__watch/set') {
+      const key = url.searchParams.get('k') ?? 'default';
+      const state = watchState.get(key) ?? { price: '949', text: 'All systems Operational', items: ['Alpha'] };
+      for (const field of ['price', 'text'])
+        if (url.searchParams.has(field)) state[field] = url.searchParams.get(field);
+      if (url.searchParams.has('items')) state.items = url.searchParams.get('items').split(',').filter(Boolean);
+      watchState.set(key, state);
+      return send(res, 200, { ok: true, state });
+    }
+    if (path === '/__watch/page') {
+      const state = watchState.get(url.searchParams.get('k') ?? 'default') ?? {
+        price: '949',
+        text: 'All systems Operational',
+        items: ['Alpha'],
+      };
+      const items = state.items.map(i => `<li>${i}</li>`).join('');
+      return send(
+        res,
+        200,
+        `<html><body><h1>Fixture product</h1><p>Price ₹${state.price}</p><p>${state.text}</p><ul class="jobs">${items}</ul></body></html>`,
+        { 'content-type': 'text/html; charset=utf-8' },
+      );
+    }
+    if (path === '/__watch/status') {
+      const code = Number(url.searchParams.get('code') ?? 403);
+      return send(res, code, `<html><body>Fixture status ${code}</body></html>`, {
+        'content-type': 'text/html; charset=utf-8',
+      });
+    }
+    if (path === '/__watch/empty') {
+      return send(res, 200, '<html><body><div id="root"></div><script>render()</script></body></html>', {
+        'content-type': 'text/html; charset=utf-8',
+      });
+    }
+    if (path === '/__watch/login-redirect') {
+      const port = (req.headers.host ?? '').split(':')[1] ?? PORT;
+      res.writeHead(302, { location: `http://127.0.0.1:${port}/__watch/login` });
+      return res.end();
+    }
+    if (path === '/__watch/login') {
+      return send(res, 200, '<html><body><h1>Sign in</h1><p>Login required</p></body></html>', {
+        'content-type': 'text/html; charset=utf-8',
+      });
+    }
+    if (path === '/__watch/json') {
+      return send(res, 200, { status: url.searchParams.get('status') ?? 'ok' });
     }
     if (path === '/__requests') {
       const requests = [...counters].map(([key, n]) => {

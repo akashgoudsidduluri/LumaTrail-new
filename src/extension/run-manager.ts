@@ -5,14 +5,13 @@ import type { FallbackTurnContext, FallbackTurnOutcome, LoopEnd } from '@src/age
 import type { HostPort } from '@src/agent/ports';
 import type { Session, UserStepDetails } from '@src/browser-control';
 import { agentSystemPrompt } from '@src/agent/prompt';
-import { toolsForRun } from '@src/agent/tools';
+import { COMPACT_CONTEXT_MAX, toolsForRun } from '@src/agent/tools';
 import { toDisplay } from '@src/agent/display';
 import {
   activeBranch,
   appendEntry,
   createConversation,
   deleteConversation,
-  deleteEverything,
   getConversation,
   listConversations,
   getRun,
@@ -53,12 +52,15 @@ import type {
 import { EMPTY_GUARDS, UNFINISHED, ZERO_USAGE, addUsage } from '@src/store/types';
 import type { AttachmentRef, PanelCommand, PanelEventBody } from '@src/ui/protocol';
 import { createAgentSession, layerPort } from './agent-session';
-import { TabScope } from './bindings';
+import { TabScope, clearScopeState } from './bindings';
 import { PageBorder, injectBorder, listenForBorder } from './border';
 import { addPromptRoute, controllerReady } from './layer';
 import { Permissions } from './permissions';
 import { PromptBroker } from './prompt-broker';
 import { notifyFinished, notifyNeeds } from './notify';
+import { eraseAllLocalData } from './erase-all';
+import { bumpWipeEpoch, currentWipeEpoch, wipeEpochCurrent } from '@src/store/generation';
+import { stopRelayClient } from './relay-client';
 import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
 import { checkSave } from '@src/agent/save-file';
@@ -67,11 +69,9 @@ import { checkPdf } from '@src/agent/pdf-tool';
 import { generatePdf } from '@src/lumatrail/pdf';
 import { conversationMarkdown, exportName } from '@src/agent/export';
 import { isBlockedSite, quote } from '@src/browser-control';
-import { clearShortcuts, isStartUrl } from '@src/store/shortcuts';
-import { OLD_KEYS, UPGRADE_KEY, deleteOldChats } from '@src/store/legacy';
+import { isStartUrl } from '@src/store/shortcuts';
 import { upgradeFromOldVersion } from './upgrade';
-import { WHATS_NEW_KEY } from '@src/store/whats-new';
-import { RATING_ANSWER_KEY, RATING_KEY, afterFinishedRun, ratingStorage } from '@src/store/rating';
+import { afterFinishedRun, ratingStorage } from '@src/store/rating';
 import { requestOutputLimit, streamTurn } from '@src/llm';
 import type { ToolCallRequest } from '@src/llm';
 import { turnEffort } from '@src/agent/run';
@@ -85,12 +85,30 @@ import { effectiveBaseUrl, livePair, ModelUnavailable, resolveModel } from './mo
 import { createRunApprovals } from './approvals';
 import { outcomeStore } from './outcomes';
 import { rememberedConsentStore } from './consent-store';
-import { checkMemoryProposal, memoryPromptBlock, newMemoryFact } from '@src/lumatrail/long-term-memory';
-import { addMemoryFact, listMemoryFacts, LONG_TERM_MEMORY_KEY } from '@src/store/long-term-memory';
-import { newWatch, validateWatchInput, watchConsentScope, WATCH_MAX_COUNT } from '@src/lumatrail/watch';
-import type { WatchConditionKind } from '@src/lumatrail/watch';
-import { eraseWatch, listWatches, upsertWatch } from '@src/store/watches';
-import { syncWatchAlarms } from './watch-runner';
+import {
+  checkMemoryProposal,
+  findEvidenceEntry,
+  memoryPromptBlock,
+  newMemoryFact,
+} from '@src/lumatrail/long-term-memory';
+import { addMemoryFact, listMemoryFacts } from '@src/store/long-term-memory';
+import {
+  newWatch,
+  validateWatchInput,
+  watchConditionLabel,
+  watchConsentScope,
+  watchStateAt,
+  WATCH_MAX_COUNT,
+} from '@src/lumatrail/watch';
+import type { WatchCondition, WatchConditionKind, WatchExtract, WatchRecipe } from '@src/lumatrail/watch';
+import { listWatches } from '@src/store/watches';
+import {
+  checkWatchManually,
+  runWatchCheck,
+  serializedWatchMutation,
+  syncWatchAlarms,
+  deleteWatchAndNotices,
+} from './watch-runner';
 import {
   buildConsentProposal,
   ConsentGate,
@@ -141,6 +159,8 @@ interface ActiveRun {
   runId: string;
   controller: AbortController;
   done: Promise<void>;
+  /** Wipe epoch the run started under; post-wipe completions write nothing. */
+  epoch: number;
   /** Set once the loop exists: `/compact` asks it for compaction at the next turn boundary. */
   loop?: AgentLoop;
 }
@@ -308,7 +328,7 @@ export class RunManager {
       // Out of view, the user hears about it.
       const prompt = this.broker.promptsOf(conversationId).at(-1);
       if (open && prompt && !(await this.#inView(conversationId))) {
-        await notifyNeeds(prompt, (await this.scope.tabsOf(conversationId))[0]);
+        await notifyNeeds(prompt, (await this.scope.tabsOf(conversationId))[0], this.#runs.get(conversationId)?.epoch);
       }
     }
   }
@@ -854,36 +874,42 @@ export class RunManager {
   }
 
   /**
-   * Settings → Data → Delete everything: every conversation as above, then the stores, the shortcuts, and the settings,
-   * models, keys and site rules, and whatever the previous version left. The layer's own state is not the user's data and
-   * stays.
+   * Settings → Data → Delete everything: running tasks stop first, then
+   * eraseAllLocalData clears every store wholesale (storage local+session,
+   * IndexedDB, alarms, notifications, in-memory caches) — not a key
+   * allowlist, which is how the vault/sync/relay/connector state used to
+   * survive. Local only: sync-server/provider copies are separate and
+   * Settings says so. The analytics wrapper re-writes only the user's
+   * two privacy switches afterwards.
    */
   async deleteAll(): Promise<void> {
+    // Barrier first (.25 B): sends/runs/watch/sync work captured under the
+    // old epoch abort before their next persist instead of recreating
+    // state while conversations are being deleted.
+    bumpWipeEpoch();
     // A move from the previous version that is still running would write its data back after the deletion.
     await upgradeFromOldVersion().catch(() => undefined);
-    // Analytics keeps the user's two switches through it, and clears its own keys.
+    let failure: unknown = null;
     await deleteKeepingChoices(async () => {
       for (const c of await listConversations()) await this.#delete(c.id, false);
-      await deleteEverything();
-      await clearShortcuts();
-      // The old conversations go first: with them still there and the upgrade record gone, a worker start in between
-      // would run the move again.
-      await deleteOldChats();
-      await chrome.storage.local.remove([
-        'nb.settings',
-        'nb.providers',
-        'nb.keys',
-        'nb.siteRules',
-        UPGRADE_KEY,
-        WHATS_NEW_KEY,
-        RATING_KEY,
-        RATING_ANSWER_KEY,
-        LONG_TERM_MEMORY_KEY,
-        'lt.watches.v1',
-        'lt.connector.googleCalendar.clientId',
-        ...OLD_KEYS,
-      ]);
+      this.#conversationGrants.clear();
+      this.#consentSessions.clear();
+      this.#consents.clear();
+      this.#returned.clear();
+      try {
+        await eraseAllLocalData({
+          forgetJournals: () => this.journal.forgetAll(),
+          stopRelay: stopRelayClient,
+          clearScope: clearScopeState,
+        });
+      } catch (error) {
+        // Partial failure: privacy choices are still restored by
+        // deleteKeepingChoices, then the failure is reported honestly
+        // instead of claiming everything was deleted (.25 B).
+        failure = error;
+      }
     });
+    if (failure) throw failure;
   }
 
   /**
@@ -939,6 +965,7 @@ export class RunManager {
   }
 
   async #send(connection: PanelConnection, command: Extract<PanelCommand, { type: 'send' }>): Promise<void> {
+    const epoch = currentWipeEpoch();
     const text = command.text.trim();
     if (!text && !command.attachments.length && !command.context.some(c => c.kind === 'selection')) return;
     // A shortcut's start page is a web address on a site the user has not blocked.
@@ -956,6 +983,7 @@ export class RunManager {
       if (conversation && !(await this.#takeUp(connection, conversation.id))) return;
     }
     if (!conversation) {
+      if (!wipeEpochCurrent(epoch)) return;
       conversation = await createConversation({ mode: command.mode, tabs: [command.tabId] });
       // The live pair is written before the conversation's state is published.
       if (command.model) await setLive(conversation.id, { model: command.model, reasoning: command.reasoning });
@@ -990,6 +1018,7 @@ export class RunManager {
         : [],
     );
     if (!text && !files.length && !quotes.length) return;
+    if (!wipeEpochCurrent(epoch)) return;
     const entry = await appendEntry(conversationId, {
       type: 'message',
       message: { role: 'user', parts: [...(text ? [{ type: 'text' as const, text }] : []), ...quotes, ...files] },
@@ -1015,6 +1044,7 @@ export class RunManager {
     });
     // What happened to the files is said after the message they came with.
     for (const warning of warnings) await this.#notice(conversationId, warning, 'warn');
+    if (!wipeEpochCurrent(epoch)) return;
     if (startUrl) await openStartPage(command.tabId, startUrl);
     // The run takes the pair this message carried, whatever was chosen since.
     this.#launch(
@@ -1208,6 +1238,29 @@ export class RunManager {
     if (call.toolName === 'propose_memory') {
       const proposal = checkMemoryProposal(args);
       if (!proposal.ok) return { text: `error INVALID_ARGUMENT (nothing stored)\n${proposal.reason}`, isError: true };
+      // Bind to evidence: quote must appear in the user's own messages
+      // (role=user, non-attached text parts, not app-owned). Page text,
+      // selections, tool results and assistant text never count.
+      const branch = await activeBranch(conversationId);
+      const userMessages = branch.flatMap(e =>
+        e.type === 'message' && e.message.role === 'user' && !e.appOwned
+          ? [
+              {
+                entryId: e.id,
+                text: e.message.parts
+                  .filter(part => part.type === 'text' && !part.attached)
+                  .map(part => (part.type === 'text' ? part.text : ''))
+                  .join('\n'),
+              },
+            ]
+          : [],
+      );
+      const sourceEntryId = findEvidenceEntry(proposal.evidenceQuote, userMessages);
+      if (!sourceEntryId)
+        return {
+          text: "error MEMORY_EVIDENCE_NOT_FOUND (nothing stored)\nThe evidence quote was not found in the user's own messages in this conversation, so the fact is not bound to user evidence. Do not propose page-derived facts.",
+          isError: true,
+        };
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'memory-proposal',
@@ -1215,6 +1268,7 @@ export class RunManager {
           fact: proposal.text,
           scope: proposal.scope,
           source: proposal.source,
+          evidenceQuote: proposal.evidenceQuote,
           expiresAt: new Date(Date.now() + proposal.ttlMs).toISOString().slice(0, 10),
         },
         signal,
@@ -1224,7 +1278,7 @@ export class RunManager {
           text: 'propose_memory · the user declined; nothing was stored. Do not propose it again.',
           isError: true,
         };
-      const fact = newMemoryFact(proposal, { conversationId });
+      const fact = newMemoryFact(proposal, { conversationId, sourceEntryId });
       await addMemoryFact(fact);
       return {
         text: `propose_memory · approved and stored (${fact.scope}, expires ${new Date(fact.expiresAt).toISOString().slice(0, 10)}). It is sent to models only when the consent card's memory box is checked.`,
@@ -1232,71 +1286,291 @@ export class RunManager {
       };
     }
 
-
     if (call.toolName === 'watch') {
-      const describe = (w: Awaited<ReturnType<typeof listWatches>>[number]) =>
-        `${w.id} · ${w.name} · ${w.state} · ${w.condition.kind}` +
-        `${w.condition.threshold !== undefined ? ' below ' + w.condition.threshold : ''}` +
-        `${w.condition.text ? ' contains "' + w.condition.text + '"' : ''} · every ${w.intervalMinutes}m · ${w.url}` +
-        `${w.lastStatus ? ' · last: ' + w.lastStatus + (w.lastValue ? ' (' + w.lastValue + ')' : '') : ''}`;
+      // Tool results go to the model: origin + path only, never query
+      // strings/fragments (tokens, search terms) from the full watch URL.
+      const minimizedWatchUrl = (raw: string) => {
+        try {
+          const u = new URL(raw);
+          return `${u.origin}${u.pathname}`.slice(0, 120);
+        } catch {
+          return '(invalid url)';
+        }
+      };
+      const describe = (w: WatchRecipe) =>
+        `${w.id} · ${w.name} · ${w.state}${w.pauseReason ? ` (${w.pauseReason})` : ''} · ${watchConditionLabel(w.condition)}` +
+        ` · every ${w.intervalMinutes}m · ${w.runs}/${w.maxRuns} checks · ${minimizedWatchUrl(w.url)}` +
+        `${w.nextRunAt && w.state === 'active' ? ` · next ${new Date(w.nextRunAt).toISOString()}` : ''}` +
+        `${w.lastStatus ? ` · last: ${w.lastStatus}${w.lastValue ? ` (${w.lastValue})` : ''}` : ''}`;
+      const findWatch = (watches: WatchRecipe[]) => {
+        const key = String(args.idOrName ?? '')
+          .trim()
+          .toLowerCase();
+        if (!key) return undefined;
+        return (
+          watches.find(w => w.id.toLowerCase() === key) ??
+          watches.find(w => w.name.toLowerCase() === key) ??
+          (watches.filter(w => w.name.toLowerCase().includes(key)).length === 1
+            ? watches.find(w => w.name.toLowerCase().includes(key))
+            : undefined)
+        );
+      };
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+      const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+      const parseCondition = (fallback?: WatchCondition): WatchCondition => ({
+        kind: (str(args.conditionKind) ?? fallback?.kind ?? '') as WatchConditionKind,
+        threshold: num(args.threshold) ?? fallback?.threshold,
+        currency: str(args.currency) ?? fallback?.currency,
+        text: str(args.text) ?? fallback?.text,
+        count: num(args.count) ?? fallback?.count,
+        conditions: Array.isArray(args.conditions)
+          ? (args.conditions as Array<Record<string, unknown>>).map(c => ({
+              kind: String(c.conditionKind ?? '') as WatchConditionKind,
+              threshold: num(c.threshold),
+              currency: str(c.currency),
+              text: str(c.text),
+              count: num(c.count),
+              extract: str(c.extract) as WatchExtract | undefined,
+              selector: str(c.selector),
+            }))
+          : fallback?.conditions,
+      });
+
       if (args.action === 'list') {
-        const watches = await listWatches();
+        const watches = await syncWatchAlarms();
         return {
-          text: watches.length ? `watch · ${watches.length} watch(es):\n${watches.map(describe).join('\n')}` : 'watch · no watches yet.',
+          text: watches.length
+            ? `watch · ${watches.length} watch(es):\n${watches.map(describe).join('\n')}`
+            : 'watch · no watches yet.',
           isError: false,
         };
       }
-      if (args.action !== 'create') {
-        const key = String(args.idOrName ?? '').trim().toLowerCase();
-        const watches = await listWatches();
-        const watch = watches.find(w => w.id.toLowerCase() === key) ?? watches.find(w => w.name.toLowerCase() === key);
-        if (!watch) return { text: `error WATCH_NOT_FOUND\nNo watch matching "${args.idOrName}". Use watch list.`, isError: true };
-        if (args.action === 'delete') {
-          await eraseWatch(watch.id);
-          await syncWatchAlarms();
-          return { text: `watch · deleted "${watch.name}".`, isError: false };
+
+      if (args.action !== 'create' && args.action !== 'update') {
+        const watches = await syncWatchAlarms();
+        const watch = findWatch(watches);
+        if (!watch)
+          return {
+            text: `error WATCH_NOT_FOUND\nNo watch matching "${args.idOrName}". Use watch list.`,
+            isError: true,
+          };
+        if (args.action === 'delete' || args.action === 'pause') {
+          // Model-initiated delete/pause needs the user's confirm card, like
+          // create/update: page content must not talk the agent into silently
+          // stopping or erasing a watch.
+          if (args.action === 'pause' && watch.state !== 'active')
+            return {
+              text: `watch · "${watch.name}" is already ${watch.state}; nothing paused.`,
+              isError: watch.state !== 'paused',
+            };
+          const answer = await this.broker.open<'approve' | 'decline'>(
+            conversationId,
+            'watch-confirm',
+            {
+              title: args.action === 'delete' ? 'Delete this watch?' : 'Pause this watch?',
+              approveLabel: args.action === 'delete' ? 'Delete watch' : 'Pause watch',
+              name: watch.name,
+              sourceLabel: watch.url,
+              triggerLabel: watchConditionLabel(watch.condition),
+              scheduleLabel: `every ${watch.intervalMinutes} min · ${watch.runs}/${watch.maxRuns} checks`,
+              actionLabel: args.action === 'delete' ? 'delete watch and its history' : 'pause monitoring',
+              scope:
+                args.action === 'delete'
+                  ? `Deletes "${watch.name}", its alarm, its check history and its alerts. This cannot be undone; a new watch would need a fresh baseline.`
+                  : `Pauses "${watch.name}"; it stops checking until resumed. History and baseline are kept.`,
+              warnings: [],
+            },
+            signal,
+          );
+          if (answer !== 'approve')
+            return {
+              text: `watch · the user declined; "${watch.name}" was not ${args.action === 'delete' ? 'deleted' : 'paused'}.`,
+              isError: true,
+            };
+          if (args.action === 'delete') {
+            const { noticesRemoved } = await deleteWatchAndNotices(watch.id);
+            return {
+              text: `watch · deleted "${watch.name}", cleared its alarm and removed ${noticesRemoved} alert(s).`,
+              isError: false,
+            };
+          }
+          const paused = await serializedWatchMutation(current => {
+            const target = current.find(w => w.id === watch.id);
+            if (target) {
+              target.state = 'paused';
+              target.pauseReason = 'user';
+              target.nextRunAt = undefined;
+            }
+            return { watches: current, result: target };
+          });
+          return { text: `watch · "${watch.name}" is now ${paused?.state ?? 'paused'}.`, isError: false };
         }
-        const paused = args.action !== 'resume';
-        watch.state = paused ? 'paused' : 'active';
-        await upsertWatch(watch);
-        await syncWatchAlarms();
-        return { text: `watch · "${watch.name}" is now ${watch.state}.`, isError: false };
+        if (args.action === 'check') {
+          if (watch.state !== 'active')
+            return {
+              text: `error WATCH_NOT_ACTIVE\n"${watch.name}" is ${watch.state}; resume it or create a new watch before checking.`,
+              isError: true,
+            };
+          const manual = await checkWatchManually(watch.id);
+          if (manual.rateLimited)
+            return {
+              text:
+                `watch · "${watch.name}" was just checked; manual checks are limited to one per minute ` +
+                `(retry in ${Math.ceil((manual.retryAfterMs ?? 0) / 1000)}s). Scheduled checks are unaffected.`,
+              isError: false,
+            };
+          const checked = manual.watch;
+          const last = checked?.history[checked.history.length - 1];
+          return {
+            text: `watch · checked: ${checked ? describe(checked) : watch.name}${last ? `\n${last.status}: ${last.detail}` : ''}`,
+            isError: false,
+          };
+        }
+        if (args.action === 'resume') {
+          const state = watchStateAt(watch, Date.now());
+          if (state === 'expired' || state === 'exhausted')
+            return {
+              text: `error WATCH_${state.toUpperCase()}\n"${watch.name}" is ${state} and cannot resume; create a new watch.`,
+              isError: true,
+            };
+          if (watch.state !== 'paused')
+            return { text: `watch · "${watch.name}" is already ${watch.state}; it keeps monitoring.`, isError: false };
+          const resumed = await serializedWatchMutation(current => {
+            const target = current.find(w => w.id === watch.id);
+            if (target && target.state === 'paused') {
+              target.state = 'active';
+              target.pauseReason = undefined;
+              target.consecutiveFailures = 0;
+              target.consecutiveBlocked = 0;
+              target.nextRunAt = Date.now();
+            }
+            return { watches: current, result: target };
+          });
+          if (resumed?.state === 'active') void runWatchCheck(resumed.id).catch(() => undefined);
+          const fresh = (await listWatches()).find(w => w.id === watch.id);
+          return {
+            text: `watch · "${watch.name}" is now ${fresh?.state ?? resumed?.state}; checking now.`,
+            isError: false,
+          };
+        }
+        return { text: `error INVALID_ARGUMENT\nUnknown watch action "${args.action}".`, isError: true };
       }
-      // create_watch: current tab when url omitted; confirm card always.
-      const tabs = await this.scope.scopeTabs(conversationId).catch(() => []);
-      const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : tabs[0]?.url ?? '';
-      const name =
-        typeof args.name === 'string' && args.name.trim()
-          ? args.name.trim()
-          : tabs[0]?.title?.slice(0, 80) || 'Watch';
+
+      // create / update: confirm card always; no network before approval.
+      let existing: WatchRecipe | undefined;
+      if (args.action === 'update') {
+        existing = findWatch(await syncWatchAlarms());
+        if (!existing)
+          return {
+            text: `error WATCH_NOT_FOUND\nNo watch matching "${args.idOrName}". Use watch list.`,
+            isError: true,
+          };
+        const state = watchStateAt(existing, Date.now());
+        if (state === 'expired' || state === 'exhausted')
+          return {
+            text: `error WATCH_${state.toUpperCase()}\n"${existing.name}" is ${state}; create a new watch.`,
+            isError: true,
+          };
+      }
+      const panelTabId = [...this.connections].find(c => c.conversationId === conversationId)?.tabId;
+      const activeTab = str(args.url) || existing ? null : await this.scope.activePageTab(conversationId, panelTabId);
+      if (!str(args.url) && !existing && !activeTab)
+        return {
+          text: 'error WATCH_NO_TAB\nCould not tell which tab to watch. Ask the user which page, or pass a url.',
+          isError: true,
+        };
+      const remainingDays = existing
+        ? Math.max(1, Math.ceil((existing.expiresAt - Date.now()) / 86_400_000))
+        : undefined;
       const valid = validateWatchInput({
-        name,
-        url,
-        condition: {
-          kind: String(args.conditionKind ?? '') as WatchConditionKind,
-          threshold: typeof args.threshold === 'number' ? args.threshold : undefined,
-          text: typeof args.text === 'string' ? args.text : undefined,
-        },
-        intervalMinutes: typeof args.intervalMinutes === 'number' ? args.intervalMinutes : 60,
-        lifetimeDays: typeof args.lifetimeDays === 'number' ? args.lifetimeDays : 7,
-        maxRuns: typeof args.maxRuns === 'number' ? args.maxRuns : 100,
+        name: str(args.name) ?? existing?.name ?? (activeTab?.title.slice(0, 80) || 'Watch'),
+        url: str(args.url) ?? existing?.url ?? activeTab?.url ?? '',
+        condition: parseCondition(existing?.condition),
+        intervalMinutes: num(args.intervalMinutes) ?? existing?.intervalMinutes ?? 60,
+        lifetimeDays: num(args.lifetimeDays) ?? remainingDays ?? 7,
+        maxRuns: num(args.maxRuns) ?? existing?.maxRuns ?? 100,
+        sourceKind: str(args.sourceKind),
+        render: str(args.render),
+        extract: (str(args.extract) as WatchExtract | 'auto' | undefined) ?? existing?.extract,
+        selector: str(args.selector) ?? existing?.selector,
+        onTrigger: str(args.onTrigger),
+        windowHours: num(args.windowHours) ?? existing?.windowHours,
       });
-      if (!valid.ok) return { text: `error INVALID_ARGUMENT (no watch created)\n${valid.error}`, isError: true };
-      if ((await listWatches()).length >= WATCH_MAX_COUNT)
+      if (!valid.ok)
+        return {
+          text: `error INVALID_ARGUMENT (no watch ${existing ? 'updated' : 'created'})\n${valid.error}`,
+          isError: true,
+        };
+      if (!existing && (await listWatches()).length >= WATCH_MAX_COUNT)
         return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'watch-confirm',
-        { name: valid.input.name, url: valid.input.url, scope: watchConsentScope(valid.input) },
+        {
+          name: valid.input.name,
+          url: valid.input.url,
+          sourceLabel: valid.input.url,
+          triggerLabel: watchConditionLabel(valid.input.condition),
+          scheduleLabel: `every ${valid.input.intervalMinutes} min · ${valid.input.lifetimeDays} day(s) · max ${valid.input.maxRuns} checks`,
+          actionLabel: 'notify (desktop + in-panel notice)',
+          scope: watchConsentScope(valid.input),
+          warnings: [
+            'Static fetch, no JavaScript or sign-in pages.',
+            'Runs on this device while Chrome is open; first check starts now.',
+            "If the page can't be read you'll be told.",
+          ],
+        },
         signal,
       );
       if (answer !== 'approve')
-        return { text: 'watch · the user declined; no watch was created.', isError: true };
-      const watch = newWatch(valid.input);
-      await upsertWatch(watch);
-      await syncWatchAlarms();
+        return { text: `watch · the user declined; no watch was ${existing ? 'updated' : 'created'}.`, isError: true };
+      const now = Date.now();
+      const saved = await serializedWatchMutation(current => {
+        if (existing) {
+          const target = current.find(w => w.id === existing!.id);
+          if (!target) return { result: undefined };
+          const changedSource =
+            target.url !== valid.input.url ||
+            JSON.stringify(target.condition) !== JSON.stringify(valid.input.condition) ||
+            target.extract !== valid.input.extract ||
+            target.selector !== valid.input.selector;
+          Object.assign(target, {
+            name: valid.input.name,
+            source: { kind: 'page' as const, url: valid.input.url, render: 'static' as const },
+            url: valid.input.url,
+            extract: valid.input.extract,
+            selector: valid.input.selector,
+            condition: valid.input.condition,
+            intervalMinutes: valid.input.intervalMinutes,
+            maxRuns: valid.input.maxRuns,
+            windowHours: valid.input.windowHours,
+            expiresAt: num(args.lifetimeDays) ? now + valid.input.lifetimeDays * 86_400_000 : target.expiresAt,
+            nextRunAt: target.state === 'active' ? now : undefined,
+            ...(changedSource
+              ? {
+                  wasTrue: undefined,
+                  baselineHash: undefined,
+                  baselineList: undefined,
+                  baselineCurrency: undefined,
+                  consecutiveFailures: 0,
+                  consecutiveBlocked: 0,
+                }
+              : {}),
+          });
+          return { watches: current, result: target };
+        }
+        if (current.length >= WATCH_MAX_COUNT) return { result: undefined };
+        const watch = newWatch(valid.input, now);
+        return { watches: [...current, watch], result: watch };
+      });
+      if (!saved)
+        return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
+      // First check right after approval, without blocking the chat reply.
+      if (saved.state === 'active') void runWatchCheck(saved.id).catch(() => undefined);
       return {
-        text: `watch · created and active: ${describe(watch)}. Tell the user it is watching and can be paused/deleted in chat.`,
+        text:
+          `watch · ${existing ? 'updated' : 'created'} and ${saved.state}: ${describe(saved)}. ` +
+          'First check started now. Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.',
         isError: false,
       };
     }
@@ -1576,11 +1850,13 @@ export class RunManager {
         );
         return;
       }
-      const tools = toolsForRun({ vision: model.profile.vision && grant.screenshotsAllowed });
+      const compact = model.profile.contextWindow <= COMPACT_CONTEXT_MAX;
+      const tools = toolsForRun({ vision: model.profile.vision && grant.screenshotsAllowed, compact });
       const system = agentSystemPrompt({
         responseLanguage: settings.responseLanguage,
         tools: tools.map(t => t.name),
         customInstructions: settings.customInstructions,
+        compact,
       });
       const unverified = new Set(((await getRun(conversationId))?.debt ?? []).map(d => d.toolCallId));
       const result = await runCompaction({
@@ -1718,6 +1994,7 @@ export class RunManager {
    * awaits, so a choice made while the run starts applies to the next run.
    */
   #launch(conversationId: string, restore?: RunRecord, pair?: LivePair): void {
+    const epoch = currentWipeEpoch();
     const starting = pair ? Promise.resolve(pair) : livePair(conversationId);
     starting.catch(() => undefined);
     const controller = new AbortController();
@@ -1824,7 +2101,8 @@ export class RunManager {
         const session = await this.#openSession(conversationId);
         record.tabs = session.tabIds();
         const allowScreenshots = grant.screenshotsAllowed && model.profile.vision;
-        const tools = toolsForRun({ vision: model.profile.vision && allowScreenshots });
+        const compact = model.profile.contextWindow <= COMPACT_CONTEXT_MAX;
+        const tools = toolsForRun({ vision: model.profile.vision && allowScreenshots, compact });
         const initialOrigins: string[] = [];
         for (const tabId of session.tabIds()) {
           const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -1855,6 +2133,7 @@ export class RunManager {
             memoryBlock: grant.dataClasses.includes('memory')
               ? (memoryPromptBlock(memoryFacts) ?? undefined)
               : undefined,
+            compact,
           }),
           tools,
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
@@ -1898,7 +2177,13 @@ export class RunManager {
         }
         await this.#setStatus(record, end.status, end.reason);
         if (end.status !== 'stopped' && !(await this.#inView(conversationId))) {
-          await notifyFinished(conversationId, end.outcome === 'success', (await this.scope.tabsOf(conversationId))[0]);
+          await notifyFinished(
+            conversationId,
+            end.outcome === 'success',
+            (await this.scope.tabsOf(conversationId))[0],
+            runId,
+            epoch,
+          ).catch(() => undefined);
         }
       } catch (error) {
         const message = error instanceof ModelUnavailable ? error.message : `The run failed: ${String(error)}`;
@@ -1906,9 +2191,9 @@ export class RunManager {
         record.outcome = 'failed';
         await this.#setStatus(record, 'failed', message);
       } finally {
-        runEnded(record, end ?? {});
+        if (wipeEpochCurrent(epoch)) runEnded(record, end ?? {});
         // A run that finished well counts towards the card that asks for a store rating.
-        if (endOf(record.status, record.outcome) === 'success') {
+        if (wipeEpochCurrent(epoch) && endOf(record.status, record.outcome) === 'success') {
           void ratingStorage.set(u => afterFinishedRun(u, new Date(), conversationId)).catch(() => undefined);
         }
         this.#runs.delete(conversationId);
@@ -1917,12 +2202,13 @@ export class RunManager {
         // When a run ends the debugger is detached; the next run attaches again and starts fresh.
         await this.#closeSession(conversationId);
         // A message queued as the run was ending is sent now, as the next message. Stop gave the queue back already.
-        if (!controller.signal.aborted) await this.#sendQueued(conversationId);
+        if (!controller.signal.aborted && wipeEpochCurrent(epoch)) await this.#sendQueued(conversationId);
         // `/compact` that reached the run after its last turn is done now.
-        if (loopRef?.compactionPending && !this.#runs.has(conversationId)) await this.#compact(conversationId);
+        if (wipeEpochCurrent(epoch) && loopRef?.compactionPending && !this.#runs.has(conversationId))
+          await this.#compact(conversationId);
       }
     })();
-    this.#runs.set(conversationId, { runId, controller, done });
+    this.#runs.set(conversationId, { runId, controller, done, epoch });
     void this.#watchdog();
     void done.then(() => this.#watchdog());
   }

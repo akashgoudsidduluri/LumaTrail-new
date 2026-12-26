@@ -22,3 +22,4 @@ release
 public/icon-*.png
 public/brand/*.png
 reader/icons/*.png
+.swc-home

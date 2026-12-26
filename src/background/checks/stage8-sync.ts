@@ -11,15 +11,30 @@ defineCheck({
   async run() {
     const report: Record<string, boolean> = {};
     await setSyncConfig({ categories: { vault: false, memory: true, settings: false, history: false } });
-    await writeMemoryFacts([{ id: 'synthetic', text: 'Synthetic sync fact', scope: 'global', source: 'user-message', createdAt: Date.now(), approvedAt: Date.now(), expiresAt: Date.now() + 86400000 } as never]);
-    const backup = await exportBackup('synthetic-passphrase');
+    await writeMemoryFacts([
+      {
+        id: 'synthetic',
+        text: 'Synthetic sync fact',
+        scope: 'global',
+        source: 'user-message',
+        createdAt: Date.now(),
+        approvedAt: Date.now(),
+        expiresAt: Date.now() + 86400000,
+      } as never,
+    ]);
+    const { text: backup } = await exportBackup('synthetic-passphrase');
     report.plaintextAbsent = !backup.includes('Synthetic sync fact');
     await eraseAllMemoryFacts();
     let wrongFailed = false;
-    try { await importBackup(backup, 'wrong-passphrase'); } catch { wrongFailed = true; }
+    try {
+      await importBackup(backup, 'wrong-passphrase');
+    } catch {
+      wrongFailed = true;
+    }
     report.wrongPassphraseFails = wrongFailed;
     const done = await importBackup(backup, 'synthetic-passphrase');
-    report.imported = done.includes('memory') && (await listMemoryFacts()).some(f => f.text === 'Synthetic sync fact');
+    report.imported =
+      done.some(d => d.startsWith('memory')) && (await listMemoryFacts()).some(f => f.text === 'Synthetic sync fact');
     await eraseAllMemoryFacts();
     const failed = Object.entries(report).filter(([, v]) => !v);
     if (failed.length) throw new Error(JSON.stringify(report));

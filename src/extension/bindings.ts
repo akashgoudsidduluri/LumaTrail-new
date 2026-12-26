@@ -5,6 +5,8 @@ import { siteOf } from '@src/browser-control';
 import type { RunStatus } from '@src/store/types';
 import type { ScopeTab } from '@src/ui/protocol';
 import { PANEL_PATH } from './panel';
+import { pickActivePageTab } from './watch-tabs';
+import type { WatchTabCandidate } from './watch-tabs';
 
 const KEY = 'nb.scope';
 
@@ -24,6 +26,12 @@ async function load(): Promise<ScopeState> {
 
 async function save(): Promise<void> {
   if (cache) await chrome.storage.session.set({ [KEY]: cache });
+}
+
+/** Delete-everything: forget the tab↔conversation map in memory and session storage. */
+export async function clearScopeState(): Promise<void> {
+  cache = { tabs: {}, groups: {} };
+  await chrome.storage.session.remove(KEY).catch(() => undefined);
 }
 
 // Never red: a red group reads as an error.
@@ -114,6 +122,29 @@ export class TabScope {
         });
     }
     return out;
+  }
+
+  /**
+   * The page tab a watch on "this page" means: panel-bound tab first, then
+   * the active scoped page tab (highest lastAccessed across windows), then a
+   * single scoped page tab. Extension/panel tabs never qualify; ambiguous
+   * multi-tab scopes return null instead of guessing the first stored tab.
+   */
+  async activePageTab(conversationId: string, panelTabId?: number | null): Promise<WatchTabCandidate | null> {
+    const ids = await this.tabsOf(conversationId);
+    const candidates: WatchTabCandidate[] = [];
+    for (const id of ids) {
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (tab)
+        candidates.push({
+          tabId: tab.id!,
+          url: tab.url ?? tab.pendingUrl ?? '',
+          title: tab.title ?? '',
+          active: tab.active,
+          lastAccessed: (tab as { lastAccessed?: number }).lastAccessed,
+        });
+    }
+    return pickActivePageTab(candidates, panelTabId);
   }
 
   /**

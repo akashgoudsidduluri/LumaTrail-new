@@ -76,7 +76,9 @@ try {
   // Wake a fresh worker by opening an extension page.
   const extId = new URL(before[0].url()).host;
   const wake = await browser.newPage();
-  await wake.goto(`chrome-extension://${extId}/sidepanel.html`, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+  await wake
+    .goto(`chrome-extension://${extId}/sidepanel.html`, { waitUntil: 'domcontentloaded' })
+    .catch(() => undefined);
   const phase2 = await waitReport('outcome-journal-reconcile');
   console.log('phase2', JSON.stringify(phase2));
   if (!phase2.ok) throw new Error(`phase2 failed: ${phase2.error}`);

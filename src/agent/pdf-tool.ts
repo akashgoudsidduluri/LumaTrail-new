@@ -28,9 +28,7 @@ export const SAVE_PDF_TOOL: AgentTool = {
   },
 };
 
-export type PdfCheck =
-  | { ok: true; filename: string; title: string; content: string }
-  | { ok: false; reason: string };
+export type PdfCheck = { ok: true; filename: string; title: string; content: string } | { ok: false; reason: string };
 
 /** Validates a `save_pdf` call; errors are written for the model to fix. */
 export function checkPdf(args: Record<string, unknown>): PdfCheck {

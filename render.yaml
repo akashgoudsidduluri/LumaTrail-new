@@ -1,0 +1,36 @@
+# LumaTrail sync server on Render + Neon Postgres (.25, deploy-ready;
+# not deployed by this repo). See docs/DEPLOY-RENDER-NEON.md.
+# Staging default: REGISTRATION_MODE=restricted — set
+# REGISTRATION_ALLOWLIST / INVITE_CODES in the Render dashboard, and
+# only switch to open deliberately.
+services:
+  - type: web
+    name: lumatrail-sync
+    runtime: node
+    rootDir: server
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      - key: DATABASE_URL
+        sync: false # Neon connection string (sslmode=require), set in dashboard
+      - key: REGISTRATION_MODE
+        value: restricted
+      - key: REGISTRATION_ALLOWLIST
+        sync: false
+      - key: INVITE_CODES
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false # optional; enables Google sign-in
+      - key: SMTP_HOST
+        sync: false # optional; enables magic link / forgot password
+      - key: SMTP_PORT
+        value: '587'
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false

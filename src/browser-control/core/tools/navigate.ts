@@ -62,7 +62,9 @@ function notAllowed(target: string, suffix: string): LayerError {
     ? ` Addresses starting ${scheme} are always refused; do not retry scheme variants. ` +
       'To give the user a file use the save_pdf/save_file tools; browser pages such as downloads or settings are for the user to open.'
     : '';
-  return new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed.${guidance} ${suffix}`, { delivered: false });
+  return new LayerError('URL_NOT_ALLOWED', `${quote(target)} is not allowed.${guidance} ${suffix}`, {
+    delivered: false,
+  });
 }
 
 function policyError(events: PolicyEvent[], currentUrl: string): LayerError {

@@ -59,6 +59,29 @@ describe('sensitivity classifier', () => {
       classify({ mode: 'activate', name, role: 'checkbox', facts: { ...plain, tag: 'input', type: 'checkbox' } })
         .category;
     expect(sel('Select SPARX sneakers for checkout')).toBeNull();
+    // Regression (.24 P0): a selection control whose label is the
+    // consequence is not reversible — declining must leave it untouched,
+    // so it goes through the approval gate like a button would.
+    expect(sel('Delete account')).toBe('delete');
+    expect(sel('Remove payment method')).toBe('delete');
+    expect(sel('Cancel subscription')).toBe('delete');
+    expect(sel('Allow access to my files')).toBe('grant');
+    expect(sel('Change password')).toBe('submit');
+    expect(
+      classify({
+        mode: 'activate',
+        name: 'Confirm',
+        role: 'switch',
+        facts: { ...plain, tag: 'input', type: 'checkbox', classes: 'toggle delete-account' },
+      }).category,
+    ).toBe('delete');
+    expect(
+      classify({ mode: 'activate', name: 'Delete everything', role: 'radio', facts: { ...plain, type: 'radio' } })
+        .category,
+    ).toBe('delete');
+    // Plain selection and quantity steppers stay ungated.
+    expect(sel('Email notifications')).toBeNull();
+    expect(activate('Remove one quantity')).toBeNull();
     expect(sel('Select all items for checkout')).toBeNull();
     expect(activate('Proceed to Buy')).toBe('submit');
     expect(activate('Proceed to checkout')).toBe('submit');

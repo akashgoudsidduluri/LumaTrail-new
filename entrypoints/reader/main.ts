@@ -77,8 +77,13 @@ async function readPage(): Promise<void> {
   }
   snapshot = result;
   statusEl.textContent =
-    'Read “' + (snapshot.title || snapshot.url) + '”: ' +
-    snapshot.blocks.length + ' text blocks, ' + snapshot.tables.length + ' tables' +
+    'Read “' +
+    (snapshot.title || snapshot.url) +
+    '”: ' +
+    snapshot.blocks.length +
+    ' text blocks, ' +
+    snapshot.tables.length +
+    ' tables' +
     (snapshot.truncated ? ' (truncated to reader limits)' : '') +
     '. Session ends in 15 minutes, on tab switch, navigation, or End.';
 }
@@ -106,7 +111,7 @@ document.getElementById('ask')?.addEventListener('click', ask);
 document.getElementById('end')?.addEventListener('click', () => {
   dropSnapshot('Session ended. Nothing from the page is kept.');
 });
-questionEl.addEventListener('keydown', (event) => {
+questionEl.addEventListener('keydown', event => {
   if (event.key === 'Enter') ask();
 });
 
@@ -122,7 +127,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     dropSnapshot('Session ended (navigation). Press “Read this page” to read again.');
   }
 });
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener(tabId => {
   if (snapshot && tabId === readTabId) {
     dropSnapshot('Session ended (tab closed). Press “Read this page” to read again.');
   }

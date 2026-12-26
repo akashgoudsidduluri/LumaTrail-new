@@ -98,12 +98,8 @@ describe('remembered consent store (30-day expiry, compromise)', () => {
     // Attachments explicitly present but not granted: fresh card.
     expect(await store.find(proposal({ present: ['attachments'] }), { now: NOW })).toBeNull();
     // requirePresent (compaction / mid-run widening): any uncovered asks.
-    expect(
-      await store.find(proposal({ present: ['prior-history'] }), { now: NOW, requirePresent: true }),
-    ).toBeNull();
-    expect(
-      await store.find(proposal({ present: ['screenshots'] }), { now: NOW, requirePresent: true }),
-    ).toBeNull();
+    expect(await store.find(proposal({ present: ['prior-history'] }), { now: NOW, requirePresent: true })).toBeNull();
+    expect(await store.find(proposal({ present: ['screenshots'] }), { now: NOW, requirePresent: true })).toBeNull();
   });
 
   it('checked boxes are part of the binding and remembered exactly', async () => {
@@ -147,11 +143,7 @@ describe('remembered consent store (30-day expiry, compromise)', () => {
     const expired = new ConsentGate();
     expect(expired.adopt(grant, NOW + REMEMBERED_CONSENT_MS + 1)).toBe(false);
     expect(expired.state).toBe('undecided');
-    const perRun = new ConsentGate().decide(
-      proposal(),
-      { outcome: 'allow', categories: [], screenshots: false },
-      NOW,
-    )!;
+    const perRun = new ConsentGate().decide(proposal(), { outcome: 'allow', categories: [], screenshots: false }, NOW)!;
     expect(new ConsentGate().adopt(perRun, NOW)).toBe(false);
   });
 

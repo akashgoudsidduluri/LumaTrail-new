@@ -9,7 +9,7 @@ export const PROPOSE_MEMORY_TOOL: AgentTool = {
   source: 'agent',
   group: 'working',
   description:
-    'Propose ONE fact the user stated about themselves for long-term memory; user approves on a card before storage. ' +
+    'Propose ONE fact the user stated about themselves for long-term memory; user approves on a card before storage. evidenceQuote must quote the user exact words and is verified. ' +
     'Never page facts or sensitive facts (refused).',
   parameters: {
     type: 'object',
@@ -19,10 +19,11 @@ export const PROPOSE_MEMORY_TOOL: AgentTool = {
         type: 'string',
         enum: ['user-message'],
       },
+      evidenceQuote: { type: 'string' },
       scope: { type: 'string', enum: ['global', 'preferences', 'projects', 'people'] },
       expiresInDays: { type: 'number' },
     },
-    required: ['fact', 'source'],
+    required: ['fact', 'source', 'evidenceQuote'],
     additionalProperties: false,
   },
 };

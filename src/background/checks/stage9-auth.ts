@@ -4,7 +4,12 @@
 // behaviour is covered by server/test.mjs with a fake Google.
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { buildGoogleSignInUrl, generateRecoveryKey, unwrapSyncPassphrase, wrapSyncPassphrase } from '@src/lumatrail/auth';
+import {
+  buildGoogleSignInUrl,
+  generateRecoveryKey,
+  unwrapSyncPassphrase,
+  wrapSyncPassphrase,
+} from '@src/lumatrail/auth';
 import { createVault, eraseVault } from '@src/store/vault';
 import { addLogin } from '@src/store/vault-logins';
 

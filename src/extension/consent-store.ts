@@ -19,10 +19,7 @@ export interface RememberedConsentStore {
   /** Valid remembered grants (malformed pruned; 30-day expiry). */
   list(now?: number): Promise<ProviderGrant[]>;
   /** The remembered grant covering this proposal, or null to ask again. */
-  find(
-    proposal: ConsentProposal,
-    options?: { requirePresent?: boolean; now?: number },
-  ): Promise<ProviderGrant | null>;
+  find(proposal: ConsentProposal, options?: { requirePresent?: boolean; now?: number }): Promise<ProviderGrant | null>;
   /** Persists a remembered grant, replacing any for the same binding. */
   save(grant: ProviderGrant): Promise<void>;
   /** Deletes grants matching this binding (explicit revoke). */
@@ -44,9 +41,7 @@ export function createRememberedConsentStore(storage: ConsentStorage): Remembere
   const read = async (now: number): Promise<ProviderGrant[]> => {
     const stored = (await storage.get(REMEMBERED_CONSENT_KEY))[REMEMBERED_CONSENT_KEY];
     const raw = Array.isArray(stored) ? stored : [];
-    const grants = raw
-      .map(r => validateRememberedGrant(r, now))
-      .filter((g): g is ProviderGrant => g !== null);
+    const grants = raw.map(r => validateRememberedGrant(r, now)).filter((g): g is ProviderGrant => g !== null);
     if (grants.length !== raw.length) await write(grants);
     return grants;
   };

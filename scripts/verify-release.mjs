@@ -18,8 +18,10 @@ function check(cond, msg) {
   console.log('ok -', msg);
 }
 
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const agent = JSON.parse(await readFile(join(root, 'dist/manifest.json'), 'utf8'));
 check(agent.manifest_version === 3, 'agent manifest MV3');
+check(agent.version === pkg.version, `agent manifest version bumped (${agent.version})`);
 check(JSON.stringify(agent.name).includes('MSG') || agent.name.includes('LumaTrail'), 'agent name branded/localized');
 console.log('agent permissions:', (agent.permissions ?? []).join(','));
 console.log('agent optional:', (agent.optional_permissions ?? []).join(','));
@@ -31,6 +33,7 @@ check(
   'reader permissions exactly minimal',
 );
 check(!reader.host_permissions?.length, 'reader no host_permissions');
+check(reader.version === pkg.version, `reader manifest version bumped (${reader.version})`);
 
 for (const dir of ['dist', 'dist-reader']) {
   const files = await walk(join(root, dir));
@@ -56,6 +59,11 @@ for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip'
       .split('\n');
     check(list.includes('manifest.json'), `${zip}: manifest.json at root (${list.length} entries)`);
     check(!list.some(n => n.endsWith('.map')), `${zip}: no source maps`);
+    // .24: packaged artifacts, never raw dist — no developer test panel,
+    // licence/notices present (Codex packaging finding).
+    check(!list.some(n => /testpanel/i.test(n)), `${zip}: no test panel`);
+    check(list.includes('LICENSE') && list.includes('NOTICE'), `${zip}: LICENSE + NOTICE included`);
+    if (zip.includes('agent')) check(list.includes('CHANGES.md'), `${zip}: CHANGES.md included`);
   } catch (e) {
     if (e.code === 'ENOENT' || /No such file/.test(String(e.stderr ?? e)))
       console.log('skip -', zip, 'not packaged yet');

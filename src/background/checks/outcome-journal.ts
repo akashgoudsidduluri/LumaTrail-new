@@ -60,7 +60,10 @@ defineCheck({
       const effects = await evaluate<string>(tabId, undefined, `document.querySelector('#effects').textContent`);
       assert(effects === 'effects=1 unknown=1', `effects not exactly 1 each: ${effects}`);
       const records = await outcomeStore().list();
-      assert(records.length === 2 && records.every(r => r.status === 'uncertain'), `records: ${JSON.stringify(records)}`);
+      assert(
+        records.length === 2 && records.every(r => r.status === 'uncertain'),
+        `records: ${JSON.stringify(records)}`,
+      );
       assert(!JSON.stringify(records).includes('Send with'), 'target text leaked into journal record');
       return { bootId: WORKER_BOOT_ID, writeIds, effects, statuses: records.map(r => r.status) };
     } finally {
@@ -73,7 +76,8 @@ defineCheck({
 defineCheck({
   name: 'outcome-journal-reconcile',
   title: 'OutcomeJournal phase 2: after real worker restart, reconcile, no repeat',
-  description: 'Journal restored uncertain; duplicate refused; receipt verifies one; unknown stays uncertain; effects stay 1.',
+  description:
+    'Journal restored uncertain; duplicate refused; receipt verifies one; unknown stays uncertain; effects stay 1.',
   async run() {
     const tabId = await fixtureTab();
     const { controller } = await layer();
@@ -83,7 +87,10 @@ defineCheck({
     const store = outcomeStore();
     const records = await store.list();
     assert(records.length === 2, `expected 2 restored records, got ${JSON.stringify(records)}`);
-    assert(records.every(r => r.status === 'uncertain'), `restored not uncertain: ${JSON.stringify(records)}`);
+    assert(
+      records.every(r => r.status === 'uncertain'),
+      `restored not uncertain: ${JSON.stringify(records)}`,
+    );
     // Duplicate dispatch under a consumed approval key is refused.
     const dup = await store.port.begin({
       idempotencyKey: records[0].idempotencyKey,
@@ -100,7 +107,10 @@ defineCheck({
     assert(effectsBefore === 'effects=1 unknown=1', `effects changed across restart: ${effectsBefore}`);
     const [withReceipt, withoutReceipt] = records;
     assert((await store.reconcile(withReceipt.writeId, 'delivered')) === 'verified', 'receipt reconcile failed');
-    assert((await store.reconcile(withoutReceipt.writeId, 'unknown')) === 'still-uncertain', 'unknown must stay uncertain');
+    assert(
+      (await store.reconcile(withoutReceipt.writeId, 'unknown')) === 'still-uncertain',
+      'unknown must stay uncertain',
+    );
     const effectsAfter = await evaluate<string>(tabId, undefined, `document.querySelector('#effects').textContent`);
     assert(effectsAfter === 'effects=1 unknown=1', `an action was repeated: ${effectsAfter}`);
     const final = await store.list();

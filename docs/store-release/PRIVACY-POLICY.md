@@ -26,7 +26,7 @@ until this page is corrected.
 - **Watches:** user-created, read-only checks of URLs you enter, on-device
   extraction, no model by default, bounded interval/expiry/max runs.
 - **Connectors (opt-in, none by default):** calendar availability-only
-  (busy/free), Gmail metadata-only search (no bodies), Drive metadata
+  (busy/free), Gmail search returning metadata only (bodies never fetched; Google requires the gmail.readonly scope for search), Drive metadata
   search + a file you select, GitHub read-only repo/README. Your own
   OAuth client, tokens in the vault, each needs its own consent.
 - **Sync (opt-in):** only end-to-end-encrypted ciphertext envelopes and

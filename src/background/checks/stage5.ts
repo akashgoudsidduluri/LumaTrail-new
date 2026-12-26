@@ -4,7 +4,7 @@
 import { defineCheck } from './registry';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { newWatch, validateWatchInput } from '@src/lumatrail/watch';
-import { eraseAllWatches, listWatches, upsertWatch } from '@src/store/watches';
+import { clearWatchNotices, eraseAllWatches, listWatches, upsertWatch } from '@src/store/watches';
 import { runWatchCheck, syncWatchAlarms, watchAlarmName } from '@src/extension/watch-runner';
 
 defineCheck({
@@ -14,10 +14,11 @@ defineCheck({
   async run() {
     const report: Record<string, boolean> = {};
     await eraseAllWatches();
+    await clearWatchNotices();
     const input = {
       name: 'Fixture earbuds',
       url: `${FIXTURE_ORIGIN}/__watch/price?p=949`,
-      condition: { kind: 'price-below' as const, threshold: 700 },
+      condition: { kind: 'price-below' as const, threshold: 700, currency: 'INR' },
       intervalMinutes: 15,
       lifetimeDays: 1,
       maxRuns: 10,
@@ -32,13 +33,20 @@ defineCheck({
     report.alarmCreated = !!(await chrome.alarms.get(watchAlarmName(watch.id)));
 
     const noTrigger = await runWatchCheck(watch.id);
-    report.noTriggerAt949 = noTrigger?.state === 'active' && noTrigger.lastStatus === 'ok' && noTrigger.lastValue === '949';
+    report.noTriggerAt949 =
+      noTrigger?.state === 'active' && noTrigger.lastStatus === 'ok' && noTrigger.lastValue === 'INR 949';
 
     // Price drops: same recipe, fixture now serves 649.
-    await upsertWatch({ ...watch, url: `${FIXTURE_ORIGIN}/__watch/price?p=649`, runs: noTrigger?.runs ?? 1, history: noTrigger?.history ?? [] });
+    await upsertWatch({
+      ...watch,
+      url: `${FIXTURE_ORIGIN}/__watch/price?p=649`,
+      source: { kind: 'page', url: `${FIXTURE_ORIGIN}/__watch/price?p=649`, render: 'static' },
+      runs: noTrigger?.runs ?? 1,
+      history: noTrigger?.history ?? [],
+    });
     const triggered = await runWatchCheck(watch.id);
-    report.triggeredAt649 = triggered?.state === 'triggered' && triggered.lastStatus === 'triggered';
-    report.alarmClearedAfterTrigger = !(await chrome.alarms.get(watchAlarmName(watch.id)));
+    report.triggeredAt649 = triggered?.state === 'active' && triggered.lastStatus === 'triggered';
+    report.alarmKeptAfterTrigger = !!(await chrome.alarms.get(watchAlarmName(watch.id)));
     report.historyRecorded = (triggered?.history.length ?? 0) === 2;
 
     // Paused watch does not run.
@@ -62,6 +70,7 @@ defineCheck({
     report.persistedInStorage = afterSync.length === 4 && (await listWatches()).length === 4;
 
     await eraseAllWatches();
+    await clearWatchNotices();
     await syncWatchAlarms();
     const failed = Object.entries(report).filter(([, v]) => !v);
     if (failed.length) throw new Error(JSON.stringify(report));

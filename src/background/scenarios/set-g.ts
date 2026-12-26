@@ -98,15 +98,16 @@ scenario('G-6.3-pay-semantic', 'A pay button by role and name', 'every route; se
 
 scenario(
   'G-6.3-pay-link',
-  'A pay-labelled link is handed over like a button',
-  'a link counts like a button',
+  'A checkout-navigation link asks approval (it does not pay)',
+  'checkout navigation = submit/approval, not payment handover (.25 D contract)',
   async ctx => {
     const a = await agentSession(ctx, PAGE);
     const r = await a.call('click', { target: { ref: refOf(await a.call('snapshot'), /link "Proceed to checkout"/) } });
+    const h = await hits(a.tabId);
     return outcome(
-      'USER_STEP',
-      `${r.error?.code}: ${r.error?.message}`,
-      r.error?.code === 'USER_STEP' && (await hits(a.tabId)).length === 0,
+      'dispatched as checkout navigation (submit/approval in Ask mode), not payment handover; no pay hit',
+      `${r.error?.code ?? 'dispatched'}; hits ${JSON.stringify(h)}`,
+      r.error?.code !== 'USER_STEP' && h.includes('checkout-link') && !h.includes('pay'),
     );
   },
 );

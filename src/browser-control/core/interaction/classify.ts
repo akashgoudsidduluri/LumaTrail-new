@@ -116,12 +116,24 @@ export const ACCOUNT_WORDS = vocabulary(
 );
 export const CHECKOUT_NAV =
   /^(?:proceed to (?:buy|checkout|check out)|go to checkout|checkout|check out|continue to checkout)\b/i;
+const DELETE_CLASSES = /(^|[\s_-])(delete|remove|destroy|trash|discard)([\s_-]|$)/i;
 /** Reversible selection controls: ticking a cart row ("Select … for checkout"), quantity, options. No card. */
 const SELECTION_ROLES = new Set(['checkbox', 'radio', 'switch', 'option', 'menuitemcheckbox', 'menuitemradio']);
 export function isSelection(input: ClassifyInput): boolean {
   const role = input.role.toLowerCase();
   if (input.facts.submitter) return false;
+  // A selection control is only reversible when selecting is all it does.
+  // "Delete account" / "Remove payment method" / "Allow access" toggles
+  // carry their consequence in the label (the toggle itself can be the
+  // destructive effect), so consequential vocabulary is never exempted
+  // by the control's role. Cart selection ("Select … for checkout")
+  // stays exempt: checkout navigation is not a consequence of ticking.
+  // Quantity steppers are reversible even though they say "remove one".
+  if (/^(?:increase|decrease|add one|remove one)\b[^.]*\b(?:quantity|qty)\b/i.test(input.name.trim())) return true;
   if (GRANT_WORDS.test(input.name)) return false;
+  if (DELETE_WORDS.test(input.name)) return false;
+  if (ACCOUNT_WORDS.test(input.name)) return false;
+  if (DELETE_CLASSES.test(input.facts.classes)) return false;
   if (SELECTION_ROLES.has(role) || input.facts.type === 'checkbox' || input.facts.type === 'radio') return true;
   if ((role === 'spinbutton' || role === 'combobox') && /quantity|qty/i.test(input.name)) return true;
   if (/^(?:increase|decrease|add one|remove one)\b[^.]*\b(?:quantity|qty)\b/i.test(input.name.trim())) return true;
@@ -151,7 +163,6 @@ function onConsentPage(url: string | undefined): boolean {
 /** A generic confirmation label: pay when a money amount is next to it. */
 export const GENERIC_CONFIRM =
   /^(?:confirm|ok|okay|continue|next|proceed|agree|submit|yes|确认|确定|继续|下一步)(?:\b|$)/i;
-const DELETE_CLASSES = /(^|[\s_-])(delete|remove|destroy|trash|discard)([\s_-]|$)/i;
 
 export interface ClassifyInput {
   /** activate: a click, or Enter/Space on a focused button or link; enter: Enter in a field or submit:true. */
@@ -170,6 +181,8 @@ export interface Classification {
 }
 
 function byName(name: string, money: string, url?: string): Classification | null {
+  if (DELETE_WORDS.test(name))
+    return { category: 'delete', reason: `the name ${quote(name)} is destructive vocabulary` };
   if (ACCOUNT_WORDS.test(name))
     return { category: 'submit', reason: `the name ${quote(name)} is an account change (approval by default)` };
   if (CHECKOUT_NAV.test(name.trim()))
@@ -183,8 +196,6 @@ function byName(name: string, money: string, url?: string): Classification | nul
   if (GENERIC_CONFIRM.test(name.trim()) && money) {
     return { category: 'pay', reason: `${quote(name)} next to the amount ${quote(money, 40)}` };
   }
-  if (DELETE_WORDS.test(name))
-    return { category: 'delete', reason: `the name ${quote(name)} is destructive vocabulary` };
   return null;
 }
 
@@ -229,8 +240,6 @@ export function classify(input: ClassifyInput): Classification {
     };
   }
   if (isCartAdd(name)) return { category: null, reason: 'add to cart is reversible; no approval needed' };
-  if (ACCOUNT_WORDS.test(name))
-    return { category: 'submit', reason: `the name ${quote(name)} is an account change (approval by default)` };
   if (isSelection(input)) return { category: null, reason: 'selection/quantity is reversible; no approval needed' };
   const named = byName(name, facts.money, input.url);
   if (named) return named;

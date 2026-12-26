@@ -33,3 +33,18 @@ describe('profile name in the system prompt', () => {
     expect(agentSystemPrompt({ tools: [], profileName: '  ' })).not.toContain('preferred address');
   });
 });
+
+describe('compact small-window profile (.24)', () => {
+  it('fixed prompt+tools fit a 12,288-token window hard limit with room for Hi', async () => {
+    const { toolsForRun } = await import('../tools');
+    const { agentSystemPrompt } = await import('../prompt');
+    const tools = toolsForRun({ vision: false, compact: true });
+    const system = agentSystemPrompt({ tools: tools.map(t => t.name), compact: true });
+    const fixedChars = system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
+    // hardLimit(12288) = 12288 - 3072 = 9216 tokens ≈ 36,864 chars at 4/token.
+    expect(fixedChars).toBeLessThan(30_000);
+    expect(tools.map(t => t.name)).toContain('snapshot');
+    expect(tools.map(t => t.name)).not.toContain('watch');
+    expect(tools.map(t => t.name)).not.toContain('gmail_search');
+  });
+});

@@ -780,7 +780,10 @@ export class Session {
       }
       result = this.#render(tool, outcome, tabId);
       if (ctx.outcomeWriteIds.length) {
-        result = { ...result, text: `${result.text}\noutcome-journal: ${ctx.outcomeWriteIds.join(',')} expected (not independently verified)` };
+        result = {
+          ...result,
+          text: `${result.text}\noutcome-journal: ${ctx.outcomeWriteIds.join(',')} expected (not independently verified)`,
+        };
       }
     } catch (error) {
       // Known-not-delivered settles failed; anything else after the pending

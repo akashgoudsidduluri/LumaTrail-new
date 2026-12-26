@@ -41,8 +41,7 @@ async function rawIndexedDbDump(): Promise<string> {
         req.onerror = () => reject(req.error);
       });
       parts.push(
-        `${info.name}/${storeName}:` +
-          JSON.stringify(rows, (_k, v) => (v instanceof Blob ? `[blob ${v.size}]` : v)),
+        `${info.name}/${storeName}:` + JSON.stringify(rows, (_k, v) => (v instanceof Blob ? `[blob ${v.size}]` : v)),
       );
     }
     db.close();
@@ -116,7 +115,14 @@ defineCheck({
         if (pixels[i] < 240 || pixels[i + 1] < 240 || pixels[i + 2] < 240) nonWhite++;
       }
       assert(nonWhite > 100, 'panel PNG looks blank (positive control failed)');
-      report.panelPng = { bytes: bytes.length, width: bitmap.width, height: bitmap.height, nonWhiteSamples: nonWhite, markersAbsentInBytes: true, ocr: 'unavailable — pixel-text absence not claimed beyond byte search' };
+      report.panelPng = {
+        bytes: bytes.length,
+        width: bitmap.width,
+        height: bitmap.height,
+        nonWhiteSamples: nonWhite,
+        markersAbsentInBytes: true,
+        ocr: 'unavailable — pixel-text absence not claimed beyond byte search',
+      };
       report.image = png;
 
       // Independent traffic capture: the fixture model server's own log.

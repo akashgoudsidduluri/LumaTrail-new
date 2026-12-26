@@ -60,7 +60,8 @@ function loopFor(
 ) {
   const scripted = new ScriptedModel(script);
   const profile = resolveProfile({ kind: 'ollama', modelName: 'm', overrides: { contextWindow: window } });
-  const tools = toolsForRun({ disabled, vision: false });
+  const compact = window <= 16_384;
+  const tools = toolsForRun({ disabled, vision: false, compact });
   const model: ResolvedModel = {
     ref: { providerId: 'p', model: 'm' },
     chat: scripted.chat(),
@@ -72,7 +73,7 @@ function loopFor(
     conversationId,
     runId: 'r',
     model,
-    system: agentSystemPrompt({ tools: tools.map(t => t.name) }),
+    system: agentSystemPrompt({ tools: tools.map(t => t.name), compact }),
     tools,
     layer,
     host: new FakeHost(),
@@ -104,7 +105,7 @@ function flatsLayer(extra: ConstructorParameters<typeof FakeLayer>[0] = {}) {
   return layer;
 }
 
-describe('the long-run scenario on a 16k window, with the full tool list', () => {
+describe('the long-run scenario on a 16k window, with the compact tool list (.24)', () => {
   it('no request is refused for its size; every user message and every write line is in the last request', async () => {
     const c = await createConversation({ mode: 'auto' });
     await appendEntry(c.id, {
@@ -165,6 +166,7 @@ describe('a request the provider refuses for its size', () => {
       'tabs',
       'upload',
       'create_brief',
+      'watch',
     ];
     const { loop, model } = loopFor(c.id, fn, flatsLayer(), 65_536, short);
     const end = await loop.run();
@@ -319,6 +321,7 @@ describe('the context set', () => {
       'tabs',
       'upload',
       'create_brief',
+      'watch',
     ];
     const { loop, scripted } = loopFor(c.id, fn, layer, 16_384, short);
     const end = await loop.run();

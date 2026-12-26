@@ -49,6 +49,7 @@ import type { Environment, Feature } from './analytics-payload';
 import type { LoopEnd } from '@src/agent/loop';
 import { NO_SUMMARY } from '@src/agent/compaction';
 import { upgradeFromOldVersion } from './upgrade';
+import { currentWipeEpoch, wipeEpochCurrent } from '@src/store/generation';
 
 const MAX_TRIES = 3;
 const KEEP_DAYS = 7;
@@ -143,7 +144,9 @@ type Counts = Record<string, Record<string, number>>;
 /** Adds to today's counts, or sets a value as of today with `set`. Nothing is counted while usage counts are off. */
 export async function count(key: string, n = 1, mode: 'add' | 'set' = 'add', now = new Date()): Promise<void> {
   if (!COUNT_KEYS.has(key)) return;
+  const epoch = currentWipeEpoch();
   await serial(async () => {
+    if (!wipeEpochCurrent(epoch)) return; // counted before a wipe: do not rewrite counts after it
     // Checked in turn with the other writes, so a count cannot land after turning the switch off cleared the counts.
     if (!(await settings()).analyticsStats) return;
     const counts = ((await local.get(ANALYTICS_COUNTS_KEY))[ANALYTICS_COUNTS_KEY] ?? {}) as Counts;
@@ -303,10 +306,12 @@ export function noteActivity(kind: 'panel' | 'run'): void {
 
 /** What `noteActivity` does, awaited; the checks call it. */
 export async function sendDue(kind: 'panel' | 'run', now = new Date()): Promise<void> {
+  const epoch = currentWipeEpoch();
   if (!(await analyticsReady())) return;
   const s = await settings();
   const env = await environment();
   await serial(async () => {
+    if (!wipeEpochCurrent(epoch)) return;
     const stored = await local.get([ANALYTICS_KEY, ANALYTICS_COUNTS_KEY, ANALYTICS_QUEUE_KEY]);
     const state = (stored[ANALYTICS_KEY] ?? { installWeek: 'unknown' }) as AnalyticsState;
     const counts = (stored[ANALYTICS_COUNTS_KEY] ?? {}) as Counts;
@@ -332,11 +337,11 @@ export async function sendDue(kind: 'panel' | 'run', now = new Date()): Promise<
     }
     await local.set({ [ANALYTICS_KEY]: state, [ANALYTICS_COUNTS_KEY]: counts, [ANALYTICS_QUEUE_KEY]: queue });
   });
-  await sendQueue();
+  if (wipeEpochCurrent(epoch)) await sendQueue(epoch);
 }
 
 /** Sends what is queued, if a destination exists. A failed event stays for the next trigger, at most three tries. */
-async function sendQueue(): Promise<void> {
+async function sendQueue(epoch: number = currentWipeEpoch()): Promise<void> {
   if (!DESTINATION) {
     await serial(() => local.remove(ANALYTICS_QUEUE_KEY));
     return;
@@ -351,10 +356,11 @@ async function sendQueue(): Promise<void> {
       if (item.body.event === 'usage_day' && !s.analyticsStats) continue;
       // An event its schema refuses is dropped, never sent.
       if (!isValidEvent(item.body)) continue;
+      if (!wipeEpochCurrent(epoch)) return;
       if (await post(item.body)) continue;
       if (item.tries + 1 < MAX_TRIES) left.push({ ...item, tries: item.tries + 1 });
     }
-    await local.set({ [ANALYTICS_QUEUE_KEY]: left });
+    if (wipeEpochCurrent(epoch)) await local.set({ [ANALYTICS_QUEUE_KEY]: left });
   });
 }
 

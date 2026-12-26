@@ -19,6 +19,8 @@ export interface PromptOptions {
    * run's consent grant includes the 'memory' category.
    */
   memoryBlock?: string;
+  /** Small-window model: short role, no examples/custom/memory blocks. */
+  compact?: boolean;
 }
 
 /** The contract for untrusted content. */
@@ -89,49 +91,43 @@ const PERMISSIONS = `## What the user decides
 function toolGuide(tools: string[]): string {
   const has = (t: string) => tools.includes(t);
   const lines = ['## Tools', '', `You have: ${tools.join(', ')}.`];
-  if (has('create_brief'))
-    lines.push(
-      '- create_brief: cited brief, exact quotes, preview approval.',
-    );
-  if (has('propose_memory'))
-    lines.push(
-      '- propose_memory: one user fact, approval first.',
-    );
-  if (has('vault_login'))
-    lines.push(
-      '- vault_login/logout: approval fill; OTP=user.',
-    );
+  if (has('create_brief')) lines.push('- create_brief: cited brief, exact quotes, preview approval.');
+  if (has('propose_memory')) lines.push('- propose_memory: one user fact, approval first.');
+  if (has('vault_login')) lines.push('- vault_login/logout: approval fill; OTP=user.');
   if (has('calendar_freebusy')) lines.push('- calendar_freebusy: busy/free only.');
-  if (has('create_watch'))
+  if (has('watch'))
     lines.push(
-      '- watch: chat watches, omit url=current tab.',
+      '- watch: chat watches; omit url=active tab; never send user to Settings; ' +
+        'never assume price unless user says price/cost/drop/below/above; no condition = ask; default notify.',
     );
-  if (has('save_pdf'))
-    lines.push(
-      '- save_pdf: on-device PDF, preview approval.',
-    );
-  if (has('find'))
-    lines.push('- find: locate in observation.');
+  if (has('save_pdf')) lines.push('- save_pdf: on-device PDF, preview approval.');
+  if (has('find')) lines.push('- find: locate in observation.');
   if (has('read')) lines.push('- read: page/element Markdown.');
   if (has('fill_form')) lines.push('- fill_form: fields in order.');
   if (has('ask_user'))
     lines.push(
       '- ask_user: question ("input") or hand user a step ("takeover", one short sentence, e.g. "Sign in here, then press Done.").',
     );
-  lines.push(
-    '',
-    'Example: price? snapshot → read outline → done(success, "…").',
-  );
+  lines.push('', 'Example: price? snapshot → read outline → done(success, "…").');
   if (has('click')) {
-    lines.push(
-      'Example: add cart: snapshot → click [a7] → receipt changed → done(success, "Added …").',
-    );
+    lines.push('Example: add cart: snapshot → click [a7] → receipt changed → done(success, "Added …").');
   }
   return lines.join('\n');
 }
 
 /** The agent's prompt. */
+const COMPACT_ROLE = `You are LumaTrail, an agent in the user's Chrome tabs. Observe before acting (snapshot, then refs). Work only in this conversation's tabs; never chrome:// or file://. Denied approval = zero effect, never retry another way. Verify results before done(success); no-action questions answer in plain text. Never invent facts, emails, phones or addresses — ask_user or say unknown. Payment/password/CAPTCHA steps are the user's via ask_user takeover.`;
+
 export function agentSystemPrompt(options: PromptOptions = {}): string {
+  if (options.compact) {
+    return [
+      COMPACT_ROLE,
+      CONTRACT,
+      PERMISSIONS,
+      `## Tools\n\nYou have: ${(options.tools ?? []).join(', ')}.`,
+      `## Language\n\n${languageRule(options.responseLanguage)}`,
+    ].join('\n\n');
+  }
   const sections = [ROLE, CONTRACT, PERMISSIONS, toolGuide(options.tools ?? [])];
   const profile = profileLine(options.profileName);
   if (profile) sections.push(`## The user\n\n${profile}`);

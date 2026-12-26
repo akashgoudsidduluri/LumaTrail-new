@@ -26,6 +26,7 @@ import {
   writeCalendarTokens,
 } from '@src/store/google-calendar';
 import { vaultSession } from '@src/store/vault';
+import { assertWipeEpoch, currentWipeEpoch } from '@src/store/generation';
 
 export interface CalendarDeps {
   fetchFn: typeof fetch;
@@ -57,9 +58,11 @@ async function tokenRequest(deps: CalendarDeps, body: URLSearchParams): Promise<
 }
 
 export async function connectGoogleCalendar(clientId: string, deps: CalendarDeps = realDeps): Promise<void> {
+  const epoch = currentWipeEpoch();
   if (!validClientId(clientId))
     throw new Error('That does not look like a Google OAuth client ID (…apps.googleusercontent.com)');
-  if (!vaultSession.unlocked) throw new Error('Unlock the vault first (Settings → Memory → Vault); tokens are stored only there');
+  if (!vaultSession.unlocked)
+    throw new Error('Unlock the vault first (Settings → Memory → Vault); tokens are stored only there');
   const verifier = randomToken(48);
   const state = randomToken(24);
   const redirectUri = deps.redirectUri();
@@ -75,52 +78,87 @@ export async function connectGoogleCalendar(clientId: string, deps: CalendarDeps
       redirect_uri: redirectUri,
     }),
   );
+  assertWipeEpoch(epoch, 'Calendar connect');
   await writeCalendarTokens(parseTokenResponse(json));
+  assertWipeEpoch(epoch, 'Calendar connect');
   await setCalendarClientId(clientId);
 }
 
-export async function disconnectGoogleCalendar(deps: CalendarDeps = realDeps): Promise<void> {
-  // Revoke at Google when possible; local tokens are removed regardless.
+export interface CalendarDisconnectResult {
+  disconnected: boolean;
+  revokedRemote: boolean;
+  note: string;
+}
+
+/**
+ * Honest disconnect (.24): with a locked vault the encrypted tokens cannot
+ * be removed, so this does NOT claim success. The local client-ID config
+ * is always cleared (free/busy then refuses to run), state keeps reading
+ * Connected because the token entry remains, and the note says exactly
+ * what is left to do. Unlocked: revoke at Google, remove tokens, verify.
+ */
+export async function disconnectGoogleCalendar(deps: CalendarDeps = realDeps): Promise<CalendarDisconnectResult> {
+  const wasConnected = await calendarConnected();
+  await setCalendarClientId('');
+  if (!wasConnected)
+    return { disconnected: true, revokedRemote: false, note: 'Calendar was not connected; local config cleared.' };
+  if (!vaultSession.unlocked)
+    return {
+      disconnected: false,
+      revokedRemote: false,
+      note: 'Not disconnected: vault is locked, so Calendar tokens remain encrypted in the vault and Google access was not revoked. Local client config was cleared so no queries run. Unlock the vault (Settings → Memory → Vault) and disconnect again to finish.',
+    };
+  let revokedRemote = false;
   try {
-    if (vaultSession.unlocked) {
-      const tokens = readCalendarTokens();
-      const token = tokens?.refreshToken ?? tokens?.accessToken;
-      if (token)
-        await deps.fetchFn(GOOGLE_REVOKE_ENDPOINT, {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token }),
-        });
+    const tokens = readCalendarTokens();
+    const token = tokens?.refreshToken ?? tokens?.accessToken;
+    if (token) {
+      const res = await deps.fetchFn(GOOGLE_REVOKE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }),
+      });
+      revokedRemote = res.ok;
     }
   } catch {
-    /* local disconnect still proceeds */
+    revokedRemote = false;
   }
-  await clearCalendarTokens();
+  const cleared = await clearCalendarTokens();
+  return {
+    disconnected: cleared,
+    revokedRemote,
+    note: cleared
+      ? revokedRemote
+        ? 'Disconnected calendar; Google access revoked and local tokens removed.'
+        : 'Disconnected calendar locally (tokens removed); Google revocation was not confirmed — revoke at myaccount.google.com/permissions to be sure.'
+      : 'Disconnect incomplete: tokens could not be removed from the vault.',
+  };
 }
 
 async function freshTokens(deps: CalendarDeps): Promise<CalendarTokens> {
+  const epoch = currentWipeEpoch();
   const tokens = readCalendarTokens();
   if (!tokens) throw new Error('Google Calendar is not connected (Settings → Data → Connectors)');
   if (tokens.expiresAt > Date.now() + 60_000) return tokens;
-  if (!tokens.refreshToken) throw new Error('Google Calendar session expired; reconnect in Settings → Data → Connectors');
+  if (!tokens.refreshToken)
+    throw new Error('Google Calendar session expired; reconnect in Settings → Data → Connectors');
   const clientId = await getCalendarClientId();
   const json = await tokenRequest(
     deps,
     new URLSearchParams({ client_id: clientId, refresh_token: tokens.refreshToken, grant_type: 'refresh_token' }),
   );
   const refreshed = parseTokenResponse(json, Date.now(), tokens.refreshToken);
+  assertWipeEpoch(epoch, 'Calendar refresh');
   await writeCalendarTokens(refreshed);
   return refreshed;
 }
 
 /** Busy blocks only, formatted for the model. No titles exist to leak. */
-export async function queryFreeBusy(
-  startIso: string,
-  endIso: string,
-  deps: CalendarDeps = realDeps,
-): Promise<string> {
+export async function queryFreeBusy(startIso: string, endIso: string, deps: CalendarDeps = realDeps): Promise<string> {
   if (!(await getCalendarClientId()))
-    throw new Error('Google Calendar is not configured: add your own OAuth client ID in Settings → Data → Connectors (docs/CONNECTORS-GOOGLE.md)');
+    throw new Error(
+      'Google Calendar is not configured: add your own OAuth client ID in Settings → Data → Connectors (docs/CONNECTORS-GOOGLE.md)',
+    );
   if (!(await calendarConnected())) throw new Error('Google Calendar is not connected (Settings → Data → Connectors)');
   if (!vaultSession.unlocked) throw new Error('Vault is locked; unlock it in Settings → Memory → Vault, then retry');
   const tokens = await freshTokens(deps);

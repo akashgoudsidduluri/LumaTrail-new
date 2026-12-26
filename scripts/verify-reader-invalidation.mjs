@@ -95,7 +95,9 @@ try {
   // Open the sidepanel document in a background tab (see staging disclosure).
   let panelTarget = browser.targets().find(t => t.url().includes('sidepanel.html')) ?? null;
   if (!panelTarget) {
-    await swEval(`chrome.tabs.create({ url: chrome.runtime.getURL('/sidepanel.html'), active: false }).then(t => t.id)`);
+    await swEval(
+      `chrome.tabs.create({ url: chrome.runtime.getURL('/sidepanel.html'), active: false }).then(t => t.id)`,
+    );
     for (let i = 0; i < 20 && !panelTarget; i++) {
       panelTarget = browser.targets().find(t => t.url().includes('sidepanel.html')) ?? null;
       if (!panelTarget) await sleep(300);
@@ -159,7 +161,11 @@ try {
 
   // 1. Answer on page A, then switch to another tab: dropped/refused.
   const answered = await readAndAsk();
-  check('answers on page A', /Atlas/.test(answered.answer) && /Cedar/.test(answered.answer), answered.answer.slice(0, 120));
+  check(
+    'answers on page A',
+    /Atlas/.test(answered.answer) && /Cedar/.test(answered.answer),
+    answered.answer.slice(0, 120),
+  );
   check('canaries absent from answer', !/CANARY/.test(JSON.stringify(answered)));
   const tabB = await browser.newPage();
   await tabB.goto(pageB, { waitUntil: 'load' });
@@ -207,7 +213,6 @@ try {
     state.status,
   );
   check('End clears stored session', !/lumatrailReaderSession/.test(await sessionStored()));
-
 } finally {
   await browser.close().catch(() => undefined);
   server.close();

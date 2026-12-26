@@ -38,7 +38,12 @@ defineCheck({
     // card — not the run — is what Stop meets.
     const approveSoon = async () => {
       for (let i = 0; i < 30; i++) {
-        if (await approveConsentIfShown(id, { check: ['Earlier conversation history (present in this conversation)'] }).catch(() => false)) return;
+        if (
+          await approveConsentIfShown(id, {
+            check: ['Earlier conversation history (present in this conversation)'],
+          }).catch(() => false)
+        )
+          return;
         await sleep(150);
       }
     };
@@ -135,14 +140,20 @@ defineCheck({
       await panel(id, 'type-send', { text: 'A long task' });
       await approveSoon();
       report.capped = (
-        await until(body, b => (b.includes('made no progress') || b.includes('stopped at its turn limit')) && b.includes('Continue'), 'capped')
+        await until(
+          body,
+          b => (b.includes('made no progress') || b.includes('stopped at its turn limit')) && b.includes('Continue'),
+          'capped',
+        )
       ).includes('Continue');
       await chrome.storage.local.set({ 'nb.settings': { ...settings, turnCap: 100 } });
       await panel(id, 'click', { label: 'Continue' });
       await approveSoon();
       await waitForText(id, 'Continued.');
       report.image = await chrome.tabs.captureVisibleTab(view.windowId, { format: 'png' });
-      const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && k !== 'stopNoteSent' && k !== 'stopNoteExcludedByConsent' && !v);
+      const failed = Object.entries(report).filter(
+        ([k, v]) => k !== 'image' && k !== 'stopNoteSent' && k !== 'stopNoteExcludedByConsent' && !v,
+      );
       if (failed.length) throw new Error(`failed: ${JSON.stringify(report)}`);
       return report;
     } finally {

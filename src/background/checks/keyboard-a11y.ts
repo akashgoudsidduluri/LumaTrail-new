@@ -134,7 +134,7 @@ defineCheck({
           about.includes(`Version ${chrome.runtime.getManifest().version}`) &&
           about.includes('puppeteer-core') &&
           about.includes('Apache-2.0'),
-        dataPage: dataPage.includes('Storage used'),
+        dataPage: dataPage.includes('Delete everything') && dataPage.includes('takes up'),
         deletedAll:
           afterAll.conversations === 0 &&
           afterAll.shortcuts === 0 &&

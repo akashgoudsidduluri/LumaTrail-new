@@ -125,6 +125,11 @@ export class Journal {
     }
   }
 
+  /** Delete-everything: drop every conversation's journal window. */
+  forgetAll(): void {
+    for (const id of [...this.#journals.keys()]) this.forget(id);
+  }
+
   forget(conversationId: string): void {
     const journal = this.#journals.get(conversationId);
     clearTimeout(journal?.pendingUpdate);

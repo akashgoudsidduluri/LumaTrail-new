@@ -14,7 +14,7 @@ import { permissionLists } from '@src/ui/manifest-permissions';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 // The Allow button right after the card's last feature, or right after the welcome row's line. A bare "Allow" also
 // matches the site list's heading further down the page, so the text before it is part of the match.
@@ -156,12 +156,21 @@ defineCheck({
       ]);
       await panel(id, 'type-send', { text: 'Save the prices as CSV' });
       const card = await until(
-        async () => (await panel(id, 'read')).body,
+        async () => {
+          await approveConsentIfShown(id).catch(() => false);
+          return (await panel(id, 'read')).body;
+        },
         b => b.includes('Save this file?'),
         'the Save card in Auto mode',
       );
       report.cardInAuto = card.includes('nb-check-optional.csv');
-      report.askFirstShown = card.includes('Chrome asks you first to let LumaTrail save files.');
+      // The ask-first line renders once the granted-permissions state loads.
+      const askFirst = await until(
+        async () => (await panel(id, 'read')).body,
+        b => b.includes('Chrome asks you first to let LumaTrail save files.'),
+        'the ask-first line on the Save card',
+      ).catch(() => '');
+      report.askFirstShown = askFirst.includes('Chrome asks you first to let LumaTrail save files.');
       await panel(id, 'click', { label: 'Save' });
       const refused = await until(
         async () => (await panel(id, 'read')).body,

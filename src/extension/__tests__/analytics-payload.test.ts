@@ -195,9 +195,20 @@ describe('schemas', () => {
 
 describe('destination', () => {
   it('never sends: analytics is hard-disabled in every build', () => {
-    expect(destinationOf({ WXT_AUTORUN_URL: 'http://localhost:8787', PROD: true, VITE_POSTHOG_API_KEY: 'phc_x', VITE_POSTHOG_HOST: 'https://us.i.posthog.com' })).toBeNull();
-    expect(destinationOf({ PROD: true, VITE_POSTHOG_API_KEY: 'phc_x', VITE_POSTHOG_HOST: 'https://us.i.posthog.com/' })).toBeNull();
+    expect(
+      destinationOf({
+        WXT_AUTORUN_URL: 'http://localhost:8787',
+        PROD: true,
+        VITE_POSTHOG_API_KEY: 'phc_x',
+        VITE_POSTHOG_HOST: 'https://us.i.posthog.com',
+      }),
+    ).toBeNull();
+    expect(
+      destinationOf({ PROD: true, VITE_POSTHOG_API_KEY: 'phc_x', VITE_POSTHOG_HOST: 'https://us.i.posthog.com/' }),
+    ).toBeNull();
     expect(destinationOf({ PROD: true })).toBeNull();
-    expect(destinationOf({ PROD: false, VITE_POSTHOG_API_KEY: 'phc_x', VITE_POSTHOG_HOST: 'https://us.i.posthog.com' })).toBeNull();
+    expect(
+      destinationOf({ PROD: false, VITE_POSTHOG_API_KEY: 'phc_x', VITE_POSTHOG_HOST: 'https://us.i.posthog.com' }),
+    ).toBeNull();
   });
 });

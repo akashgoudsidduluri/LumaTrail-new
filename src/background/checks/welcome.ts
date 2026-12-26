@@ -1,7 +1,8 @@
 // Onboarding. With no model, the panel's readiness check says a model is needed and links to the welcome page's model
 // step. There, "Local" with LM Studio at the fixture server's fake model lists it, tests its tool calling and makes it
 // the default; Next waits for that, and Set it later is turned off by it; the tips show; Finish marks onboarding done.
-// Cloud providers need keys and the network, so they are not checked here.
+// Cloud providers need keys and the network, so connecting one is not checked here; that a typed key
+// clears when the provider switches (never carried to another provider) is, with a synthetic key.
 import { DEFAULT_SETTINGS } from '@src/store/settings';
 import type { ProviderConfig } from '@src/store/settings';
 import { defineCheck } from './registry';
@@ -13,6 +14,7 @@ const page = (op: string, extra: Record<string, unknown> = {}) =>
     ok: boolean;
     body?: string;
     disabled?: string[];
+    value?: string;
   }>;
 
 async function bodyWith(text: string, timeoutMs = 8000): Promise<string> {
@@ -71,6 +73,15 @@ defineCheck({
       await bodyWith('Pick a model: run one on your computer');
       const offAtStart = (await page('read')).disabled ?? [];
       const nextWaits = offAtStart.includes('Next') && !offAtStart.includes('Set it later');
+      // A key typed for one cloud provider clears on switching provider.
+      await page('click', { label: 'Cloud' });
+      await sleep(200);
+      await page('fill', { label: 'API key', text: 'sk-synthetic-welcome-check' });
+      await sleep(200);
+      const keyTyped = (await page('field', { label: 'API key' })).value === 'sk-synthetic-welcome-check';
+      await page('select', { label: 'Provider', value: 'anthropic' });
+      await sleep(200);
+      const keyClearedOnProviderSwitch = keyTyped && (await page('field', { label: 'API key' })).value === '';
       await page('click', { label: 'Local' });
       await sleep(200);
       await page('select', { label: 'Server', value: 'lmstudio' });
@@ -109,6 +120,7 @@ defineCheck({
           readiness.includes('Choose a model to start') && readiness.includes('LumaTrail needs a model to chat.'),
         coachMark,
         nextWaits,
+        keyClearedOnProviderSwitch,
         laterOff,
         kept,
         modelListed: ready.includes('fixture-model'),

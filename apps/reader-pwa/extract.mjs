@@ -13,7 +13,10 @@ export function decodeEntities(s) {
   });
 }
 
-const clean = s => decodeEntities(String(s).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+const clean = s =>
+  decodeEntities(String(s).replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
 
 /** Extract titled, citable blocks. Hidden/form/script/style content is dropped. */
 export function extractBlocks(input, { maxBlocks = 200, maxChars = 120000 } = {}) {
@@ -23,13 +26,17 @@ export function extractBlocks(input, { maxBlocks = 200, maxChars = 120000 } = {}
     .replace(/<(script|style|noscript|template|svg|iframe|form|button|select|textarea|input)[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<(input|br|hr|img)[^>]*>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<[^>]+(hidden|aria-hidden\s*=\s*["']true["']|style\s*=\s*["'][^"']*display\s*:\s*none)[^>]*>[\s\S]*?(?=<\/?(p|div|section|article|li|tr|h[1-6])\b|$)/gi, ' ');
+    .replace(
+      /<[^>]+(hidden|aria-hidden\s*=\s*["']true["']|style\s*=\s*["'][^"']*display\s*:\s*none)[^>]*>[\s\S]*?(?=<\/?(p|div|section|article|li|tr|h[1-6])\b|$)/gi,
+      ' ',
+    );
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   const title = titleMatch ? clean(titleMatch[1]).slice(0, 200) : '';
   const blocks = [];
   const push = (kind, text) => {
     const t = clean(text);
-    if (t.length >= 2 && blocks.length < maxBlocks) blocks.push({ id: `B${blocks.length + 1}`, kind, text: t.slice(0, 2000) });
+    if (t.length >= 2 && blocks.length < maxBlocks)
+      blocks.push({ id: `B${blocks.length + 1}`, kind, text: t.slice(0, 2000) });
   };
   // Tables first as row blocks, then remove them so cells don't duplicate.
   html = html.replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (_, row) => {
@@ -56,8 +63,17 @@ export function extractBlocks(input, { maxBlocks = 200, maxChars = 120000 } = {}
   return { title, blocks, truncated: truncated || totalChars >= maxChars, blockCount: blocks.length };
 }
 
-const STOP = new Set('the a an and or of to in on for is are was were what when where who why how which this that with from'.split(' '));
-export const terms = q => [...new Set(String(q).toLowerCase().match(/[a-z0-9][a-z0-9.-]*/g) ?? [])].filter(t => !STOP.has(t) && t.length > 1);
+const STOP = new Set(
+  'the a an and or of to in on for is are was were what when where who why how which this that with from'.split(' '),
+);
+export const terms = q =>
+  [
+    ...new Set(
+      String(q)
+        .toLowerCase()
+        .match(/[a-z0-9][a-z0-9.-]*/g) ?? [],
+    ),
+  ].filter(t => !STOP.has(t) && t.length > 1);
 
 /** Extractive answer: sentences from blocks matching query terms, each cited. Never invents. */
 export function answerQuestion(blocks, question, { maxSentences = 5 } = {}) {
@@ -77,7 +93,8 @@ export function answerQuestion(blocks, question, { maxSentences = 5 } = {}) {
   for (const s of scored) {
     if (picked.length >= maxSentences) break;
     if (picked.some(p => p.sent === s.sent)) continue;
-    picked.push(s); usedBlocks.add(s.id);
+    picked.push(s);
+    usedBlocks.add(s.id);
   }
   if (!picked.length) return { answer: '', citations: [], found: false };
   return {
@@ -89,15 +106,25 @@ export function answerQuestion(blocks, question, { maxSentences = 5 } = {}) {
 }
 
 export function summarize(blocks, { maxSentences = 5 } = {}) {
-  const heads = blocks.filter(b => b.kind === 'heading').slice(0, 3).map(b => `${b.text} [${b.id}]`);
-  const paras = blocks.filter(b => b.kind === 'paragraph').slice(0, maxSentences).map(b => {
-    const first = b.text.split(/(?<=[.!?])\s+/)[0];
-    return `${first} [${b.id}]`;
-  });
+  const heads = blocks
+    .filter(b => b.kind === 'heading')
+    .slice(0, 3)
+    .map(b => `${b.text} [${b.id}]`);
+  const paras = blocks
+    .filter(b => b.kind === 'paragraph')
+    .slice(0, maxSentences)
+    .map(b => {
+      const first = b.text.split(/(?<=[.!?])\s+/)[0];
+      return `${first} [${b.id}]`;
+    });
   return [...heads, ...paras].join(' ');
 }
 
 export function isFetchableUrl(u) {
-  try { const x = new URL(u); return ['http:', 'https:'].includes(x.protocol) && !x.username && !x.password; }
-  catch { return false; }
+  try {
+    const x = new URL(u);
+    return ['http:', 'https:'].includes(x.protocol) && !x.username && !x.password;
+  } catch {
+    return false;
+  }
 }

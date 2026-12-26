@@ -28,7 +28,8 @@ function assertReport(report: Record<string, unknown>, body = '') {
 defineCheck({
   name: 'panel-multitab-parallel',
   title: 'Multi-tab compare: parallel reads of two tabs in one reply (scripted)',
-  description: 'One model reply reads tab A and tab B by tabId together; both prices reach the model and the compare finishes.',
+  description:
+    'One model reply reads tab A and tab B by tabId together; both prices reach the model and the compare finishes.',
   async run() {
     await seedFixtureModel();
     const { pageId, viewId } = await openPanel(`${FIXTURE_ORIGIN}/lumatrail-compare-a.html`);
@@ -207,13 +208,19 @@ defineCheck({
         { toolCalls: [{ name: 'snapshot', input: {} }] },
         {
           toolCalls: [
-            { name: 'click', input: { target: { role: 'button', name: 'Add to cart' }, intent: 'Add earbuds to cart' } },
+            {
+              name: 'click',
+              input: { target: { role: 'button', name: 'Add to cart' }, intent: 'Add earbuds to cart' },
+            },
           ],
         },
         { toolCalls: [{ name: 'snapshot', input: {} }] },
         {
           toolCalls: [
-            { name: 'done', input: { outcome: 'success', summary: 'Added to cart. Cart: 1. Stopped before checkout.' } },
+            {
+              name: 'done',
+              input: { outcome: 'success', summary: 'Added to cart. Cart: 1. Stopped before checkout.' },
+            },
           ],
         },
       ]);

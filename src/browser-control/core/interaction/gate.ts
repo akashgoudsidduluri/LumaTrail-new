@@ -272,10 +272,16 @@ async function beginOutcome(
       contentDigest: binding?.contentDigest ?? '',
     });
   } catch {
-    throw new LayerError('NEEDS_USER', `The outcome journal could not persist ${input.description}; nothing was dispatched.`);
+    throw new LayerError(
+      'NEEDS_USER',
+      `The outcome journal could not persist ${input.description}; nothing was dispatched.`,
+    );
   }
   if (begun.duplicate) {
-    throw new LayerError('NEEDS_USER', `This approved action was already recorded (${begun.writeId}); it will not be repeated. Nothing was dispatched.`);
+    throw new LayerError(
+      'NEEDS_USER',
+      `This approved action was already recorded (${begun.writeId}); it will not be repeated. Nothing was dispatched.`,
+    );
   }
   ctx.outcomeWriteIds.push(begun.writeId);
   return begun.writeId;
@@ -304,7 +310,14 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
       throw new LayerError(
         'USER_STEP',
         `${input.description} is a secret field (a password, a card number, a security code or a one-time code). Typing into it is the user's step: nothing was sent.`,
-        { details: { reason: 'secret', target: input.description, site: siteOf(url), origin: originOf(url) } satisfies UserStepDetails },
+        {
+          details: {
+            reason: 'secret',
+            target: input.description,
+            site: siteOf(url),
+            origin: originOf(url),
+          } satisfies UserStepDetails,
+        },
       );
     }
   }
@@ -313,7 +326,14 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     throw new LayerError(
       'USER_STEP',
       `${input.description} is ${category === 'pay' ? 'a payment' : 'an access grant'} (${reason}). It is the user's step: nothing was dispatched.`,
-      { details: { reason: category, target: input.description, site: siteOf(payUrl), origin: originOf(payUrl) } satisfies UserStepDetails },
+      {
+        details: {
+          reason: category,
+          target: input.description,
+          site: siteOf(payUrl),
+          origin: originOf(payUrl),
+        } satisfies UserStepDetails,
+      },
     );
   }
   const tabUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
@@ -333,9 +353,10 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
           .catch(() => null)
       : null;
   const destinationHost = destination ? siteOf(destination.url) : '';
-  const binding = category !== undefined || policy === 'always'
-    ? await bindingFor(ctx, input, { category, reason, basis }, origin, destinationHost)
-    : null;
+  const binding =
+    category !== undefined || policy === 'always'
+      ? await bindingFor(ctx, input, { category, reason, basis }, origin, destinationHost)
+      : null;
   // Run scope: a write on an origin this run neither started on nor had a write approved on is prompted even when
   // a site rule or Auto would run it — out-of-scope navigation surfaces instead of proceeding silently.
   const newOrigin =
@@ -349,7 +370,15 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     if (decision.decision === 'run' && !newOrigin) {
       const tokenId = consumeUnprompted(ctx, binding, input.description);
       const outcomeWriteId = await beginOutcome(ctx, input, category, origin, binding, tokenId);
-      return { category, confirmedByUser: false, prompted: false, reason, basis, allowedBy: decision.by ?? 'auto', outcomeWriteId };
+      return {
+        category,
+        confirmedByUser: false,
+        prompted: false,
+        reason,
+        basis,
+        allowedBy: decision.by ?? 'auto',
+        outcomeWriteId,
+      };
     }
     canRemember = decision.canRemember;
   } else {

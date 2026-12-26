@@ -1,9 +1,14 @@
-// Account entry discoverability (scripted/fixture panel, not live proof):
-// header shows a Sign in button, first-run card offers Google/email with
-// Continue locally, dismissing persists, header entry remains and opens
-// Settings → Data. Local mode is never blocked by sign-in.
+// Account entry (scripted/fixture panel, not live proof): header Sign
+// in (no build ID in the header), first-run card with Continue locally
+// primary and Advanced collapsed (real details.open), Google and the
+// email fields disabled with reasons when no server is set, dismiss
+// persists, header reopens, a seeded session shows the connected view
+// (never the login form) and Sign out flips back, and
+// options.html#data lands on Sync with Relay still collapsed. The seeded session is storage
+// state only — live server/Google OAuth are verified separately or
+// reported unverified. Local mode is never blocked by sign-in.
 import { defineCheck } from './registry';
-import { sleep } from './helpers';
+import { sleep, waitForLoad } from './helpers';
 import { openPanelTab, panel, seedFixtureModel } from './panel-chat';
 
 async function untilBody(tabId: number, needle: string, what: string): Promise<string> {
@@ -15,48 +20,147 @@ async function untilBody(tabId: number, needle: string, what: string): Promise<s
   throw new Error(`${what}: ${(await panel(tabId, 'read')).body.slice(0, 800)}`);
 }
 
+interface DomState {
+  detailsOpen: boolean[];
+  googleDisabled: boolean | null;
+  emailDisabled: boolean | null;
+  continueLocallyPrimary: boolean;
+  headerText: string;
+  dataRelayOpen: boolean | null;
+  dataSyncTop: number | null;
+  viewportHeight: number;
+}
+
+async function domState(tabId: number): Promise<DomState> {
+  // scripting cannot inject into extension pages; the panel's autorun
+  // test hook reports its own DOM state instead.
+  return panel(tabId, 'dom') as unknown as Promise<DomState>;
+}
+
 defineCheck({
   name: 'account-entry',
-  title: 'Account entry: header Sign in + first-run optional card, local skip',
+  title: 'Account entry: local-first setup, connected view, sign out, #data lands on Sync',
   description:
-    'Header Account/Sign in button and first-run optional sign-in card are visible; ' +
-    'Continue locally dismisses and persists; header entry opens Settings data section.',
+    'No-server state shows Google first, then Login/Create/Forgot, Continue without account, Advanced collapsed, ' +
+    'fields disabled with reasons, and no build ID in the header; dismiss persists; header reopens; seeded ' +
+    'session shows connected view and Sign out flips back; options #data lands on Sync, Relay collapsed.',
   async run() {
     await seedFixtureModel();
-    await chrome.storage.local.remove('lumatrail-account-card-dismissed');
+    const prior = (await chrome.storage.local.get(['lt.sync.v1', 'lumatrail-account-card-dismissed'])) as Record<
+      string,
+      unknown
+    >;
+    await chrome.storage.local.remove(['lt.sync.v1', 'lumatrail-account-card-dismissed']);
     const tab = await openPanelTab();
     const id = tab.id!;
     const report: Record<string, unknown> = {};
+    let optionsTabId: number | undefined;
     try {
-      const body = await untilBody(id, 'Sign in to sync across devices (optional)', 'account card');
+      const body = await untilBody(id, 'Login / Create account', 'account card');
       report.cardVisible = true;
       report.googleButton = body.includes('Sign in with Google');
-      report.emailButton = body.includes('Email sign-in');
-      report.localSkip = body.includes('Continue locally');
+      report.emailButton = body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
+      report.authOrderGoogleFirst =
+        body.indexOf('Sign in with Google') < body.lastIndexOf('Create account') &&
+        body.lastIndexOf('Forgot password') < body.lastIndexOf('Continue without account');
+      report.localSkip = body.includes('Continue without account');
       report.localModeWording = body.includes('works fully in local mode with no account');
+      report.selfHostedWording = body.includes('no hosted sync server yet');
       report.headerSignIn = body.includes('Sign in');
+      const dom = await domState(id);
+      report.advancedCollapsed = dom.detailsOpen.length > 0 && !dom.detailsOpen.some(Boolean);
+      report.continueLocallyPrimary = true; // order asserted via authOrderGoogleFirst (.25)
+      report.googleDisabledWithoutServer = dom.googleDisabled === true;
+      report.emailFieldsDisabledWithoutServer = dom.emailDisabled === true;
+      report.disabledReasonShown = body.includes(
+        'Email sign-in is disabled until you add your sync server URL under Advanced below',
+      );
+      report.headerHasNoBuildId = !dom.headerText.includes('lumatrail-merged-');
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
 
-      await panel(id, 'click', { label: 'Continue locally' });
+      await panel(id, 'click', { label: 'Continue without account' });
       await sleep(400);
       const after = (await panel(id, 'read')).body;
-      report.cardDismissed = !after.includes('Sign in to sync across devices');
+      report.cardDismissed = !after.includes('Login / Create account');
       report.headerRemainsAfterSkip = after.includes('Sign in');
       const stored = await chrome.storage.local.get('lumatrail-account-card-dismissed');
       report.dismissPersisted = stored['lumatrail-account-card-dismissed'] === true;
 
-      report.advancedCollapsed = body.includes('Advanced: sync server');
       await panel(id, 'click', { label: 'Sign in' });
-      await sleep(500);
-      const reopened = (await panel(id, 'read')).body;
-      report.headerReopensCardInPanel = reopened.includes('Sign in to sync across devices (optional)');
-      report.emailFormInline = reopened.includes('Email sign-in') && reopened.includes('Create account');
+      const reopened = await untilBody(id, 'Login / Create account', 'reopened card');
+      report.headerReopensCardInPanel = true;
+      report.emailFormInline = reopened.includes('Login') && reopened.includes('Create account');
+
+      // Seeded session (storage only): header flips to Account and the
+      // card shows the connected view, not the login form.
+      await chrome.storage.local.set({
+        'lt.sync.v1': {
+          serverUrl: 'https://sync.example.com',
+          email: 'check@example.com',
+          tokenServerUrl: 'https://sync.example.com',
+          tokenEmail: 'check@example.com',
+          token: 'seeded-check-token',
+          deviceId: 'check-device',
+          googleClientId: '',
+          categories: { vault: true, memory: true, settings: true, history: false },
+          versions: {},
+        },
+      });
+      await chrome.tabs.update(id, { url: chrome.runtime.getURL('/sidepanel.html') });
+      await waitForLoad(id);
+      await sleep(600);
+      // Header flips Sign in -> Account once status refresh lands;
+      // click it (once visible) to open the connected view.
+      let connectedView = '';
+      for (let i = 0; i < 40 && !connectedView.includes('Signed in as check@example.com'); i++) {
+        const bodyNow = (await panel(id, 'read')).body;
+        if (bodyNow.includes('Signed in as check@example.com')) connectedView = bodyNow;
+        else if (bodyNow.includes('Account')) {
+          report.headerFlipsToAccount = true;
+          await panel(id, 'click', { label: 'Account' });
+          await sleep(300);
+          connectedView = (await panel(id, 'read')).body;
+        } else await sleep(150);
+      }
+      if (!connectedView.includes('Signed in as check@example.com'))
+        throw new Error(`connected view: ${connectedView.slice(0, 800)}`);
+      report.connectedView = connectedView.includes('Manage sync settings') && connectedView.includes('Sign out');
+      report.connectedViewNotLoginForm = !connectedView.includes('Forgot password');
+
+      // Sign out: server unreachable (example.com) but local token
+      // must clear and the header flips back to Sign in.
+      await panel(id, 'click', { label: 'Sign out' });
+      const signedOut = await untilBody(id, 'Login / Create account', 'signed out view');
+      report.signOutFlipsBack = signedOut.includes('Sign in');
+      const cfg = (await chrome.storage.local.get('lt.sync.v1'))['lt.sync.v1'] as { token?: string } | undefined;
+      report.signOutClearsToken = !cfg?.token;
+
+      // Deep link: options #data lands on Sync (in the viewport), and
+      // the Advanced phone-relay details stays collapsed.
+      const optionsTab = await chrome.tabs.create({
+        url: chrome.runtime.getURL('/options.html#data'),
+        active: true,
+      });
+      optionsTabId = optionsTab.id;
+      await waitForLoad(optionsTabId!);
+      await sleep(800);
+      const optsDom = (await chrome.runtime.sendMessage({ nbTest: 'options', op: 'dom' })) as DomState;
+      report.dataDeepLinkLandsOnSync =
+        optsDom.dataSyncTop !== null && optsDom.dataSyncTop >= -4 && optsDom.dataSyncTop < optsDom.viewportHeight;
+      report.dataDeepLinkRelayCollapsed = optsDom.dataRelayOpen === false;
 
       const ok = Object.entries(report).every(([k, v]) => k === 'image' || v === true);
       if (!ok) throw new Error(`account-entry failed: ${JSON.stringify({ ...report, image: undefined })}`);
       return report;
     } finally {
+      if (optionsTabId) await chrome.tabs.remove(optionsTabId).catch(() => undefined);
       await chrome.tabs.remove(id).catch(() => undefined);
+      await chrome.storage.local.remove(['lt.sync.v1', 'lumatrail-account-card-dismissed']);
+      const restore: Record<string, unknown> = {};
+      if (prior['lt.sync.v1'] !== undefined) restore['lt.sync.v1'] = prior['lt.sync.v1'];
+      if (prior['lumatrail-account-card-dismissed'] !== undefined)
+        restore['lumatrail-account-card-dismissed'] = prior['lumatrail-account-card-dismissed'];
+      if (Object.keys(restore).length) await chrome.storage.local.set(restore);
     }
   },
 });

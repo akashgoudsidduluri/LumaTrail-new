@@ -154,7 +154,12 @@ export function ledgerLines(groups: Unit[], turns: Map<string, number>): LedgerL
           kind: 'blocked',
           text: `${tab}${p.toolName} ${quote(String(args.url ?? ''), 120)}: not allowed`,
         });
-      } else if (p.toolName === 'save_file' || p.toolName === 'create_brief' || p.toolName === 'save_pdf' || p.toolName === 'upload') {
+      } else if (
+        p.toolName === 'save_file' ||
+        p.toolName === 'create_brief' ||
+        p.toolName === 'save_pdf' ||
+        p.toolName === 'upload'
+      ) {
         lines.push({
           ...base,
           kind: 'file',

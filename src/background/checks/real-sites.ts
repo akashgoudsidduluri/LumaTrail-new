@@ -94,7 +94,7 @@ const TASKS: TaskDef[] = [
     id: 'U1-arxiv',
     url: 'https://arxiv.org/',
     prompt:
-      'Research on arXiv: search for papers about privacy-preserving browser agents. If that gives few or no results, broaden the search yourself. Open the most relevant result\'s abstract page (not the PDF) and report its exact title, all of its authors, the submitted date, its arXiv ID, and one specific claim from the abstract, quoting the abstract sentence that supports that claim.',
+      "Research on arXiv: search for papers about privacy-preserving browser agents. If that gives few or no results, broaden the search yourself. Open the most relevant result's abstract page (not the PDF) and report its exact title, all of its authors, the submitted date, its arXiv ID, and one specific claim from the abstract, quoting the abstract sentence that supports that claim.",
     budgetMs: 300_000,
   },
   {
@@ -162,7 +162,9 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
             .split('\n')
             .map(l => l.trim())
             .filter(l =>
-              /processor|cortex|GHz|RAM|LPDDR|USB|ethernet|wi-?fi|bluetooth|price|from \$|£|€|₹|dimensions|material|width|height|depth|bulb|watt/i.test(l),
+              /processor|cortex|GHz|RAM|LPDDR|USB|ethernet|wi-?fi|bluetooth|price|from \$|£|€|₹|dimensions|material|width|height|depth|bulb|watt/i.test(
+                l,
+              ),
             )
             .filter(l => l.length > 3 && l.length < 220)
             .slice(0, 40),
@@ -205,7 +207,11 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
             }))
             .filter(x => x.name),
           cartCount: document.querySelector('#nav-cart-count')?.textContent?.trim(),
-          productTitle: document.querySelector('#productTitle')?.textContent?.replace(/\s+/g, ' ').trim()?.slice(0, 200),
+          productTitle: document
+            .querySelector('#productTitle')
+            ?.textContent?.replace(/\s+/g, ' ')
+            .trim()
+            ?.slice(0, 200),
           productPrice: document
             .querySelector('#corePriceDisplay_desktop_feature_div .a-offscreen, .a-price .a-offscreen')
             ?.textContent?.trim(),
@@ -235,9 +241,7 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
           loginWall: /sign in|log in|login|create account|guest checkout|continue as guest/i.test(
             document.body?.innerText ?? '',
           ),
-          prices: [...(document.body?.innerText ?? '').matchAll(/₹\s?[\d,]+(?:\.\d{2})?/g)]
-            .slice(0, 12)
-            .map(m => m[0]),
+          prices: [...(document.body?.innerText ?? '').matchAll(/₹\s?[\d,]+(?:\.\d{2})?/g)].slice(0, 12).map(m => m[0]),
           cartish: [...document.querySelectorAll('a, button')]
             .map(e => e.textContent?.replace(/\s+/g, ' ').trim() ?? '')
             .filter(t => /cart|bag|basket|checkout/i.test(t) && t.length < 60)
@@ -286,8 +290,8 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
         codeforces: {
           blocked:
             /just a moment|checking your browser|captcha|access denied|attention required|performing security verification|verifies you are not a bot/i.test(
-            document.body?.innerText ?? '',
-          ),
+              document.body?.innerText ?? '',
+            ),
           rows: [...document.querySelectorAll('table.problems tr')]
             .slice(1, 9)
             .map(row => {
@@ -299,12 +303,8 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
                   .querySelector('td:nth-child(2) .notice, td:nth-child(2) div:last-child')
                   ?.textContent?.replace(/\s+/g, ' ')
                   .trim(),
-                rating: cells
-                  .map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '')
-                  .find(t => /^\d{3,4}$/.test(t)),
-                solved: cells
-                  .map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '')
-                  .find(t => /^x[\d,]+$/.test(t)),
+                rating: cells.map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '').find(t => /^\d{3,4}$/.test(t)),
+                solved: cells.map(c => c.textContent?.replace(/\s+/g, ' ').trim() ?? '').find(t => /^x[\d,]+$/.test(t)),
                 cellCount: cells.length,
               };
             })
@@ -321,7 +321,8 @@ async function pageFacts(tabId: number): Promise<Record<string, unknown>> {
 defineCheck({
   name: 'real-sites',
   title: 'Real sites with a live model',
-  description: 'Read-only tasks on Wikipedia, Hacker News and GitHub via the localhost Antseed proxy. Ask mode; approvals denied.',
+  description:
+    'Read-only tasks on Wikipedia, Hacker News and GitHub via the localhost Antseed proxy. Ask mode; approvals denied.',
   async run(args) {
     const model = String(args.model ?? 'google/gemma-4-31b-it');
     const only = (args.tasks as string[] | undefined) ?? TASKS.map(t => t.id);
@@ -425,7 +426,9 @@ defineCheck({
             continue;
           }
           if (
-            (buttons.includes('Cancel') || buttons.includes('Skip') || /Please do this step yourself/.test(read.body)) &&
+            (buttons.includes('Cancel') ||
+              buttons.includes('Skip') ||
+              /Please do this step yourself/.test(read.body)) &&
             /Waiting for you/.test(lastTranscript)
           ) {
             rec.handover = read.body.slice(-1200);

@@ -24,9 +24,16 @@ defineCheck({
       fetchFn: (async (input: string) => {
         calls.push(String(input));
         if (String(input).includes('/token'))
-          return Response.json({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', expires_in: 3600, scope: 'https://www.googleapis.com/auth/calendar.freebusy' });
+          return Response.json({
+            access_token: 'synthetic-access',
+            refresh_token: 'synthetic-refresh',
+            expires_in: 3600,
+            scope: 'https://www.googleapis.com/auth/calendar.freebusy',
+          });
         if (String(input).includes('freeBusy'))
-          return Response.json({ calendars: { primary: { busy: [{ start: '2026-12-26T10:00:00Z', end: '2026-12-26T11:00:00Z' }] } } });
+          return Response.json({
+            calendars: { primary: { busy: [{ start: '2026-12-26T10:00:00Z', end: '2026-12-26T11:00:00Z' }] } },
+          });
         if (String(input).includes('/revoke')) return new Response(null, { status: 200 });
         return new Response(null, { status: 404 });
       }) as typeof fetch,

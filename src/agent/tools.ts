@@ -140,13 +140,38 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
  * stays cached; it is checked again at dispatch. `disabled` is for the unit tests and scenario sets, which test that
  * check and keep requests small; the product never passes it.
  */
+/** Core tools for small context windows (.24): a 12K local model was
+ *  rejected on "Hi" because the full tool catalogue + prompt alone
+ *  exceeded its hard limit. Compact runs keep browsing essentials and
+ *  drop connectors/watch/documents/memory/vault tools. */
+export const COMPACT_TOOL_NAMES = new Set([
+  'snapshot',
+  'find',
+  'read',
+  'wait',
+  'click',
+  'set',
+  'press',
+  'navigate',
+  'fill_form',
+  'scroll',
+  'tabs',
+  'ask_user',
+  'done',
+]);
+export const COMPACT_CONTEXT_MAX = 16_384;
+
 export function toolsForRun(options: {
   disabled?: readonly string[];
   vision: boolean;
   agentTools?: AgentTool[];
+  compact?: boolean;
 }): AgentTool[] {
   return allTools(options.agentTools).filter(
-    t => (t.required || !options.disabled?.includes(t.name)) && (t.name !== 'screenshot' || options.vision),
+    t =>
+      (t.required || !options.disabled?.includes(t.name)) &&
+      (t.name !== 'screenshot' || options.vision) &&
+      (!options.compact || COMPACT_TOOL_NAMES.has(t.name)),
   );
 }
 
@@ -162,7 +187,10 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
     tool === 'vault_login' ||
     tool === 'vault_logout' ||
     tool === 'calendar_freebusy' ||
-    tool === 'gmail_search' || tool === 'drive_search' || tool === 'drive_read' || tool === 'github_repo' ||
+    tool === 'gmail_search' ||
+    tool === 'drive_search' ||
+    tool === 'drive_read' ||
+    tool === 'github_repo' ||
     tool === 'watch'
   )
     return 'state';

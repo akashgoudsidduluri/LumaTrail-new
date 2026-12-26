@@ -209,9 +209,13 @@ defineScenario({
       return { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'Sent.' }, id: 'd' }] };
     };
     const first = cardUser('approve-remember', rules);
-    const a = await runAgent(ctx, RENAME, script, { session: { decideWrite: policy('ask', rules) } });
+    // The email is user-supplied in the task (.25 D): identity
+    // protection correctly refuses invented emails, so the scenario
+    // must supply it like a real user would.
+    const task = 'Send the request as Ada, email ada@example.com.';
+    const a = await runAgent(ctx, RENAME, script, { task, session: { decideWrite: policy('ask', rules) } });
     const second = cardUser('decline', rules);
-    const b = await runAgent(ctx, RENAME, script, { session: { decideWrite: policy('ask', rules) } });
+    const b = await runAgent(ctx, RENAME, script, { task, session: { decideWrite: policy('ask', rules) } });
     return outcome(
       'first run: one card (submit), remembered; second run: no card; both sent',
       `first ${JSON.stringify(first)} ${a.results.f?.split('\n')[0]}; second ${second.length} ${b.results.f?.split('\n')[0]}; rules ${JSON.stringify([...rules])}`,

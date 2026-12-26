@@ -63,8 +63,11 @@
   card's memory box is checked. Settings → Memory also lists each
   conversation's user-written messages and exports memory redacted.
 - **Connectors (opt-in, none connected by default).** Calendar is
-  availability-only (busy/free, no event details); Gmail is
-  metadata-only search (subject/from/date/snippet, no bodies); Drive is
+  availability-only (busy/free, no event details); Gmail search returns
+  metadata only (subject/from/date/snippet; bodies are never fetched),
+  but Google requires the `gmail.readonly` scope for search, which at
+  Google's layer can read mail — that grant is disclosed in Settings;
+  Drive is
   metadata search plus reading a file you select; GitHub is read-only
   repository metadata/README via device flow. All use your own OAuth
   client (no LumaTrail secret), tokens live only in the vault, results

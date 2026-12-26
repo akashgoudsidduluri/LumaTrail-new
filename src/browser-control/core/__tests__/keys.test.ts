@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { dispatchedKey, isCartIntent, isSiteShortcut, keyMode, releaseActivates, splitChord, typedKey, typedMode } from '../interaction/keys';
+import {
+  dispatchedKey,
+  isCartIntent,
+  isSiteShortcut,
+  keyMode,
+  releaseActivates,
+  splitChord,
+  typedKey,
+  typedMode,
+} from '../interaction/keys';
 
 const text = { tag: 'input', type: 'text' };
 const button = { tag: 'button', type: 'submit' };

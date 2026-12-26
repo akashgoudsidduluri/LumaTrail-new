@@ -6,7 +6,7 @@
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 interface Shot {
   name: string;
@@ -94,6 +94,7 @@ defineCheck({
     // Answer any Ask-mode card that appears for these writes, then wait for the verified end state.
     const state = await until(
       async () => {
+        await approveConsentIfShown(id).catch(() => false);
         const read = await panel(id, 'read');
         if (read.buttons?.includes('Allow') && /this\?/.test(read.body)) {
           await panel(id, 'click', { label: 'Allow' });
@@ -179,7 +180,10 @@ defineCheck({
     await sleep(700);
     await panel(writePage.id!, 'type-send', { text: 'Send the reply to Dana' });
     await until(
-      async () => (await panel(writePage.id!, 'read')).body,
+      async () => {
+        await approveConsentIfShown(writePage.id!).catch(() => false);
+        return (await panel(writePage.id!, 'read')).body;
+      },
       b => b.includes('Send this?'),
       'approval card',
     );
@@ -208,6 +212,44 @@ defineCheck({
     await sleep(900);
     await capture('09-settings-providers', providers.windowId);
     await chrome.tabs.remove(providers.id!).catch(() => undefined);
+
+    // 7. Welcome (first-run) page.
+    const welcome = await chrome.tabs.create({ url: chrome.runtime.getURL('/welcome.html'), active: true });
+    await waitForLoad(welcome.id!);
+    await sleep(900);
+    await capture('10-welcome', welcome.windowId);
+    await chrome.tabs.remove(welcome.id!).catch(() => undefined);
+
+    // 8. Account card (no server configured: honest self-hosted setup)
+    // and a seeded watch notice in the panel. Seeded storage only.
+    const prior = await chrome.storage.local.get([
+      'lt.sync.v1',
+      'lumatrail-account-card-dismissed',
+      'lt.watchNotices.v1',
+    ]);
+    await chrome.storage.local.remove(['lt.sync.v1', 'lumatrail-account-card-dismissed']);
+    await chrome.storage.local.set({
+      'lt.watchNotices.v1': [
+        {
+          id: 'shot-notice-1',
+          watchId: 'shot-watch-1',
+          watchName: 'Desk lamp price',
+          kind: 'triggered',
+          title: 'Watch triggered: Desk lamp price',
+          detail: 'Price ₹5,499 is below ₹6,000.',
+          url: `${FIXTURE_ORIGIN}/lumatrail-controls.html`,
+          at: Date.now(),
+          read: false,
+        },
+      ],
+    });
+    const account = await chrome.tabs.create({ url: chrome.runtime.getURL('/sidepanel.html'), active: true });
+    await waitForLoad(account.id!);
+    await sleep(1200);
+    await capture('11-account-and-watch-notices', account.windowId);
+    await chrome.tabs.remove(account.id!).catch(() => undefined);
+    await chrome.storage.local.remove(['lt.watchNotices.v1']);
+    if (Object.keys(prior).length) await chrome.storage.local.set(prior);
 
     return { notes, shots };
   },

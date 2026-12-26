@@ -2,6 +2,97 @@
 
 Apache-2.0; see LICENSE and NOTICE.
 
+## Codex .24 review fixes (2026-12-26, build .25)
+- P0 two-tab vault resurrection: worker is sole vault writer/owner;
+  generation-bound requests reject stale editors after wipe.
+- P0 pending watch after wipe: wipe epoch barrier invalidates pending
+  watch/relay/connector/sync work; late completions create zero
+  recipes/notices/inbox/alarms.
+- P0 account-switch delayed pull: identity+generation binding on
+  push/pull/decrypt/apply/cursor; per-owner cursor partitions.
+- History: conflict-safe merge (added/unchanged/updated/conflict),
+  newer local branch preserved, ancestry/attachment validation,
+  import preview before writing.
+- Identity: verified-ownership gate for new durable uploads,
+  quarantine status/expiry/restore UI, expiry purge, atomic restore,
+  forgot-password + change-password, registration modes for staging.
+- Notifications transactional (Web Locks); watch product binding
+  (accessory JSON-LD no longer matches main product); Drive file
+  grants; relay ack/redelivery; checkout-navigation contract;
+  200% reflow guards. Auth first-run: Google, Login, Create account,
+  Forgot password, Continue without account; server URL/client ID
+  Advanced-only. Render+Neon deploy config (not deployed).
+
+## Codex .23 review fixes (2026-12-26, build .24)
+- P0 destructive toggles: consequence checks run before the selection
+  exemption — "Delete account" / "Remove payment method" checkboxes,
+  switches and radios now prompt; declining leaves zero effect. Benign
+  selections and quantity steppers stay ungated.
+- P0 delete everything: wholesale local wipe (all chrome.storage
+  local+session, every IndexedDB store, alarms, notifications) instead
+  of a key allowlist; vault, connector/sync/relay/fallback config and
+  usage ledger no longer survive. Worker result is checked; copy states
+  sync-server and provider-side copies are separate actions.
+- P0 history backup/sync: real IndexedDB conversations/entries/blobs
+  round-trip with counts in every result; legacy backups report
+  0 restored honestly instead of false success.
+- P0 account claim: verified sign-in meeting an unverified password
+  account returns 409 link-required and changes nothing. Password proof
+  links and keeps data; explicit claim quarantines old data 30 days
+  (restorable with the old password), never deletes it. Authenticated
+  Google linking added. Disabled accounts enforced (login 403, sessions
+  refused). SMTP requires STARTTLS/implicit TLS for nonlocal hosts.
+  First push without a vault skips that category with an explanation.
+- Watches: multiple different prices = uncertain (selector to narrow),
+  word-boundary negation-aware text matching ("Available" no longer
+  matches "Unavailable"), currency required/stored/checked, deleting a
+  watch removes its alerts, listing URLs minimized to origin+path.
+- Notifications unified: task/approval/watch/sign-in share one
+  persistent in-app inbox with dedupe ids and click destinations;
+  desktop popups mirror it.
+- Gmail search uses gmail.readonly (metadata scope cannot search),
+  disclosed; bodies still never fetched. Calendar locked-vault
+  disconnect reports honestly and clears local config.
+- Memory proposals must quote the user's exact words, verified against
+  their messages. Relay poll capped, event POST timed out. Small
+  (<=16K) models get compact tools/prompt so "Hi" fits. Provider menu
+  caps height and scrolls instead of clipping. Packaging verified:
+  no test panel, LICENSE/NOTICE/CHANGES in zips, version 0.24.0.
+- Prettier gate green (76 files formatted).
+
+## Re-review residuals (2026-12-26, build .23)
+- Watches: Chrome opaque redirects are now refused outright and never
+  followed (supersedes the .22 follow-and-validate-final fallback,
+  which still GET-ted intermediate hops). Honest `blocked` result
+  telling the user to watch the final URL directly; alerts once and
+  auto-pauses after repeated blocks like other blocked checks.
+- Sync/auth server: a verified claim of an unverified pre-registered
+  account now also purges that registration's sync blobs and recovery
+  wrap (both stores, purge before the verified flag so a crash
+  re-runs it; verified accounts are never purged on sign-in).
+- Relay: dispatch unsubscribes in a finally on failure/never-started
+  (and stop always unsubscribes), so a thrown launch cannot leak the
+  journal subscription under a stale command id. Normal dispatch
+  still keeps the subscription until agent_end/error.
+- Sync client: server JSON is capped while streaming (reader
+  cancelled at the byte cap; oversized Content-Length refused before
+  reading) instead of buffered whole and measured afterwards.
+
+## Reviewer loop (2026-12-26, build .22)
+- Watches: SSRF guard on every redirect hop (private/metadata/reserved
+  refused; Chrome opaque-redirect fallback validates the final URL
+  before reading), streaming body cap with truncated-absence uncertain,
+  absence needs baseline proof, login/password-form blocks, manual
+  check rate limit (1/min), model-initiated pause/delete confirm cards.
+- Sync/auth: token bound to exact server+account, cross-category replay
+  and envelope schema refused, plaintext allowlists, private sync hosts
+  blocked, pre-registration takeover claim revokes password+sessions,
+  debug magic token only with test endpoints, bounded Google exchange.
+- Connectors: tokens bound to exact client+account+scope set, streamed
+  byte caps, full redaction of read text, honest disconnect.
+- Memory prompt block capped at exactly 4,000 chars including the
+  omission note.
+
 ## Added by LumaTrail
 
 - Relay TLS/cloud + model fallback routing (build .18): cloud relay mode
