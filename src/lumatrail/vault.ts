@@ -31,6 +31,21 @@ export interface VaultRecord {
   entryNames: string[];
   createdAt: string;
   updatedAt: string;
+  /**
+   * Vault lifecycle generation (.25): minted at creation, preserved across
+   * put/remove re-encryptions, replaced only by erase + fresh creation (or
+   * an external record replace). A session/editor bound to an older
+   * generation must never persist over a newer vault. Absent on pre-.25
+   * records; vaultGenerationOf derives a stable legacy fingerprint.
+   */
+  generation?: string;
+}
+
+/** The generation a record belongs to (legacy records: stable fingerprint). */
+export function vaultGenerationOf(record: VaultRecord): string {
+  return typeof record.generation === 'string' && record.generation
+    ? record.generation
+    : `legacy:${record.createdAt}:${record.salt}`;
 }
 
 export type VaultEntries = Record<string, string>;
@@ -67,7 +82,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array, iterations: numbe
 export async function encryptVault(
   passphrase: string,
   entries: VaultEntries,
-  options: { iterations?: number; createdAt?: string } = {},
+  options: { iterations?: number; createdAt?: string; generation?: string } = {},
 ): Promise<VaultRecord> {
   if (!passphrase) throw new Error('Vault passphrase must not be empty');
   const iterations = options.iterations ?? VAULT_DEFAULT_ITERATIONS;
@@ -89,6 +104,7 @@ export async function encryptVault(
     entryNames: Object.keys(entries).sort(),
     createdAt: options.createdAt ?? now,
     updatedAt: now,
+    generation: options.generation ?? crypto.randomUUID(),
   };
 }
 
@@ -133,6 +149,7 @@ export class VaultSession {
   #entries: VaultEntries | null = null;
   #passphrase: string | null = null;
   #iterations: number | undefined;
+  #generation: string | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   readonly lockMs: number;
   onLock: (() => void) | null = null;
@@ -143,14 +160,20 @@ export class VaultSession {
   get unlocked(): boolean {
     return this.#entries !== null;
   }
+  /** Generation of the unlocked vault, or null while locked. */
+  get generation(): string | null {
+    return this.#entries ? this.#generation : null;
+  }
   #arm() {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.lock(), this.lockMs);
   }
   async unlock(record: VaultRecord, passphrase: string): Promise<void> {
-    this.#entries = await decryptVault(record, passphrase);
+    const entries = await decryptVault(record, passphrase);
+    this.#entries = entries;
     this.#passphrase = passphrase;
     this.#iterations = record.iterations;
+    this.#generation = vaultGenerationOf(record);
     this.#arm();
   }
   /** Create a fresh vault and leave it unlocked. Caller persists the record. */
@@ -159,6 +182,7 @@ export class VaultSession {
     this.#entries = { ...entries };
     this.#passphrase = passphrase;
     this.#iterations = iterations;
+    this.#generation = record.generation ?? null;
     this.#arm();
     return record;
   }
@@ -167,6 +191,7 @@ export class VaultSession {
     this.#entries = null;
     this.#passphrase = null;
     this.#iterations = undefined;
+    this.#generation = null;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     if (was) this.onLock?.();
@@ -189,11 +214,19 @@ export class VaultSession {
   async put(name: string, value: string, createdAt?: string): Promise<VaultRecord> {
     const entries = this.#require();
     entries[name] = value;
-    return encryptVault(this.#passphrase!, entries, { createdAt, iterations: this.#iterations });
+    return encryptVault(this.#passphrase!, entries, {
+      createdAt,
+      iterations: this.#iterations,
+      generation: this.#generation ?? undefined,
+    });
   }
   async remove(name: string, createdAt?: string): Promise<VaultRecord> {
     const entries = this.#require();
     delete entries[name];
-    return encryptVault(this.#passphrase!, entries, { createdAt, iterations: this.#iterations });
+    return encryptVault(this.#passphrase!, entries, {
+      createdAt,
+      iterations: this.#iterations,
+      generation: this.#generation ?? undefined,
+    });
   }
 }

@@ -1,6 +1,6 @@
 // Settings → Data: the Privacy choices, how much is stored, where to delete one conversation, the conversations the previous version left
 // (export or delete), and Delete everything, which the worker carries out so that running tasks stop first.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { PrivacyCard } from './PrivacyCard';
@@ -69,8 +69,24 @@ function size(bytes: number): string {
 
 export function DataSection() {
   const [used, setUsed] = useState<number | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const syncRef = useRef<HTMLDivElement>(null);
+  // Deep link options.html#data (account card "Full sync settings"):
+  // land on Sync, the card that link is about. The Advanced phone-relay
+  // <details> below stays collapsed until the user opens it.
+  useEffect(() => {
+    const scrollIfData = () => {
+      if (location.hash === '#data') {
+        requestAnimationFrame(() => syncRef.current?.scrollIntoView({ block: 'start' }));
+      }
+    };
+    scrollIfData();
+    window.addEventListener('hashchange', scrollIfData);
+    return () => window.removeEventListener('hashchange', scrollIfData);
+  }, []);
   const [confirming, setConfirming] = useState(false);
   const [deleted, setDeleted] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const measure = () =>
     void navigator.storage
       ?.estimate()
@@ -80,36 +96,52 @@ export function DataSection() {
   return (
     <div className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.data')}</h2>
-      <SettingsCard
-        title={t('data.usage')}
-        description={used === null ? '…' : t('data.usageLine', { used: size(used) })}
-      />
-      <SettingsCard title={t('data.conversations')} description={t('data.conversationsHint')} />
-      <PreviousCard onDeleted={measure} />
       <PrivacyCard />
+      <div id="data-sync" ref={syncRef} className="scroll-mt-4">
+        <SyncCard />
+      </div>
+      <WatchesCard />
       <ConnectorsCard />
-      <details className="flex flex-col gap-6">
-        <summary className="cursor-pointer text-sm font-medium">
-          Advanced: sync, watches & relay forms (chat does these now — ask in the panel)
-        </summary>
+      <PreviousCard onDeleted={measure} />
+      <details
+        id="data-relay"
+        className="flex flex-col gap-6"
+        open={advancedOpen}
+        onToggle={e => setAdvancedOpen((e.target as HTMLDetailsElement).open)}>
+        <summary className="cursor-pointer text-sm font-medium">Advanced: phone relay</summary>
         <div className="mt-4 flex flex-col gap-6">
-          <SyncCard />
-          <WatchesCard />
           <RelayCard />
         </div>
       </details>
-      <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">
+      <SettingsCard
+        title={t('data.everything')}
+        description={`${used === null ? '' : `${t('data.usageLine', { used: size(used) })} `}${t('data.conversationsHint')} ${t('data.everythingHint')}`}
+        className="flex flex-col gap-2">
         {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
+        {deleteError ? <Notice tone="warn">{deleteError}</Notice> : null}
         {confirming ? (
           <div className="flex gap-2">
             <Button
               variant="danger"
               onClick={() =>
-                void chrome.runtime.sendMessage({ type: DATA_REQUEST, op: 'delete-all' }).then(() => {
-                  setConfirming(false);
-                  setDeleted(true);
-                  measure();
-                })
+                void chrome.runtime
+                  .sendMessage({ type: DATA_REQUEST, op: 'delete-all' })
+                  .then((reply: { ok?: boolean; error?: string } | undefined) => {
+                    setConfirming(false);
+                    // Honest result: only claim deletion when the worker confirms it.
+                    if (reply?.ok) {
+                      setDeleted(true);
+                      setDeleteError('');
+                    } else {
+                      setDeleted(false);
+                      setDeleteError(`Delete everything failed: ${reply?.error ?? 'no response from worker'}`);
+                    }
+                    measure();
+                  })
+                  .catch((e: unknown) => {
+                    setConfirming(false);
+                    setDeleteError(`Delete everything failed: ${e instanceof Error ? e.message : String(e)}`);
+                  })
               }>
               {t('data.everythingConfirm')}
             </Button>

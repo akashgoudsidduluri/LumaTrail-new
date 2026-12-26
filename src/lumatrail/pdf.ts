@@ -58,7 +58,7 @@ function pdfString(text: string): string {
 function textWidth(text: string, size: number, bold: boolean): number {
   let units = 0;
   for (const ch of text) {
-    if ('ilj.,:;!|\' '.includes(ch)) units += 0.28;
+    if ("ilj.,:;!|' ".includes(ch)) units += 0.28;
     else if ('mwMW@%'.includes(ch)) units += 0.85;
     else if (ch >= 'A' && ch <= 'Z') units += 0.68;
     else units += 0.52;
@@ -183,9 +183,7 @@ export function generatePdf(input: { title: string; content: string }): PdfDocum
       }
       cursor -= line.size * 0.35;
     }
-    stream.push(
-      `BT /F1 9 Tf ${PAGE_W / 2 - 14} ${MARGIN - 24} Td (${index + 1} / ${pages.length}) Tj ET`,
-    );
+    stream.push(`BT /F1 9 Tf ${PAGE_W / 2 - 14} ${MARGIN - 24} Td (${index + 1} / ${pages.length}) Tj ET`);
     const content = stream.join('\n');
     objects[pageIds[index]!] =
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] ` +

@@ -385,7 +385,9 @@ export function generateDocument(input: DocumentInput, options: { generatedAt?: 
       `- **${escapeMarkdown(audit.claimId)} · ${audit.status}** — unit: ${escapeMarkdown(audit.unit)}; variant: ${escapeMarkdown(audit.variant)}; date: ${escapeMarkdown(audit.date)}; location: ${escapeMarkdown(audit.location)}; item: ${escapeMarkdown(audit.item)}. ${escapeMarkdown(audit.reasons.join('; '))}.`,
     );
     for (const ev of audit.evidence) {
-      md.push(`  - Source ${escapeMarkdown(ev.sourceId)}: ${escapeMarkdown(ev.sourceUrl)} (captured ${escapeMarkdown(ev.capturedAt)})`);
+      md.push(
+        `  - Source ${escapeMarkdown(ev.sourceId)}: ${escapeMarkdown(ev.sourceUrl)} (captured ${escapeMarkdown(ev.capturedAt)})`,
+      );
       if (ev.passage) md.push(`    > ${escapeMarkdown(ev.passage)}`);
       else md.push('    > (no exact passage captured — unknown)');
     }

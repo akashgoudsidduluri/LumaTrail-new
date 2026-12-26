@@ -19,27 +19,31 @@ export function listMaskedLogins(): MaskedLogin[] {
   return listLogins().map(maskedLogin);
 }
 
-async function save(logins: VaultLogin[]): Promise<void> {
-  await vaultPut(LOGINS_VAULT_ENTRY, serializeLogins(logins));
+async function save(logins: VaultLogin[], generation?: string): Promise<void> {
+  await vaultPut(LOGINS_VAULT_ENTRY, serializeLogins(logins), generation);
 }
 
-export async function addLogin(input: {
-  origin: string;
-  username: string;
-  password: string;
-  permission?: string;
-}): Promise<MaskedLogin> {
+export async function addLogin(
+  input: {
+    origin: string;
+    username: string;
+    password: string;
+    permission?: string;
+  },
+  generation?: string,
+): Promise<MaskedLogin> {
   const checked = validateLoginInput(input);
   if (!checked.ok) throw new Error(checked.reason);
   const now = new Date().toISOString();
   const login: VaultLogin = { id: newId(), ...checked, createdAt: now, updatedAt: now };
-  await save([...listLogins(), login]);
+  await save([...listLogins(), login], generation);
   return maskedLogin(login);
 }
 
 export async function updateLogin(
   id: string,
   patch: { origin?: string; username?: string; password?: string; permission?: string },
+  generation?: string,
 ): Promise<MaskedLogin> {
   const logins = listLogins();
   const existing = logins.find(l => l.id === id);
@@ -53,10 +57,16 @@ export async function updateLogin(
   });
   if (!checked.ok) throw new Error(checked.reason);
   const updated: VaultLogin = { ...existing, ...checked, updatedAt: new Date().toISOString() };
-  await save(logins.map(l => (l.id === id ? updated : l)));
+  await save(
+    logins.map(l => (l.id === id ? updated : l)),
+    generation,
+  );
   return maskedLogin(updated);
 }
 
-export async function removeLogin(id: string): Promise<void> {
-  await save(listLogins().filter(l => l.id !== id));
+export async function removeLogin(id: string, generation?: string): Promise<void> {
+  await save(
+    listLogins().filter(l => l.id !== id),
+    generation,
+  );
 }

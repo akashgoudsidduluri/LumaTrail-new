@@ -4,7 +4,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
-import { checkMemoryProposal, exportMemoryFacts, MEMORY_SCOPES, newMemoryFact } from '@src/lumatrail/long-term-memory';
+import {
+  checkMemoryProposal,
+  exportMemoryFacts,
+  MEMORY_PROMPT_MAX_CHARS,
+  MEMORY_SCOPES,
+  memoryPromptBlock,
+  newMemoryFact,
+} from '@src/lumatrail/long-term-memory';
 import type { MemoryFact, MemoryScope } from '@src/lumatrail/long-term-memory';
 import {
   addMemoryFact,
@@ -24,6 +31,11 @@ export function LongTermMemoryCard() {
   const [notice, setNotice] = useState('');
 
   const refresh = useCallback(async () => setFacts(await listMemoryFacts()), []);
+  // Exact prompt budget: what the model actually gets, and how many
+  // stored facts the cap leaves out (newest facts win).
+  const promptBlock = facts?.length ? memoryPromptBlock(facts) : null;
+  const includedFacts = promptBlock ? promptBlock.split('\n').filter(line => line.startsWith('- (')).length : 0;
+  const omittedFacts = facts ? facts.length - includedFacts : 0;
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -59,6 +71,16 @@ export function LongTermMemoryCard() {
       description="Only facts you approved on a card, or typed here. Page content is never memorized; credentials, codes, payment, health and ID facts are refused. Each fact has a scope and expiry, and reaches a model only under the consent card’s memory box."
       className="flex flex-col gap-3">
       {notice ? <Notice tone="ok">{notice}</Notice> : null}
+      {facts?.length ? (
+        <p className="text-sm text-nb-muted" role="status">
+          Prompt block: {(promptBlock?.length ?? 0).toLocaleString()} / {MEMORY_PROMPT_MAX_CHARS.toLocaleString()}{' '}
+          characters · {includedFacts} of {facts.length} fact{facts.length === 1 ? '' : 's'} included
+          {omittedFacts > 0
+            ? ` · ${omittedFacts} omitted to fit the cap (newest facts win; erase or shorten facts to include more)`
+            : ' · none omitted'}
+          .
+        </p>
+      ) : null}
       {facts === null ? (
         <p className="text-sm text-nb-muted">…</p>
       ) : facts.length === 0 ? (

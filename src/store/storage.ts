@@ -31,7 +31,10 @@ export function createStorage<D>(
   const storage: Storage<D> = {
     get,
     async set(value) {
-      const previous = cache ?? (await get());
+      // Function form always re-reads: a page whose cache predates a
+      // delete-everything must not write the wiped value back wholesale
+      // when it next toggles one field (.25 wipe barrier).
+      const previous = typeof value === 'function' ? await get() : (cache ?? (await get()));
       const next =
         typeof value === 'function' ? await (value as (previous: D) => D | Promise<D>)(previous) : (value as D);
       cache = next;

@@ -94,7 +94,9 @@ describe('cards', () => {
   });
 
   it('a take-over card shows the origin line too', () => {
-    const html = render(card('ask-takeover', { message: 'Sign in', site: 'bank.example', origin: 'https://bank.example' }));
+    const html = render(
+      card('ask-takeover', { message: 'Sign in', site: 'bank.example', origin: 'https://bank.example' }),
+    );
     expect(html).toContain('Verified origin: https://bank.example');
     expect(html).toContain('Observation suspended');
   });

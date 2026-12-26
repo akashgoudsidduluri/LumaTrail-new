@@ -96,9 +96,15 @@ export class ApprovalLedger {
       throw new RangeError('expiresAt must be in the future');
     }
     this.sequence += 1;
+    const nonce = this.nonce();
     const token: ApprovalToken = Object.freeze({
-      id: `approval-${this.sequence}`,
-      nonce: this.nonce(),
+      // Globally unique (.25 D): the token id is the outcome journal's
+      // idempotency key, persisted across sessions/worker restarts. A
+      // per-ledger sequence (approval-1, approval-2…) collided with the
+      // previous session's journal and refused legitimate new writes
+      // as duplicates.
+      id: `approval-${this.sequence}-${nonce}`,
+      nonce,
       action: options.action,
       targetRef: options.targetRef,
       contentDigest: options.contentDigest,

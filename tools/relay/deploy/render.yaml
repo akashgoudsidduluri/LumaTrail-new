@@ -5,13 +5,13 @@ services:
     name: lumatrail-relay
     runtime: node
     plan: free
-    buildCommand: "true"
+    buildCommand: 'true'
     startCommand: node tools/relay/server.mjs
     healthCheckPath: /healthz
     envVars:
       - key: RELAY_MODE
         value: cloud
       - key: RELAY_BEHIND_TLS_PROXY
-        value: "1"
+        value: '1'
       - key: RELAY_PAIR_CODE
         sync: false

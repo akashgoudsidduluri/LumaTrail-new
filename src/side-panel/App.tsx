@@ -99,7 +99,7 @@ export function App() {
   const providersRead = useSyncExternalStore(providersStorage.subscribe, () => providersStorage.getSnapshot() !== null);
   const apiKeys = useStorage(keysStorage, NO_KEYS);
   const whatsNew = useWhatsNew();
-  const account = useAccountStatus();
+  const [account, refreshAccount] = useAccountStatus();
   const [accountOpen, setAccountOpen] = useState(false);
   // Voice input: the panel sends the recording to the chosen voice model's provider, with its key.
   const voice = voiceSetup(settings, providers, apiKeys);
@@ -414,11 +414,6 @@ export function App() {
         </a>
         {/* The title is for screen readers only; the header shows the mark and three buttons. */}
         <h1 className="sr-only">{conversation?.title || t('panel.newChat')}</h1>
-        <span
-          className="ml-1 hidden min-w-0 max-w-[110px] truncate text-[10px] text-nb-muted min-[400px]:block"
-          title={`Build ${BUILD_ID}`}>
-          {BUILD_ID}
-        </span>
         <span className="flex-1" />
         <IconButton label={t('panel.newChat')} onClick={() => newChat(confirmNewChat)}>
           <NewChatIcon />
@@ -440,7 +435,11 @@ export function App() {
         </button>
         <button
           type="button"
-          title={account.connected ? `Signed in${account.email ? ' as ' + account.email : ''} — account & sync settings` : 'Account: optional sign-in for encrypted sync. Local mode works without it.'}
+          title={
+            account.connected
+              ? `Signed in${account.email ? ' as ' + account.email : ''} — account & sync settings`
+              : 'Account: optional sign-in for encrypted sync. Local mode works without it.'
+          }
           aria-label={account.connected ? 'Account, signed in' : 'Account, sign in optional'}
           className="flex shrink-0 items-center gap-1 rounded-full border border-nb-border px-2 py-1 text-xs text-nb-muted hover:text-nb-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-nb-accent/40"
           onClick={() => setAccountOpen(o => !o)}>
@@ -496,7 +495,12 @@ export function App() {
             )}
           </div>
           {state.loaded ? (
-            <AccountCard connected={!!account.connected} forceOpen={accountOpen} onClose={() => setAccountOpen(false)} />
+            <AccountCard
+              connected={!!account.connected}
+              forceOpen={accountOpen}
+              onClose={() => setAccountOpen(false)}
+              onAuthChange={refreshAccount}
+            />
           ) : null}
           {/* With no model, the no-model card above the composer takes the quick start's place. */}
           {/* The quick start stays hidden while the What's new card shows. */}
@@ -545,7 +549,12 @@ export function App() {
         {t(`status.${state.status}`)}
       </div>
       {accountOpen && !empty ? (
-        <AccountCard connected={!!account.connected} forceOpen onClose={() => setAccountOpen(false)} />
+        <AccountCard
+          connected={!!account.connected}
+          forceOpen
+          onClose={() => setAccountOpen(false)}
+          onAuthChange={refreshAccount}
+        />
       ) : null}
       <Cards
         prompts={state.prompts}

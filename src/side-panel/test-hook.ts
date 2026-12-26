@@ -30,7 +30,12 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
         // On request, scrolled into view first, as a user would, so a menu it opens is placed where it shows.
         if (message.scroll) button?.scrollIntoView({ block: 'nearest' });
         button?.click();
-        return sendResponse({ ok: !!button, ...(button ? {} : { buttonTexts: [...document.querySelectorAll('button')].map(b => (b as HTMLElement).innerText) }) });
+        return sendResponse({
+          ok: !!button,
+          ...(button
+            ? {}
+            : { buttonTexts: [...document.querySelectorAll('button')].map(b => (b as HTMLElement).innerText) }),
+        });
       }
       case 'fill': {
         const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${message.label}"]`);
@@ -133,6 +138,33 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           })),
         });
       }
+      case 'dom':
+        // Real DOM state checks cannot script into extension pages, so the
+        // page itself reports it (autorun builds only, like every op here).
+        return sendResponse({
+          ok: true,
+          detailsOpen: [...document.querySelectorAll('details')].map(d => d.open),
+          dataRelayOpen: document.querySelector<HTMLDetailsElement>('#data-relay')?.open ?? null,
+          dataSyncTop: document.querySelector('#data-sync')?.getBoundingClientRect().top ?? null,
+          viewportHeight: window.innerHeight,
+          googleDisabled:
+            [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Sign in with Google'))
+              ?.disabled ?? null,
+          emailDisabled:
+            document.querySelector<HTMLInputElement>('input[aria-label="Account email"]')?.disabled ?? null,
+          continueLocallyPrimary: (() => {
+            const buttons = [...document.querySelectorAll('button')];
+            const at = (text: string) => buttons.findIndex(b => b.textContent?.trim() === text);
+            const local = buttons[at('Continue locally')];
+            return (
+              !!local &&
+              local.className.includes('bg-nb-accent') &&
+              at('Continue locally') < at('Sign in with Google') &&
+              at('Continue locally') < at('Email sign-in')
+            );
+          })(),
+          headerText: document.querySelector('header')?.innerText ?? '',
+        });
       case 'read':
         return sendResponse({
           ok: true,

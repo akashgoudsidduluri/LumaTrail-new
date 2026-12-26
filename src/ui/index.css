@@ -45,6 +45,43 @@ body,
   height: 100%;
 }
 
+/* 200% zoom reflow (.25 K): nothing may force horizontal scrolling.
+   Long URLs/words wrap, media and form controls shrink to the column. */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+img,
+video,
+canvas,
+svg {
+  max-width: 100%;
+}
+input,
+select,
+textarea,
+button {
+  max-width: 100%;
+}
+p,
+li,
+td,
+th,
+code,
+a {
+  overflow-wrap: anywhere;
+}
+pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 body {
   @apply bg-nb-canvas font-sans text-sm leading-normal text-nb-fg antialiased;
 }

@@ -34,15 +34,47 @@ export function extractPageSnapshot(): ReaderSnapshot {
   const MAX_CELL_CHARS = 500;
 
   const SKIP_TAGS = new Set([
-    'SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO',
-    'IMG', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'OBJECT', 'EMBED', 'LINK',
-    'META', 'HEAD', 'TITLE', 'TEMPLATE', 'SLOT',
+    'SCRIPT',
+    'STYLE',
+    'NOSCRIPT',
+    'IFRAME',
+    'SVG',
+    'CANVAS',
+    'VIDEO',
+    'AUDIO',
+    'IMG',
+    'INPUT',
+    'TEXTAREA',
+    'SELECT',
+    'OPTION',
+    'OBJECT',
+    'EMBED',
+    'LINK',
+    'META',
+    'HEAD',
+    'TITLE',
+    'TEMPLATE',
+    'SLOT',
   ]);
   const BLOCK_KINDS: Record<string, string> = {
-    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
-    P: 'paragraph', LI: 'list-item', BLOCKQUOTE: 'quote', PRE: 'text',
-    FIGCAPTION: 'text', DT: 'text', DD: 'text', ASIDE: 'text', OUTPUT: 'text',
-    BUTTON: 'button', SUMMARY: 'text', ADDRESS: 'text',
+    H1: 'heading',
+    H2: 'heading',
+    H3: 'heading',
+    H4: 'heading',
+    H5: 'heading',
+    H6: 'heading',
+    P: 'paragraph',
+    LI: 'list-item',
+    BLOCKQUOTE: 'quote',
+    PRE: 'text',
+    FIGCAPTION: 'text',
+    DT: 'text',
+    DD: 'text',
+    ASIDE: 'text',
+    OUTPUT: 'text',
+    BUTTON: 'button',
+    SUMMARY: 'text',
+    ADDRESS: 'text',
   };
 
   const clean = (value: string): string => value.replace(/\s+/g, ' ').trim();
@@ -102,7 +134,7 @@ export function extractPageSnapshot(): ReaderSnapshot {
       sensitiveReason = 'a one-time-code field is present on this page';
       break;
     }
-    if (tokens.some((token) => token.startsWith('cc-'))) {
+    if (tokens.some(token => token.startsWith('cc-'))) {
       sensitive = true;
       sensitiveReason = 'a payment-card field is present on this page';
       break;
@@ -147,7 +179,9 @@ export function extractPageSnapshot(): ReaderSnapshot {
     // would capture it itself, so nothing is counted twice.
     const children = Array.from(el.children);
     const hasCapturingChild = children.some(
-      (child) => BLOCK_KINDS[child.tagName] !== undefined || child.tagName === 'TABLE' ||
+      child =>
+        BLOCK_KINDS[child.tagName] !== undefined ||
+        child.tagName === 'TABLE' ||
         child.querySelector('h1,h2,h3,h4,h5,h6,p,li,blockquote,table,button,aside,output') !== null,
     );
     if (!hasCapturingChild) {
@@ -183,12 +217,12 @@ export function extractPageSnapshot(): ReaderSnapshot {
       }
       const cellEls = Array.from(rowEl.querySelectorAll('th,td'));
       if (cellEls.length > MAX_CELLS_PER_ROW) truncated = true;
-      const cells = cellEls.slice(0, MAX_CELLS_PER_ROW).map((cell) => {
+      const cells = cellEls.slice(0, MAX_CELLS_PER_ROW).map(cell => {
         const text = isHidden(cell) || isEditable(cell) ? '' : visibleText(cell);
         if (text.length > MAX_CELL_CHARS) truncated = true;
         return text.slice(0, MAX_CELL_CHARS);
       });
-      if (cells.every((cell) => cell === '')) continue;
+      if (cells.every(cell => cell === '')) continue;
       // Row numbers count from the top of the table including the header,
       // matching what the reader sees on the page.
       const rowNumber = rows.length + 1;
@@ -196,9 +230,9 @@ export function extractPageSnapshot(): ReaderSnapshot {
       // row mixing a th label with td values is a label+value (infobox /
       // key-value) row, not a header; treating it as one would drop it
       // from the data rows the answer layer searches.
-      const isHeaderRow = rows.length === 0 &&
-        (rowEl.closest('thead') !== null ||
-          (cellEls.length > 0 && cellEls.every((cell) => cell.tagName === 'TH')));
+      const isHeaderRow =
+        rows.length === 0 &&
+        (rowEl.closest('thead') !== null || (cellEls.length > 0 && cellEls.every(cell => cell.tagName === 'TH')));
       if (isHeaderRow) headers = cells;
       rows.push({ rowNumber, cells });
     }

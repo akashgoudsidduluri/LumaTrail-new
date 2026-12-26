@@ -83,7 +83,7 @@ describe('journal snapshot/restore across a worker restart (B7)', () => {
     const { record } = before.dispatch({ idempotencyKey: 'send-restart', consequential: true });
     before.markUncertain(record.writeId); // acknowledgement lost, then the worker dies
 
-    const after = OutcomeJournal.restore(JSON.parse(JSON.stringify(before.snapshot())) as typeof record[]);
+    const after = OutcomeJournal.restore(JSON.parse(JSON.stringify(before.snapshot())) as (typeof record)[]);
     const restored = after.get(record.writeId)!;
     expect(restored.status).toBe('uncertain');
     expect(after.canReplay(record.writeId)).toBe(false);

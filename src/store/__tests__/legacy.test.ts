@@ -53,9 +53,7 @@ describe('the old conversations', () => {
   });
 
   it('names the file with the date', () => {
-    expect(oldChatsFilename(new Date(2026, 9, 12, 9, 5).getTime())).toBe(
-      'legacy-v0.2-conversations-2026-10-12.md',
-    );
+    expect(oldChatsFilename(new Date(2026, 9, 12, 9, 5).getTime())).toBe('legacy-v0.2-conversations-2026-10-12.md');
   });
 
   it('deletes the list, the messages and the step records, and nothing else', async () => {

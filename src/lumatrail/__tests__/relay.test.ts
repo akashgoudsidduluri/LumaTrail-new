@@ -4,6 +4,8 @@ import {
   pairingExpired,
   pushStatus,
   relayAuditLine,
+  normalizeRelayConsentOrigin,
+  relayConsentAllows,
   relayEventFromPanel,
   validateRelayCommand,
   validateRelayUrl,
@@ -72,5 +74,17 @@ describe('relay policy', () => {
     const res = await hook.notify({ type: 'result', id: 'a1', text: 'done', at: 0 });
     expect(res.delivered).toBe(false);
     expect(res.reason).toContain('disabled');
+  });
+  it('cloud consent is bound to the exact ticked origin (.21)', () => {
+    expect(normalizeRelayConsentOrigin('wss://relay.example.com/path')).toBe('https://relay.example.com');
+    expect(normalizeRelayConsentOrigin('https://relay.example.com:8443')).toBe('https://relay.example.com:8443');
+    expect(normalizeRelayConsentOrigin('not a url')).toBe('');
+    // Ticked for A, URL edited to B -> denied until re-ticked for B.
+    expect(relayConsentAllows('https://a.example.com', 'https://a.example.com', true)).toBe(true);
+    expect(relayConsentAllows('https://b.example.com', 'https://a.example.com', true)).toBe(false);
+    // Unticked / cleared (disable) -> denied even for the same origin.
+    expect(relayConsentAllows('https://a.example.com', 'https://a.example.com', false)).toBe(false);
+    expect(relayConsentAllows('https://a.example.com', '', true)).toBe(false);
+    expect(relayConsentAllows('', '', true)).toBe(false);
   });
 });

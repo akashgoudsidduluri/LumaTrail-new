@@ -2,14 +2,7 @@
 // they use it often (the rule is in src/store/rating.ts). Leave a rating opens the store's page in a new tab; Maybe
 // later closes it until a month later. A new run the user starts while it shows counts as Maybe later.
 import { useState } from 'react';
-import {
-  NO_ANSWER,
-  NO_USAGE,
-  answerRating,
-  ratingAnswerStorage,
-  ratingStorage,
-  ratingUrl,
-} from '@src/store/rating';
+import { NO_ANSWER, NO_USAGE, answerRating, ratingAnswerStorage, ratingStorage, ratingUrl } from '@src/store/rating';
 import { useStorage } from '@src/ui/hooks';
 import { LogoMark } from '@src/ui/icons';
 import { t } from '@src/ui/i18n';
@@ -35,7 +28,9 @@ export function useRatingCard(
   const choice = useStorage(ratingAnswerStorage, NO_ANSWER);
   if (active || waiting || shown.conversationId !== conversationId) return false;
   const since = Math.max(shown.at, startedAt ? Date.parse(startedAt) : 0);
-  void usage; void choice; void since;
+  void usage;
+  void choice;
+  void since;
   // LumaTrail never asks for a store rating or survey.
   return false;
 }

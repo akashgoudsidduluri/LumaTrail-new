@@ -310,6 +310,7 @@ function ChoiceMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
+  const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -320,12 +321,18 @@ function ChoiceMenu({
     if (!open || !button.current || !menu.current) return;
     const box = button.current.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    setAbove(menu.current.offsetHeight + 8 > below && box.top > below);
+    const aboveSpace = box.top;
+    const openAbove = menu.current.scrollHeight + 8 > below && aboveSpace > below;
+    setAbove(openAbove);
+    // Cap to the chosen side (.24): when neither side fits the whole
+    // menu, it scrolls instead of clipping past the viewport top
+    // (measured top: -46.75px in the .23 review).
+    setMaxHeight(Math.max(120, (openAbove ? aboveSpace : below) - 12));
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+    menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
     const outside = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -372,7 +379,8 @@ function ChoiceMenu({
               items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
             }
           }}
-          className={`absolute left-0 z-10 flex w-56 flex-col rounded-xl border border-nb-border bg-nb-bg p-1 text-sm shadow-pop ${above ? 'bottom-full mb-1' : 'top-full mt-1'}`}>
+          className={`absolute left-0 z-10 flex w-56 flex-col overflow-y-auto rounded-xl border border-nb-border bg-nb-bg p-1 text-sm shadow-pop ${above ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+          style={maxHeight ? { maxHeight } : undefined}>
           {choices.map(c => (
             <button
               key={c.value}

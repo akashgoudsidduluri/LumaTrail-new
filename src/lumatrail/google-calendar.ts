@@ -16,7 +16,10 @@ export function validClientId(id: string): boolean {
 }
 
 const b64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
 
 export function randomToken(bytes = 32): string {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
@@ -66,7 +69,8 @@ export interface CalendarTokens {
 
 export function parseTokenResponse(json: unknown, now = Date.now(), priorRefresh?: string): CalendarTokens {
   const j = json as Record<string, unknown>;
-  if (typeof j.access_token !== 'string' || !j.access_token) throw new Error('Google token response had no access token');
+  if (typeof j.access_token !== 'string' || !j.access_token)
+    throw new Error('Google token response had no access token');
   const scope = typeof j.scope === 'string' ? j.scope : GOOGLE_CALENDAR_SCOPE;
   if (!scope.split(' ').includes(GOOGLE_CALENDAR_SCOPE))
     throw new Error('Google granted a different scope than calendar.freebusy; refusing');
@@ -88,7 +92,8 @@ export function parseFreeBusy(json: unknown): BusyBlock[] {
   const calendars = (json as { calendars?: Record<string, { busy?: unknown; errors?: unknown }> })?.calendars ?? {};
   const blocks: BusyBlock[] = [];
   for (const cal of Object.values(calendars)) {
-    if (Array.isArray(cal.errors) && cal.errors.length) throw new Error('Google could not read that calendar availability');
+    if (Array.isArray(cal.errors) && cal.errors.length)
+      throw new Error('Google could not read that calendar availability');
     if (!Array.isArray(cal.busy)) continue;
     for (const b of cal.busy as Array<Record<string, unknown>>) {
       if (typeof b.start === 'string' && typeof b.end === 'string') blocks.push({ start: b.start, end: b.end });

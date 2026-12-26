@@ -8,15 +8,66 @@ import type { ReaderAnswer, ReaderSnapshot, ReaderTable, ReaderTableRow } from '
 // row (header counts as row 1).
 
 const STOPWORDS = new Set([
-  'a', 'an', 'the', 'is', 'are', 'was', 'were', 'what', 'which', 'who', 'when',
-  'where', 'why', 'how', 'many', 'much', 'do', 'does', 'did', 'of', 'in', 'on',
-  'at', 'to', 'for', 'and', 'or', 'me', 'tell', 'show', 'list', 'give', 'please',
-  'this', 'that', 'it', 'its', 'there', 'any', 'all', 'with', 'from', 'by',
-  'he', 'she', 'his', 'her', 'hers', 'him', 'they', 'them', 'their',
+  'a',
+  'an',
+  'the',
+  'is',
+  'are',
+  'was',
+  'were',
+  'what',
+  'which',
+  'who',
+  'when',
+  'where',
+  'why',
+  'how',
+  'many',
+  'much',
+  'do',
+  'does',
+  'did',
+  'of',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'and',
+  'or',
+  'me',
+  'tell',
+  'show',
+  'list',
+  'give',
+  'please',
+  'this',
+  'that',
+  'it',
+  'its',
+  'there',
+  'any',
+  'all',
+  'with',
+  'from',
+  'by',
+  'he',
+  'she',
+  'his',
+  'her',
+  'hers',
+  'him',
+  'they',
+  'them',
+  'their',
 ]);
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
-  $: 'USD', '€': 'EUR', '£': 'GBP', '₹': 'INR', '¥': 'JPY',
+  $: 'USD',
+  '€': 'EUR',
+  '£': 'GBP',
+  '₹': 'INR',
+  '¥': 'JPY',
 };
 const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'INR', 'JPY', 'AUD', 'CAD'];
 
@@ -55,14 +106,19 @@ function formatNumber(value: number): string {
 }
 
 function questionTerms(question: string): string[] {
-  return Array.from(new Set(
-    question.toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 1 && !STOPWORDS.has(term)),
-  ));
+  return Array.from(
+    new Set(
+      question
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(term => term.length > 1 && !STOPWORDS.has(term)),
+    ),
+  );
 }
 
 function dataRows(table: ReaderTable): ReaderTableRow[] {
   // The header row is row 1 when the table has headers; it is not data.
-  return table.headers.length > 0 ? table.rows.filter((row) => row.rowNumber > 1) : table.rows;
+  return table.headers.length > 0 ? table.rows.filter(row => row.rowNumber > 1) : table.rows;
 }
 
 function rowCitation(table: ReaderTable, row: ReaderTableRow): string {
@@ -106,7 +162,10 @@ const LABEL_INTENTS: { name: string; question: RegExp; labels: string[] }[] = [
 ];
 
 function normalizeLabel(cell: string): string {
-  return cell.trim().toLowerCase().replace(/[:\s]+$/, '');
+  return cell
+    .trim()
+    .toLowerCase()
+    .replace(/[:\s]+$/, '');
 }
 
 /** A row that reads as label + value(s), e.g. an infobox Born/Died row. */
@@ -115,7 +174,7 @@ function isLabelledRow(row: ReaderTableRow): boolean {
   if (row.cells.length < 2 || !label || label.length > 60) return false;
   if (label.split(/\s+/).length > 5) return false;
   if (parseNumber(label) !== null) return false;
-  return row.cells.slice(1).some((cell) => cell.trim() !== '');
+  return row.cells.slice(1).some(cell => cell.trim() !== '');
 }
 
 /**
@@ -151,7 +210,7 @@ function answerFromLabelledRows(
   }
 
   // Intent: the question's verb maps to a label it never literally uses.
-  const triggered = LABEL_INTENTS.filter((intent) => intent.question.test(questionLower));
+  const triggered = LABEL_INTENTS.filter(intent => intent.question.test(questionLower));
   const missing: string[] = [];
   for (const intent of triggered) {
     let found = false;
@@ -170,17 +229,13 @@ function answerFromLabelledRows(
   }
 
   if (matched.length === 0) return null;
-  const lines = matched.map(
-    ({ table, row }) => '- ' + row.cells.join(' | ') + ' ' + rowCitation(table, row),
-  );
+  const lines = matched.map(({ table, row }) => '- ' + row.cells.join(' | ') + ' ' + rowCitation(table, row));
   // Only call out a missing half when the question asked for several
   // labelled facts at once; a single missing label falls through to the
   // prose matchers instead of being declared unanswerable here.
   if (triggered.length > 1) {
     for (const name of missing) {
-      lines.push(
-        'I could not find ' + name + ' information in the visible text I read on this page.',
-      );
+      lines.push('I could not find ' + name + ' information in the visible text I read on this page.');
     }
   }
   return {
@@ -195,7 +250,7 @@ function answerFromLabelledRows(
  */
 function findFilter(table: ReaderTable, questionLower: string): { column: number; value: string } | null {
   const rows = dataRows(table);
-  const columnCount = Math.max(0, ...rows.map((row) => row.cells.length));
+  const columnCount = Math.max(0, ...rows.map(row => row.cells.length));
   let best: { column: number; value: string; hits: number } | null = null;
   for (let column = 0; column < columnCount; column++) {
     const values = new Map<string, number>();
@@ -217,25 +272,28 @@ function findFilter(table: ReaderTable, questionLower: string): { column: number
   return best ? { column: best.column, value: best.value } : null;
 }
 
-function sumColumn(
-  table: ReaderTable,
-  rows: ReaderTableRow[],
-  column: number,
-): { text: string } | { error: string } {
+function sumColumn(table: ReaderTable, rows: ReaderTableRow[], column: number): { text: string } | { error: string } {
   const currencies = new Set<string>();
   let sum = 0;
   for (const row of rows) {
     const parsed = parseNumber(row.cells[column] ?? '');
     if (!parsed) {
-      return { error: 'I could not sum "' + (table.headers[column] ?? 'column ' + (column + 1)) + '": a value is not a number.' };
+      return {
+        error:
+          'I could not sum "' + (table.headers[column] ?? 'column ' + (column + 1)) + '": a value is not a number.',
+      };
     }
     if (parsed.currency) currencies.add(parsed.currency);
     sum += parsed.value;
   }
   if (currencies.size > 1) {
     return {
-      error: 'I will not sum "' + (table.headers[column] ?? 'column ' + (column + 1)) +
-        '": it mixes currencies (' + Array.from(currencies).sort().join(', ') + ').',
+      error:
+        'I will not sum "' +
+        (table.headers[column] ?? 'column ' + (column + 1)) +
+        '": it mixes currencies (' +
+        Array.from(currencies).sort().join(', ') +
+        ').',
     };
   }
   const currency = currencies.size === 1 ? ' ' + Array.from(currencies)[0] : '';
@@ -243,10 +301,7 @@ function sumColumn(
   return { text: label + ': ' + formatNumber(sum) + currency + '.' };
 }
 
-function answerFromTable(
-  snapshot: ReaderSnapshot,
-  question: string,
-): { text: string; citations: string[] } | null {
+function answerFromTable(snapshot: ReaderSnapshot, question: string): { text: string; citations: string[] } | null {
   const questionLower = question.toLowerCase();
   const wantsSum = /\b(total|sum|add|combined|altogether)\b/.test(questionLower);
   const wantsCount = /\b(how many|count|number of)\b/.test(questionLower);
@@ -259,22 +314,24 @@ function answerFromTable(
     // A bare total/count question only binds to a table it plausibly names:
     // a header word, the caption, or a filter value must appear.
     if (!filter) {
-      const named = table.headers.some((header) =>
-        header && questionLower.includes(header.toLowerCase())) ||
+      const named =
+        table.headers.some(header => header && questionLower.includes(header.toLowerCase())) ||
         (table.caption && questionLower.includes(table.caption.toLowerCase()));
       if (!named && snapshot.tables.length > 1) continue;
     }
 
     const matched = filter
-      ? rows.filter((row) => (row.cells[filter.column] ?? '').trim().toLowerCase() === filter.value.toLowerCase())
+      ? rows.filter(row => (row.cells[filter.column] ?? '').trim().toLowerCase() === filter.value.toLowerCase())
       : rows;
-    const citations = matched.map((row) => rowCitation(table, row));
+    const citations = matched.map(row => rowCitation(table, row));
     const lines: string[] = [];
 
     const headerName = filter ? table.headers[filter.column] : undefined;
     const subject = filter
-      ? (headerName ? headerName + ' = ' + filter.value : filter.value)
-      : (table.caption || 'table ' + table.id);
+      ? headerName
+        ? headerName + ' = ' + filter.value
+        : filter.value
+      : table.caption || 'table ' + table.id;
     lines.push(matched.length + ' of ' + rows.length + ' rows match ' + subject + '.');
     for (const row of matched) {
       lines.push('- ' + row.cells.join(' | ') + ' ' + rowCitation(table, row));
@@ -283,11 +340,10 @@ function answerFromTable(
     if (wantsSum || filter) {
       // Sum every fully-numeric column other than the filter column and a
       // leading label column; report mixed currency instead of a number.
-      const columnCount = Math.max(0, ...rows.map((row) => row.cells.length));
+      const columnCount = Math.max(0, ...rows.map(row => row.cells.length));
       for (let column = 0; column < columnCount; column++) {
         if (filter && column === filter.column) continue;
-        const numeric = matched.length > 0 &&
-          matched.every((row) => parseNumber(row.cells[column] ?? '') !== null);
+        const numeric = matched.length > 0 && matched.every(row => parseNumber(row.cells[column] ?? '') !== null);
         if (!numeric) continue;
         const result = sumColumn(table, matched, column);
         lines.push('text' in result ? result.text : result.error);
@@ -330,7 +386,16 @@ function isDeadlineSentence(sentence: string): boolean {
 }
 
 const DEADLINE_TERMS = new Set([
-  'deadline', 'due', 'closing', 'closes', 'close', 'submit', 'submission', 'expires', 'expire', 'expiry',
+  'deadline',
+  'due',
+  'closing',
+  'closes',
+  'close',
+  'submit',
+  'submission',
+  'expires',
+  'expire',
+  'expiry',
 ]);
 
 /** Only a question that asks about a deadline gets the deadline answer;
@@ -339,20 +404,17 @@ function isDeadlineQuestion(question: string): boolean {
   return /\b(deadline|due|closing|closes|close|submit|submission|expires?|expiry|ends?|ending)\b/i.test(question);
 }
 
-function answerDeadline(
-  snapshot: ReaderSnapshot,
-  question: string,
-): { text: string; citations: string[] } | null {
+function answerDeadline(snapshot: ReaderSnapshot, question: string): { text: string; citations: string[] } | null {
   // Score deadline sentences by overlap with the question's own terms, so
   // "when is the review deadline?" prefers the review sentence over an
   // unrelated deadline elsewhere on the page. Earliest wins ties.
-  const terms = questionTerms(question).filter((term) => !DEADLINE_TERMS.has(term));
+  const terms = questionTerms(question).filter(term => !DEADLINE_TERMS.has(term));
   let best: { score: number; sentence: string; blockId: string } | null = null;
   for (const block of snapshot.blocks) {
     for (const sentence of block.text.split(/(?<=[.!?])\s+/)) {
       if (!isDeadlineSentence(sentence)) continue;
       const lower = sentence.toLowerCase();
-      const score = terms.filter((term) => lower.includes(term)).length;
+      const score = terms.filter(term => lower.includes(term)).length;
       if (!best || score > best.score) best = { score, sentence: sentence.trim(), blockId: block.id };
     }
   }
@@ -363,23 +425,20 @@ function answerDeadline(
   };
 }
 
-function answerByKeywords(
-  snapshot: ReaderSnapshot,
-  question: string,
-): { text: string; citations: string[] } | null {
+function answerByKeywords(snapshot: ReaderSnapshot, question: string): { text: string; citations: string[] } | null {
   const terms = questionTerms(question);
   if (terms.length === 0) return null;
   const scored: { score: number; text: string; citation: string }[] = [];
   for (const block of snapshot.blocks) {
     const lower = block.text.toLowerCase();
-    const score = terms.filter((term) => lower.includes(term)).length;
+    const score = terms.filter(term => lower.includes(term)).length;
     if (score > 0) scored.push({ score, text: block.text, citation: '[' + block.id + ']' });
   }
   for (const table of snapshot.tables) {
     for (const row of dataRows(table)) {
       const joined = row.cells.join(' | ');
       const lower = joined.toLowerCase();
-      const score = terms.filter((term) => lower.includes(term)).length;
+      const score = terms.filter(term => lower.includes(term)).length;
       if (score > 0) scored.push({ score, text: joined, citation: rowCitation(table, row) });
     }
   }
@@ -387,8 +446,8 @@ function answerByKeywords(
   scored.sort((a, b) => b.score - a.score);
   const top = scored.slice(0, 5);
   return {
-    text: top.map((hit) => '- ' + hit.text + ' ' + hit.citation).join('\n'),
-    citations: top.map((hit) => hit.citation),
+    text: top.map(hit => '- ' + hit.text + ' ' + hit.citation).join('\n'),
+    citations: top.map(hit => hit.citation),
   };
 }
 
@@ -408,9 +467,7 @@ function splitCompoundQuestion(question: string): string[] | null {
       /\s*(?:,|;)\s*(?=(?:when|what|who|where|why|how|which)\b)|\s+and\s+(?=(?:when|what|who|where|why|how|which)\b)/i,
     );
   }
-  parts = parts
-    .map((part) => part.trim().replace(/[?.\s]+$/, ''))
-    .filter((part) => part.split(/\s+/).length >= 2);
+  parts = parts.map(part => part.trim().replace(/[?.\s]+$/, '')).filter(part => part.split(/\s+/).length >= 2);
   return parts.length > 1 ? parts : null;
 }
 
@@ -434,7 +491,7 @@ function hasDependentTableClause(snapshot: ReaderSnapshot, parts: string[]): boo
     }
   }
   const ownTerms = questionTerms(last).filter(
-    (term) =>
+    term =>
       !['total', 'sum', 'add', 'combined', 'altogether', 'count', 'number'].includes(term) &&
       !columnWords.has(term) &&
       !earlier.includes(term),
@@ -443,10 +500,7 @@ function hasDependentTableClause(snapshot: ReaderSnapshot, parts: string[]): boo
 }
 
 /** Answer one (sub-)question, or null when nothing on the page matches. */
-function answerSingle(
-  snapshot: ReaderSnapshot,
-  question: string,
-): { text: string; citations: string[] } | null {
+function answerSingle(snapshot: ReaderSnapshot, question: string): { text: string; citations: string[] } | null {
   const wantsSum = /\b(total|sum|add|combined|altogether)\b/i.test(question);
   const tableAnswer = answerFromTable(snapshot, question);
   // A sum needs the table computation; otherwise a labelled row the
@@ -462,7 +516,7 @@ function answerSingle(
     // No deadline sentence: do not let keyword search match the trigger
     // word alone ("due" in "due to ...") and present prose as the answer.
     // Other subject terms may still find a relevant excerpt.
-    const subjectTerms = questionTerms(question).filter((term) => !DEADLINE_TERMS.has(term));
+    const subjectTerms = questionTerms(question).filter(term => !DEADLINE_TERMS.has(term));
     if (subjectTerms.length === 0) return null;
   }
   return answerByKeywords(snapshot, question);
@@ -475,7 +529,9 @@ export function answerQuestion(snapshot: ReaderSnapshot, question: string): Read
 
   if (snapshot.sensitive) {
     return {
-      text: 'I will not read this page: ' + (snapshot.sensitiveReason ?? 'a sensitive field is present') +
+      text:
+        'I will not read this page: ' +
+        (snapshot.sensitiveReason ?? 'a sensitive field is present') +
         '. Nothing from it was kept. End the session or move to another page.',
       citations: [],
       refused: true,
@@ -499,16 +555,14 @@ export function answerQuestion(snapshot: ReaderSnapshot, question: string): Read
   let chosen: { text: string; citations: string[] } | null = null;
   const parts = splitCompoundQuestion(trimmed);
   if (parts && !hasDependentTableClause(snapshot, parts)) {
-    const answers = parts.map((part) => answerSingle(snapshot, part));
-    if (answers.some((answer) => answer !== null)) {
+    const answers = parts.map(part => answerSingle(snapshot, part));
+    if (answers.some(answer => answer !== null)) {
       const lines: string[] = [];
       const citations: string[] = [];
       parts.forEach((part, index) => {
         const answer = answers[index];
         if (!answer) {
-          lines.push(
-            'I could not find an answer to "' + part + '?" in the visible text I read on this page.',
-          );
+          lines.push('I could not find an answer to "' + part + '?" in the visible text I read on this page.');
           return;
         }
         if (!lines.includes(answer.text)) lines.push(answer.text);

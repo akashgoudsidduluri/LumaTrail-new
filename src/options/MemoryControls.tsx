@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
 import { exportMemoryRedacted, summarizeConversation } from '@src/lumatrail/memory-controls';
 import type { ConversationMemory } from '@src/lumatrail/memory-controls';
 import { BUILD_ID } from '@src/lumatrail/build-id';
-import { vaultSession } from '@src/store/vault';
+import { VAULT_REQUEST } from '@src/ui/protocol';
 
 export function MemoryControls() {
   const [items, setItems] = useState<ConversationMemory[] | null>(null);
@@ -27,13 +27,23 @@ export function MemoryControls() {
 
   const exportRedacted = async () => {
     const settings = await settingsStorage.get().catch(() => DEFAULT_SETTINGS);
-    const markdown = exportMemoryRedacted({
+    const built = exportMemoryRedacted({
       profileName: settings.profileName,
       customInstructions: settings.customInstructions,
       conversations: items ?? [],
-      vaultEntries: vaultSession.unlocked ? vaultSession.entriesSnapshot() : undefined,
       buildId: BUILD_ID,
     });
+    // The worker owns the unlocked vault (.25 A): it scrubs vault values
+    // out of the export so plaintext never enters this page. If the
+    // worker cannot scrub, fail instead of downloading unscrubbed text.
+    const scrubbed = (await chrome.runtime
+      .sendMessage({ type: VAULT_REQUEST, op: 'scrub', text: built })
+      .catch(() => null)) as { ok?: boolean; text?: string; error?: string } | null;
+    if (!scrubbed?.ok || typeof scrubbed.text !== 'string') {
+      setNotice(`Export failed: ${scrubbed?.error ?? 'vault worker did not respond'} — nothing was downloaded.`);
+      return;
+    }
+    const markdown = scrubbed.text;
     const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: 'lumatrail-memory-redacted.md' });
     a.click();

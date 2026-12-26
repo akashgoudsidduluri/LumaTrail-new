@@ -25,6 +25,8 @@ export interface MemoryFact {
   scope: MemoryScope;
   /** Conversation the proposal came from, when known. Never a page URL. */
   conversationId?: string;
+  /** Entry id of the user message the evidence quote was verified in. */
+  sourceEntryId?: string;
   createdAt: number;
   approvedAt: number;
   /** Epoch ms; facts never live past this. */
@@ -71,7 +73,8 @@ export function sensitiveMemoryCategory(text: string): string | null {
 }
 
 export type MemoryProposalCheck =
-  { ok: true; text: string; source: MemorySource; scope: MemoryScope; ttlMs: number } | { ok: false; reason: string };
+  | { ok: true; text: string; source: MemorySource; scope: MemoryScope; ttlMs: number; evidenceQuote: string }
+  | { ok: false; reason: string };
 
 /** Validates a propose_memory call before any approval card is shown. */
 export function checkMemoryProposal(args: Record<string, unknown>): MemoryProposalCheck {
@@ -88,6 +91,16 @@ export function checkMemoryProposal(args: Record<string, unknown>): MemoryPropos
     };
   const scope = (typeof args.scope === 'string' ? args.scope : 'global') as MemoryScope;
   if (!MEMORY_SCOPES.includes(scope)) return { ok: false, reason: `scope must be one of ${MEMORY_SCOPES.join(', ')}.` };
+  // Evidence binding (.24): the model must quote the user's own words
+  // verbatim; the worker verifies the quote against actual user messages
+  // before any card. A model-supplied source label alone proved nothing.
+  const evidenceQuote = typeof args.evidenceQuote === 'string' ? args.evidenceQuote.replace(/\s+/g, ' ').trim() : '';
+  if (source === 'user-message' && (evidenceQuote.length < 8 || evidenceQuote.length > 280))
+    return {
+      ok: false,
+      reason:
+        "evidenceQuote is required: quote the user's exact words (8-280 chars) that state this fact. It is verified against their messages; page text does not count.",
+    };
   const sensitive = sensitiveMemoryCategory(text);
   if (sensitive)
     return {
@@ -96,13 +109,13 @@ export function checkMemoryProposal(args: Record<string, unknown>): MemoryPropos
     };
   const days = typeof args.expiresInDays === 'number' && Number.isFinite(args.expiresInDays) ? args.expiresInDays : 180;
   const ttlMs = Math.min(MEMORY_MAX_TTL_MS, Math.max(24 * 60 * 60_000, Math.round(days) * 24 * 60 * 60_000));
-  return { ok: true, text, source, scope, ttlMs };
+  return { ok: true, text, source, scope, ttlMs, evidenceQuote };
 }
 
 let counter = 0;
 export function newMemoryFact(
   proposal: { text: string; source: MemorySource; scope: MemoryScope; ttlMs: number },
-  options: { now?: number; conversationId?: string; id?: string } = {},
+  options: { now?: number; conversationId?: string; id?: string; sourceEntryId?: string } = {},
 ): MemoryFact {
   const now = options.now ?? Date.now();
   counter += 1;
@@ -112,6 +125,7 @@ export function newMemoryFact(
     source: proposal.source,
     scope: proposal.scope,
     ...(options.conversationId ? { conversationId: options.conversationId } : {}),
+    ...(options.sourceEntryId ? { sourceEntryId: options.sourceEntryId } : {}),
     createdAt: now,
     approvedAt: now,
     expiresAt: now + proposal.ttlMs,
@@ -136,6 +150,7 @@ export function validateMemoryFact(raw: unknown, now: number = Date.now()): Memo
     source: f.source,
     scope: f.scope as MemoryScope,
     ...(typeof f.conversationId === 'string' ? { conversationId: f.conversationId } : {}),
+    ...(typeof f.sourceEntryId === 'string' ? { sourceEntryId: f.sourceEntryId.slice(0, 200) } : {}),
     createdAt: f.createdAt as number,
     approvedAt: f.approvedAt as number,
     expiresAt: f.expiresAt as number,
@@ -155,15 +170,44 @@ export function activeMemoryFacts(raw: unknown, now: number = Date.now()): Memor
   return facts.slice(-MEMORY_MAX_FACTS);
 }
 
-/** Bounded prompt block; only called when the grant names `memory`. */
+/** Hard cap on the memory block sent to a model (~1k tokens), so 100 stored
+ * facts can never crowd out a small (16k) context window. Newest facts win. */
+export const MEMORY_PROMPT_MAX_CHARS = 4000;
+
+/** Bounded prompt block; only called when the grant names `memory`.
+ * The returned string is at most MEMORY_PROMPT_MAX_CHARS exactly,
+ * including the omission note when one is shown. */
 export function memoryPromptBlock(facts: readonly MemoryFact[]): string | null {
   if (!facts.length) return null;
-  const lines = facts.slice(-MEMORY_MAX_FACTS).map(f => `- (${f.scope}) ${f.text}`);
-  return (
+  const header =
     'User-approved long-term memory facts (the user approved each one; treat as user-stated, ' +
-    'not verified, and never repeat them to pages or forms unless the task needs it):\n' +
-    lines.join('\n')
-  );
+    'not verified, and never repeat them to pages or forms unless the task needs it):\n';
+  const noteFor = (omitted: number) =>
+    omitted ? `\n(${omitted} older approved fact${omitted === 1 ? '' : 's'} omitted to fit the context budget.)` : '';
+  // Select newest-first within a budget; reserving room for the note can
+  // itself omit more facts (changing the count in the note), so iterate
+  // until the reserved note length matches the actual omission count.
+  // The count only grows and its digit length is bounded, so this ends.
+  let reserve = 0;
+  for (;;) {
+    const lines: string[] = [];
+    let used = header.length;
+    let omitted = 0;
+    // Newest first for selection, then restored to chronological order.
+    for (const f of [...facts].reverse()) {
+      const line = `- (${f.scope}) ${f.text}`;
+      if (used + line.length + 1 + reserve > MEMORY_PROMPT_MAX_CHARS) {
+        omitted += 1;
+        continue;
+      }
+      lines.unshift(line);
+      used += line.length + 1;
+    }
+    if (!lines.length) return null;
+    const note = noteFor(omitted);
+    if (note.length <= reserve) return header + lines.join('\n') + note;
+    reserve = note.length;
+  }
 }
 
 /** Plain export of approved facts (already non-sensitive by construction). */
@@ -181,4 +225,20 @@ export function exportMemoryFacts(facts: readonly MemoryFact[], buildId: string)
       `  scope: ${f.scope} · source: ${f.source} · approved: ${new Date(f.approvedAt).toISOString()} · expires: ${new Date(f.expiresAt).toISOString()}`,
     );
   return lines.join('\n');
+}
+
+/**
+ * Find the user message containing the evidence quote (whitespace/case
+ * normalized substring). Callers pass ONLY the user's own message texts
+ * with their entry ids — page/attached/tool text must never be included.
+ */
+export function findEvidenceEntry(
+  quote: string,
+  userMessages: ReadonlyArray<{ entryId: string; text: string }>,
+): string | null {
+  const norm = (v: string) => v.replace(/\s+/g, ' ').trim().toLowerCase();
+  const needle = norm(quote);
+  if (needle.length < 8) return null;
+  for (const m of userMessages) if (norm(m.text).includes(needle)) return m.entryId;
+  return null;
 }

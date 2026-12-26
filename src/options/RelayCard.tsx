@@ -4,10 +4,10 @@
 // shown before enabling. Approvals/consent/sign-in/payment stay
 // panel-only in every mode. Push notifications are disabled until VAPID
 // keys are configured on the relay (no fake enabled state).
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
-import { pushStatus, validateRelayUrl } from '@src/lumatrail/relay';
+import { normalizeRelayConsentOrigin, pushStatus, relayConsentAllows, validateRelayUrl } from '@src/lumatrail/relay';
 import { readRelaySettings, writeRelaySettings } from '@src/store/relay';
 import { RELAY_REQUEST } from '@src/ui/protocol';
 
@@ -16,15 +16,20 @@ export function RelayCard() {
   const [url, setUrl] = useState('http://localhost:8799');
   const [token, setToken] = useState('');
   const [cloudConsent, setCloudConsent] = useState(false);
-  const [consentOrigin, setConsentOrigin] = useState('');
+  // Origin the tick (or the saved consent) belongs to. Consent counts
+  // only while it equals the current URL's normalized origin.
+  const [consentedOrigin, setConsentedOrigin] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
     void readRelaySettings().then(s => {
       setEnabled(s.enabled);
       if (s.url) setUrl(s.url);
       setToken(s.token);
-      setConsentOrigin(s.cloudConsentOrigin);
-      setCloudConsent(!!s.cloudConsentOrigin);
+      setConsentedOrigin(s.cloudConsentOrigin);
+      setCloudConsent(
+        !!s.cloudConsentOrigin &&
+          s.cloudConsentOrigin === normalizeRelayConsentOrigin(s.url || 'http://localhost:8799'),
+      );
     });
   }, []);
   // Probe validation: first as LAN, then as cloud with a placeholder
@@ -32,20 +37,29 @@ export function RelayCard() {
   const probe = useMemo(() => {
     const lan = validateRelayUrl(url);
     if (lan.ok) return lan;
-    try {
-      const u = new URL(url.trim());
-      const origin = `${u.protocol === 'wss:' ? 'https' : u.protocol}//${u.host}`;
-      return validateRelayUrl(url, { cloudConsentOrigin: origin });
-    } catch {
-      return lan;
-    }
+    const origin = normalizeRelayConsentOrigin(url);
+    return origin ? validateRelayUrl(url, { cloudConsentOrigin: origin }) : lan;
   }, [url]);
   const isCloud = probe.ok && probe.scope === 'cloud';
+  const currentOrigin = probe.ok ? probe.url : normalizeRelayConsentOrigin(url);
+  const consentOk = relayConsentAllows(currentOrigin, consentedOrigin, cloudConsent);
+  // Editing the URL to a different origin resets the tick: consent for
+  // origin A never silently becomes consent for origin B.
+  const prevOrigin = useRef(currentOrigin);
+  useEffect(() => {
+    if (prevOrigin.current !== currentOrigin) {
+      prevOrigin.current = currentOrigin;
+      if (consentedOrigin && consentedOrigin !== currentOrigin) {
+        setCloudConsent(false);
+        setConsentedOrigin('');
+      }
+    }
+  }, [currentOrigin, consentedOrigin]);
   async function save(nextEnabled: boolean) {
-    if (nextEnabled && isCloud && !cloudConsent)
+    if (nextEnabled && isCloud && !consentOk)
       return setMsg('Tick the cloud-relay consent for this exact origin first.');
     const v = validateRelayUrl(url, {
-      cloudConsentOrigin: isCloud && cloudConsent && probe.ok ? probe.url : consentOrigin || undefined,
+      cloudConsentOrigin: nextEnabled && isCloud && consentOk ? currentOrigin : undefined,
     });
     if (nextEnabled && !v.ok) return setMsg(v.error);
     if (nextEnabled && !token.trim()) return setMsg('Paste the extension token shown on your phone after pairing.');
@@ -57,7 +71,14 @@ export function RelayCard() {
       cloudConsentAt: nextEnabled && v.ok && v.scope === 'cloud' ? Date.now() : 0,
     });
     setEnabled(nextEnabled);
-    setConsentOrigin(nextEnabled && v.ok && v.scope === 'cloud' ? v.url : '');
+    if (nextEnabled && v.ok && v.scope === 'cloud') {
+      setConsentedOrigin(v.url);
+      setCloudConsent(true);
+    } else {
+      // Disable (or LAN save) clears consent in UI and storage alike.
+      setConsentedOrigin('');
+      setCloudConsent(false);
+    }
     await chrome.runtime.sendMessage({ type: RELAY_REQUEST }).catch(() => undefined);
     setMsg(
       nextEnabled
@@ -84,7 +105,14 @@ export function RelayCard() {
       )}
       {isCloud && probe.ok ? (
         <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={cloudConsent} onChange={e => setCloudConsent(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={consentOk}
+            onChange={e => {
+              setCloudConsent(e.target.checked);
+              setConsentedOrigin(e.target.checked ? currentOrigin : '');
+            }}
+          />
           <span>I consent to this cloud relay. {probe.consentScope}</span>
         </label>
       ) : null}

@@ -1,80 +1,401 @@
 // Sync category collect/apply. Per-category opt-in; history off by
 // default. Plaintext exists only on this device, inside the envelope.
-import type { SyncCategory } from '../lumatrail/sync';
+//
+// Token binding: the session token is bound to the server base URL +
+// account email it was issued for (tokenServerUrl/tokenEmail). Any
+// server or account change clears the token (and the per-account sync
+// versions) in setSyncConfig — the single write path — so a token can
+// never be sent to a different server, nor left labelled as a different
+// account after a failed switch. Legacy configs with a token but no
+// binding are treated as unbound and the token is dropped (sign in
+// again) rather than trusted.
+import {
+  decodeBase64Strict,
+  parseCategoryPlaintext,
+  planHistoryMerge,
+  SYNC_CATEGORIES,
+  SYNC_MAX_PLAINTEXT_CHARS,
+  SYNC_MAX_VERSION,
+} from '../lumatrail/sync';
+import { db } from './db';
+import type { Conversation, Entry, StoredBlob } from './types';
+import type { HistoryData, SyncCategory } from '../lumatrail/sync';
+import { normalizeSyncEmail, tokenBindingMatches, validateSyncServerUrl } from '../lumatrail/sync-config';
 import { listMemoryFacts, writeMemoryFacts } from './long-term-memory';
 import { settingsStorage, mergeSettings } from './settings';
 import { readVaultRecord, writeVaultRecord } from './vault';
-import type { VaultRecord } from '../lumatrail/vault';
+import { bumpIdentityEpoch } from './generation';
 
 export interface SyncConfig {
   serverUrl: string;
   email: string;
   token: string;
+  /** Server base URL the token was issued by; '' when signed out. */
+  tokenServerUrl: string;
+  /** Account email the token was issued for; '' when signed out. */
+  tokenEmail: string;
   deviceId: string;
   googleClientId: string;
   categories: Record<SyncCategory, boolean>;
+  /** Cursor of the currently configured owner (mirror of cursors[owner]). */
   versions: Partial<Record<SyncCategory, number>>;
+  /**
+   * Per-owner cursors (.25 Phase 1C), keyed by `${serverUrl}|${email}`.
+   * Switching accounts loads that owner's cursor instead of resetting or
+   * inheriting the previous account's; a late completion may only ever
+   * advance its own owner's partition.
+   */
+  cursors: Record<string, Partial<Record<SyncCategory, number>>>;
 }
+
+/** Partition key for one sync owner; '' when no account is configured. */
+export const syncOwnerKey = (serverUrl: string, email: string): string =>
+  serverUrl && email ? `${serverUrl}|${email}` : '';
 export const SYNC_CONFIG_KEY = 'lt.sync.v1';
 const DEFAULTS: SyncConfig = {
-  serverUrl: '', email: '', token: '', deviceId: '', googleClientId: '',
+  serverUrl: '',
+  email: '',
+  token: '',
+  tokenServerUrl: '',
+  tokenEmail: '',
+  deviceId: '',
+  googleClientId: '',
   categories: { vault: true, memory: true, settings: true, history: false },
   versions: {},
+  cursors: {},
 };
-export async function getSyncConfig(): Promise<SyncConfig> {
-  const got = await chrome.storage.local.get(SYNC_CONFIG_KEY);
-  const c = { ...DEFAULTS, ...((got[SYNC_CONFIG_KEY] as Partial<SyncConfig>) ?? {}) };
-  if (!c.deviceId) {
-    c.deviceId = crypto.randomUUID();
-    await chrome.storage.local.set({ [SYNC_CONFIG_KEY]: c });
+
+const str = (v: unknown, max: number): string => (typeof v === 'string' && v.length <= max ? v : '');
+
+function sanitizeCategories(raw: unknown): Record<SyncCategory, boolean> {
+  const out = { ...DEFAULTS.categories };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw))
+    for (const c of SYNC_CATEGORIES)
+      if (typeof (raw as Record<string, unknown>)[c] === 'boolean') out[c] = (raw as Record<string, boolean>)[c];
+  return out;
+}
+function sanitizeVersions(raw: unknown): Partial<Record<SyncCategory, number>> {
+  const out: Partial<Record<SyncCategory, number>> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw))
+    for (const c of SYNC_CATEGORIES) {
+      const v = (raw as Record<string, unknown>)[c];
+      if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= SYNC_MAX_VERSION) out[c] = v as number;
+    }
+  return out;
+}
+
+/** Canonical server URL or '' (never persist a URL credentials may not go to). */
+function canonicalServerUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const check = validateSyncServerUrl(raw);
+  return check.ok ? check.url : '';
+}
+
+function sanitizeCursors(raw: unknown): Record<string, Partial<Record<SyncCategory, number>>> {
+  const out: Record<string, Partial<Record<SyncCategory, number>>> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw))
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(-32)) {
+      if (!key || key.length > 600 || !key.includes('|')) continue;
+      out[key] = sanitizeVersions(value);
+    }
+  return out;
+}
+
+function sanitize(raw: unknown): SyncConfig {
+  const r = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Partial<SyncConfig>;
+  const c: SyncConfig = {
+    serverUrl: canonicalServerUrl(r.serverUrl),
+    email: normalizeSyncEmail(str(r.email, 254)),
+    token: str(r.token, 512),
+    tokenServerUrl: canonicalServerUrl(r.tokenServerUrl),
+    tokenEmail: normalizeSyncEmail(str(r.tokenEmail, 254)),
+    deviceId: str(r.deviceId, 128),
+    googleClientId: str(r.googleClientId, 256),
+    categories: sanitizeCategories(r.categories),
+    versions: sanitizeVersions(r.versions),
+    cursors: sanitizeCursors(r.cursors),
+  };
+  // Fail closed: a token whose binding does not match the configured
+  // server + account (including legacy unbound tokens) is dropped.
+  if (c.token && !tokenBindingMatches({ serverUrl: c.tokenServerUrl, email: c.tokenEmail }, c.serverUrl, c.email)) {
+    c.token = '';
+    c.tokenServerUrl = '';
+    c.tokenEmail = '';
+  }
+  if (!c.token) {
+    c.tokenServerUrl = '';
+    c.tokenEmail = '';
   }
   return c;
 }
+
+export async function getSyncConfig(): Promise<SyncConfig> {
+  const got = await chrome.storage.local.get(SYNC_CONFIG_KEY);
+  const stored = got[SYNC_CONFIG_KEY] as Partial<SyncConfig> | undefined;
+  const c = sanitize(stored);
+  if (!c.deviceId) c.deviceId = crypto.randomUUID();
+  // Persist the sanitized form when a stored config exists and differs
+  // (dropped unbound token, canonical URL) so stale state cannot reappear.
+  // An absent config is NOT written back: a read after delete-everything
+  // (e.g. a late sync completion checking identity) must not resurrect
+  // lt.sync.v1. The deviceId is persisted by the first real write.
+  if (stored !== undefined && JSON.stringify(stored) !== JSON.stringify(c))
+    await chrome.storage.local.set({ [SYNC_CONFIG_KEY]: c });
+  return c;
+}
+
 export async function setSyncConfig(patch: Partial<SyncConfig>): Promise<SyncConfig> {
-  const next = { ...(await getSyncConfig()), ...patch };
+  const current = await getSyncConfig();
+  const next = sanitize({ ...current, ...patch });
+  const currentOwner = syncOwnerKey(current.serverUrl, current.email);
+  const nextOwner = syncOwnerKey(next.serverUrl, next.email);
+  // Preserve the outgoing owner's cursor in its partition.
+  if (currentOwner) next.cursors = { ...next.cursors, [currentOwner]: current.versions };
+  if (patch.versions !== undefined) {
+    // Explicit cursor write belongs to the resulting owner only.
+    if (nextOwner) next.cursors = { ...next.cursors, [nextOwner]: next.versions };
+  } else if (nextOwner !== currentOwner) {
+    // Account/server switch: load the new owner's partitioned cursor
+    // (never inherit the previous account's, never lose it either).
+    next.versions = next.cursors[nextOwner] ?? {};
+  } else if (nextOwner) {
+    next.cursors = { ...next.cursors, [nextOwner]: next.versions };
+  }
+  // Any identity change (server, account, token, category opt-ins)
+  // invalidates in-flight sync work bound to the previous identity.
+  const identityChanged =
+    next.serverUrl !== current.serverUrl ||
+    next.email !== current.email ||
+    next.token !== current.token ||
+    next.tokenServerUrl !== current.tokenServerUrl ||
+    next.tokenEmail !== current.tokenEmail ||
+    JSON.stringify(next.categories) !== JSON.stringify(current.categories);
+  if (identityChanged) bumpIdentityEpoch();
   await chrome.storage.local.set({ [SYNC_CONFIG_KEY]: next });
   return next;
 }
 
-export async function collectCategory(category: SyncCategory): Promise<string> {
+/**
+ * Advance one owner's partitioned cursor (.25 C). Used for a push that was
+ * dispatched under owner A and answered after a switch to B: the write
+ * landed on A, so only A's partition moves; B's cursor is untouched.
+ * Callers hold the data lock and have epoch-checked the commit.
+ */
+export async function commitSyncCursor(
+  serverUrl: string,
+  email: string,
+  category: SyncCategory,
+  version: number,
+): Promise<void> {
+  const owner = syncOwnerKey(serverUrl, email);
+  if (!owner) return;
+  const config = await getSyncConfig();
+  const partition = { ...(config.cursors[owner] ?? {}) };
+  partition[category] = Math.max(partition[category] ?? 0, version);
+  const next: SyncConfig = { ...config, cursors: { ...config.cursors, [owner]: partition } };
+  if (syncOwnerKey(config.serverUrl, config.email) === owner) next.versions = partition;
+  await chrome.storage.local.set({ [SYNC_CONFIG_KEY]: sanitize(next) });
+}
+
+export interface CollectedCategory {
+  plaintext: string;
+  /** Human count for the result line, e.g. "3 conversation(s), 12 entries". */
+  summary: string;
+}
+
+const b64encode = (bytes: Uint8Array): string => {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(out);
+};
+
+/**
+ * Collect a category's plaintext + an honest count summary. History reads
+ * the real IndexedDB conversations/entries/blobs (.24; it used to read
+ * legacy chrome.storage keys that hold no conversations, so backups
+ * silently contained 0 chats). Oversized history fails loudly here
+ * instead of producing a backup that restores nothing.
+ */
+/**
+ * Returns null for a category with nothing to collect yet (no vault):
+ * first push/export skips it with an explanation instead of failing the
+ * whole operation (.24; a new account's default push used to throw
+ * "No vault exists to sync").
+ */
+export async function collectCategory(category: SyncCategory): Promise<CollectedCategory | null> {
   switch (category) {
     case 'vault': {
       const record = await readVaultRecord();
-      if (!record) throw new Error('No vault exists to sync');
-      return JSON.stringify(record); // already ciphertext; envelope adds E2E layer
+      if (!record) return null;
+      return { plaintext: JSON.stringify(record), summary: `${record.entryNames.length} vault entr(ies)` };
     }
-    case 'memory':
-      return JSON.stringify(await listMemoryFacts());
+    case 'memory': {
+      const facts = await listMemoryFacts();
+      return { plaintext: JSON.stringify(facts), summary: `${facts.length} memory fact(s)` };
+    }
     case 'settings': {
       const s = await settingsStorage.get();
-      const { profileName, customInstructions, theme, language } = s as unknown as Record<string, unknown>;
-      return JSON.stringify({ profileName, customInstructions, theme, language });
+      const { profileName, customInstructions, theme, uiLanguage, responseLanguage, dictationLanguage } = s;
+      return {
+        plaintext: JSON.stringify({
+          profileName,
+          customInstructions,
+          theme,
+          uiLanguage,
+          responseLanguage,
+          dictationLanguage,
+        }),
+        summary: 'settings',
+      };
     }
     case 'history': {
-      const all = await chrome.storage.local.get(null);
-      const picked: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(all)) if (k.startsWith('nb.conversation') || k === 'nb.conversations') picked[k] = v;
-      return JSON.stringify(picked);
+      const database = await db();
+      // One read transaction: a consistent snapshot, not three reads
+      // that can straddle a concurrent write (.25 E).
+      const readTx = database.transaction(['conversations', 'entries', 'blobs'], 'readonly');
+      const [conversations, entries, blobs] = await Promise.all([
+        readTx.objectStore('conversations').getAll(),
+        readTx.objectStore('entries').getAll(),
+        readTx.objectStore('blobs').getAll(),
+      ]);
+      await readTx.done;
+      const data: HistoryData = {
+        kind: 'lumatrail-history',
+        v: 2,
+        conversations: conversations.map(c => ({ ...c, tabs: [] })),
+        entries: entries as unknown as Array<Record<string, unknown>>,
+        blobs: await Promise.all(
+          blobs.map(async b => ({
+            id: b.id,
+            conversationId: b.conversationId,
+            name: b.name,
+            mimeType: b.mimeType,
+            size: b.size,
+            createdAt: b.createdAt,
+            dataBase64: b64encode(new Uint8Array(await b.data.arrayBuffer())),
+          })),
+        ),
+      };
+      const plaintext = JSON.stringify(data);
+      if (plaintext.length > SYNC_MAX_PLAINTEXT_CHARS)
+        throw new Error(
+          `history: ${conversations.length} conversation(s) are too large to sync/backup in one envelope ` +
+            `(${plaintext.length} chars over the ${SYNC_MAX_PLAINTEXT_CHARS} cap) — nothing was exported for history. ` +
+            'Delete large conversations/attachments or export them individually.',
+        );
+      return {
+        plaintext,
+        summary: `${conversations.length} conversation(s), ${entries.length} entries, ${blobs.length} attachment(s)`,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Apply decrypted plaintext for a category. The plaintext is parsed and
+ * schema/allowlist-validated first (parseCategoryPlaintext); only the
+ * validated data is written. Returns an honest count summary — history
+ * from a pre-.24 backup reports 0 conversations restored, not success.
+ * History merges by id into IndexedDB in one transaction; existing
+ * conversations not in the backup are kept.
+ */
+export async function applyCategory(category: SyncCategory, plaintext: string): Promise<string> {
+  const parsed = parseCategoryPlaintext(category, plaintext);
+  switch (parsed.category) {
+    case 'vault':
+      await writeVaultRecord(parsed.data);
+      return `${parsed.data.entryNames.length} vault entr(ies)`;
+    case 'memory':
+      await writeMemoryFacts(parsed.data);
+      return `${parsed.data.length} memory fact(s)`;
+    case 'settings': {
+      const current = await settingsStorage.get();
+      await settingsStorage.set(mergeSettings({ ...current, ...parsed.data }));
+      return 'settings';
+    }
+    case 'history': {
+      const { legacyKeys } = parsed.data;
+      if (legacyKeys !== undefined)
+        return `0 conversation(s) restored — this is a pre-.24 history backup (${legacyKeys} legacy key(s), no conversations in it); re-export from the device that has the chats`;
+      const database = await db();
+      const tx = database.transaction(['conversations', 'entries', 'blobs'], 'readwrite');
+      const [localConversations, localEntries, localBlobs] = await Promise.all([
+        tx.objectStore('conversations').getAll(),
+        tx.objectStore('entries').getAll(),
+        tx.objectStore('blobs').getAll(),
+      ]);
+      // Conflict-safe merge (.25 E): stale/divergent rows keep the local
+      // version; counts say added/unchanged/updated/conflict honestly.
+      const plan = planHistoryMerge(
+        {
+          conversations: localConversations as unknown as Array<Record<string, unknown>>,
+          entries: localEntries as unknown as Array<Record<string, unknown>>,
+          blobs: localBlobs.map(b => ({
+            id: b.id,
+            conversationId: b.conversationId,
+            name: b.name,
+            mimeType: b.mimeType,
+            size: b.size,
+          })),
+        },
+        parsed.data,
+      );
+      for (const c of plan.writeConversations) await tx.objectStore('conversations').put(c as unknown as Conversation);
+      for (const e of plan.writeEntries) await tx.objectStore('entries').put(e as unknown as Entry);
+      for (const b of plan.writeBlobs) {
+        const bytes =
+          b.dataBase64 === '' ? new Uint8Array(0) : decodeBase64Strict(b.dataBase64, 0, SYNC_MAX_PLAINTEXT_CHARS)!;
+        const blob: StoredBlob = {
+          id: b.id as string,
+          conversationId: b.conversationId as string,
+          name: b.name as string,
+          mimeType: b.mimeType as string,
+          size: b.size as number,
+          createdAt: b.createdAt as string,
+          data: new Blob([bytes as BlobPart], { type: b.mimeType as string }),
+        };
+        await tx.objectStore('blobs').put(blob);
+      }
+      await tx.done;
+      return `history: ${plan.summary}`;
     }
   }
 }
 
-export async function applyCategory(category: SyncCategory, plaintext: string): Promise<void> {
-  const data = JSON.parse(plaintext) as unknown;
-  switch (category) {
-    case 'vault':
-      await writeVaultRecord(data as VaultRecord);
-      return;
-    case 'memory':
-      await writeMemoryFacts(data as Parameters<typeof writeMemoryFacts>[0]);
-      return;
-    case 'settings': {
-      const current = await settingsStorage.get();
-      await settingsStorage.set(mergeSettings({ ...current, ...(data as object) }));
-      return;
-    }
-    case 'history':
-      await chrome.storage.local.set(data as Record<string, unknown>);
-      return;
-  }
+/** Validate without applying (backup import pre-flight: all-or-nothing). */
+export function validateCategoryPlaintext(category: SyncCategory, plaintext: string): void {
+  parseCategoryPlaintext(category, plaintext);
+}
+
+/** Preview a history import without writing (.25 E): the same merge
+ *  plan the apply would execute, so the UI can show added/unchanged/
+ *  conflict counts before the user confirms. */
+export async function previewHistoryImport(plaintext: string): Promise<string> {
+  const parsed = parseCategoryPlaintext('history', plaintext);
+  if (parsed.category !== 'history') throw new Error('not history');
+  if (parsed.data.legacyKeys !== undefined) return '0 conversation(s) — pre-.24 backup, nothing to import';
+  const database = await db();
+  const tx = database.transaction(['conversations', 'entries', 'blobs'], 'readonly');
+  const [conversations, entries, blobs] = await Promise.all([
+    tx.objectStore('conversations').getAll(),
+    tx.objectStore('entries').getAll(),
+    tx.objectStore('blobs').getAll(),
+  ]);
+  await tx.done;
+  return planHistoryMerge(
+    {
+      conversations: conversations as unknown as Array<Record<string, unknown>>,
+      entries: entries as unknown as Array<Record<string, unknown>>,
+      blobs: blobs.map(b => ({
+        id: b.id,
+        conversationId: b.conversationId,
+        name: b.name,
+        mimeType: b.mimeType,
+        size: b.size,
+      })),
+    },
+    parsed.data,
+  ).summary;
 }

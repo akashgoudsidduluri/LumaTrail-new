@@ -113,3 +113,12 @@ describe('ApprovalLedger one-use consumption (B6/P6)', () => {
     expect(() => ledger.issue({ ...binding, expiresAt: 1_000 })).toThrow(RangeError);
   });
 });
+
+describe('approval token uniqueness (.25 D)', () => {
+  it('two ledgers (new session / worker restart) never reuse a token id', () => {
+    const binding = { action: 'click', targetRef: 'r1', contentDigest: 'd', expiresAt: Date.now() + 60_000 };
+    const a = new ApprovalLedger().issue(binding);
+    const b = new ApprovalLedger().issue(binding);
+    expect(a.id).not.toBe(b.id);
+  });
+});

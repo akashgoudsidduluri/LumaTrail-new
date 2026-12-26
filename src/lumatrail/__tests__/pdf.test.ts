@@ -21,7 +21,10 @@ describe('generatePdf', () => {
   });
 
   it('paginates long documents and counts pages', () => {
-    const body = Array.from({ length: 200 }, (_, i) => `Paragraph ${i} with enough words to take a line or two here.`).join('\n\n');
+    const body = Array.from(
+      { length: 200 },
+      (_, i) => `Paragraph ${i} with enough words to take a line or two here.`,
+    ).join('\n\n');
     const pdf = generatePdf({ title: 'Long', content: body });
     expect(pdf.pages).toBeGreaterThan(1);
     expect(pdf.content).toContain(`/Count ${pdf.pages}`);
@@ -36,7 +39,10 @@ describe('generatePdf', () => {
   });
 
   it('redacts secrets before generation', () => {
-    const pdf = generatePdf({ title: 'T', content: 'api_key=antseed_1234567890abcdefghijklmnopqrstuv and mail a@example.com' });
+    const pdf = generatePdf({
+      title: 'T',
+      content: 'api_key=antseed_1234567890abcdefghijklmnopqrstuv and mail a@example.com',
+    });
     expect(pdf.content).not.toContain('antseed_1234');
     expect(pdf.redactions).toBeGreaterThan(0);
   });
@@ -45,7 +51,9 @@ describe('generatePdf', () => {
     expect(() => generatePdf({ title: '', content: 'x' })).toThrow(/title/);
     expect(() => generatePdf({ title: 'T', content: ' ' })).toThrow(/content/);
     expect(() => generatePdf({ title: 'T', content: 'x'.repeat(MAX_PDF_CHARS + 1) })).toThrow(/longer/);
-    const huge = Array.from({ length: 1200 }, (_, i) => `Line ${i} of a very long document that keeps going.`).join('\n\n');
+    const huge = Array.from({ length: 1200 }, (_, i) => `Line ${i} of a very long document that keeps going.`).join(
+      '\n\n',
+    );
     expect(() => generatePdf({ title: 'T', content: huge })).toThrow(/pages/);
   });
 });

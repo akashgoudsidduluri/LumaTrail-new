@@ -287,6 +287,11 @@ function ModelSetup({ local }: { local: boolean }) {
             const next = e.target.value as ProviderKind;
             setKind(next);
             setBaseUrl(KINDS.find(k => k.kind === next)?.baseUrl ?? '');
+            // A key typed for one provider must never carry over to (or be
+            // sent to) another: clear it, and the model picked with it.
+            setApiKey('');
+            setName('');
+            setShowAll(false);
             setFound(null);
             setProblem(null);
             setResult(null);
@@ -403,12 +408,7 @@ function TipsStep() {
       </SettingsCard>
       <SettingsCard>
         <SettingsRow label={t('welcome.help')} description={t('welcome.helpHint')}>
-          <Switch
-            aria-label={t('welcome.help')}
-            checked={false}
-            disabled
-            onChange={() => undefined}
-          />
+          <Switch aria-label={t('welcome.help')} checked={false} disabled onChange={() => undefined} />
         </SettingsRow>
       </SettingsCard>
     </>

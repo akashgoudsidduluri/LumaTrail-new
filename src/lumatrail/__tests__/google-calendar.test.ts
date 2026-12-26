@@ -18,7 +18,14 @@ describe('google calendar connector (synthetic)', () => {
     expect(validClientId('secret')).toBe(false);
   });
   it('auth url: PKCE S256, freebusy scope only, offline', async () => {
-    const url = new URL(buildAuthUrl({ clientId: '1-a.apps.googleusercontent.com', redirectUri: 'https://x.chromiumapp.org/', state: 'st', codeChallenge: await pkceChallenge('verifier') }));
+    const url = new URL(
+      buildAuthUrl({
+        clientId: '1-a.apps.googleusercontent.com',
+        redirectUri: 'https://x.chromiumapp.org/',
+        state: 'st',
+        codeChallenge: await pkceChallenge('verifier'),
+      }),
+    );
     expect(url.searchParams.get('scope')).toBe(GOOGLE_CALENDAR_SCOPE);
     expect(url.searchParams.get('code_challenge_method')).toBe('S256');
     expect(url.searchParams.get('access_type')).toBe('offline');
@@ -27,14 +34,25 @@ describe('google calendar connector (synthetic)', () => {
   it('redirect state mismatch refused', () => {
     expect(parseAuthRedirect('https://x.chromiumapp.org/?code=c&state=st', 'st')).toEqual({ code: 'c' });
     expect(() => parseAuthRedirect('https://x.chromiumapp.org/?code=c&state=bad', 'st')).toThrow(/state/);
-    expect(() => parseAuthRedirect('https://x.chromiumapp.org/?error=access_denied&state=st', 'st')).toThrow(/not completed/);
+    expect(() => parseAuthRedirect('https://x.chromiumapp.org/?error=access_denied&state=st', 'st')).toThrow(
+      /not completed/,
+    );
   });
   it('token parse refuses wider scope', () => {
-    expect(parseTokenResponse({ access_token: 'a', refresh_token: 'r', expires_in: 60, scope: GOOGLE_CALENDAR_SCOPE }).refreshToken).toBe('r');
-    expect(() => parseTokenResponse({ access_token: 'a', scope: 'https://www.googleapis.com/auth/calendar' })).toThrow(/different scope/);
+    expect(
+      parseTokenResponse({ access_token: 'a', refresh_token: 'r', expires_in: 60, scope: GOOGLE_CALENDAR_SCOPE })
+        .refreshToken,
+    ).toBe('r');
+    expect(() => parseTokenResponse({ access_token: 'a', scope: 'https://www.googleapis.com/auth/calendar' })).toThrow(
+      /different scope/,
+    );
   });
   it('freebusy strips everything except busy blocks', () => {
-    const blocks = parseFreeBusy({ calendars: { primary: { busy: [{ start: '2026-12-26T10:00:00Z', end: '2026-12-26T11:00:00Z', summary: 'SECRET TITLE' }] } } });
+    const blocks = parseFreeBusy({
+      calendars: {
+        primary: { busy: [{ start: '2026-12-26T10:00:00Z', end: '2026-12-26T11:00:00Z', summary: 'SECRET TITLE' }] },
+      },
+    });
     expect(blocks).toEqual([{ start: '2026-12-26T10:00:00Z', end: '2026-12-26T11:00:00Z' }]);
     expect(formatBusy(blocks, 'a', 'b')).not.toContain('SECRET');
     expect(() => parseFreeBusy({ calendars: { primary: { errors: [{ reason: 'notFound' }] } } })).toThrow();

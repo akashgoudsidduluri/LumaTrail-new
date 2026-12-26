@@ -122,6 +122,28 @@ export function validateRelayUrl(
   };
 }
 
+/**
+ * Normalized consent origin for a relay URL as typed (wss→https,
+ * ws→http, host as URL parses it), or '' when unparseable. Cloud
+ * consent is bound to this exact string: ticking for origin A must
+ * never carry over to origin B after the URL is edited (build .21).
+ */
+export function normalizeRelayConsentOrigin(raw: string): string {
+  try {
+    const u = new URL(raw.trim());
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return '';
+    const tls = u.protocol === 'https:' || u.protocol === 'wss:';
+    return `${tls ? 'https' : 'http'}://${u.host}`;
+  } catch {
+    return '';
+  }
+}
+
+/** Consent counts only when ticked AND ticked for the current origin. */
+export function relayConsentAllows(currentOrigin: string, tickedOrigin: string, ticked: boolean): boolean {
+  return ticked && !!currentOrigin && tickedOrigin === currentOrigin;
+}
+
 // --- Push notifications: interface only, honestly disabled --------------------
 // No push is sent until a VAPID key pair + subject are configured on the
 // relay AND a browser subscription exists. Until then every status read
@@ -193,6 +215,8 @@ export function relayEventFromPanel(id: string, body: { type: string; [k: string
     if (entry?.kind === 'assistant' && entry.text)
       return { type: 'result', id, text: redactText(entry.text).text.slice(0, 8000), at };
   }
-  if (body.type === 'error') return { type: 'error', id, detail: String(body.message ?? 'error').slice(0, 300), at };
+  if (body.type === 'agent_end') return { type: 'status', id, status: 'done', at };
+  if (body.type === 'error')
+    return { type: 'error', id, detail: redactText(String(body.message ?? 'error')).text.slice(0, 300), at };
   return null;
 }

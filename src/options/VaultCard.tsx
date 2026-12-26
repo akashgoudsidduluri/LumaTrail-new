@@ -1,30 +1,44 @@
-// Settings → Memory → Experimental vault. Passphrase never stored; unlock
-// also unlocks the worker session so vault-stored API keys can be used.
-import { useCallback, useEffect, useState } from 'react';
+// Settings → Memory → Experimental vault. The worker is the sole owner
+// of the unlocked session and sole vault writer (.25 Phase 1A): this page
+// holds no session and no entries, only the generation its editor was
+// opened under, echoed on every mutation so a stale tab left open across
+// a delete-everything (or erase + fresh creation) is rejected and locked
+// instead of rewriting the old vault. Storage changes from another tab
+// refresh + clear this editor.
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { VAULT_UNAUDITED_LABEL } from '@src/lumatrail/vault';
-import {
-  createVault,
-  eraseVault,
-  lockVault,
-  moveProviderKeyToVault,
-  readVaultRecord,
-  unlockVault,
-  vaultPut,
-  vaultRemove,
-  vaultSession,
-} from '@src/store/vault';
-import { keysStorage, providersStorage } from '@src/store/settings';
 import { VAULT_REQUEST } from '@src/ui/protocol';
 
 const inputCls =
   'rounded-lg border border-nb-border bg-nb-bg px-3 py-2 text-[15px] focus:border-nb-accent focus:outline-none';
+const VAULT_STORAGE_KEY = 'lt.vault.v1';
+
+interface VaultReply {
+  ok?: boolean;
+  error?: string;
+  exists?: boolean;
+  unlocked?: boolean;
+  names?: string[];
+  generation?: string | null;
+  moved?: number;
+  logins?: { id: string; origin: string; maskedUsername: string; permission: string }[];
+}
+
+async function vaultRequest(op: string, extra: Record<string, unknown> = {}): Promise<VaultReply> {
+  const reply = (await chrome.runtime
+    .sendMessage({ type: VAULT_REQUEST, op, ...extra })
+    .catch(() => null)) as VaultReply | null;
+  if (!reply?.ok) throw new Error(reply?.error ?? 'Vault worker did not respond');
+  return reply;
+}
 
 export function VaultCard() {
   const [exists, setExists] = useState<boolean | null>(null);
   const [names, setNames] = useState<string[]>([]);
   const [unlocked, setUnlocked] = useState(false);
+  const [generation, setGeneration] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState('');
   const [entryName, setEntryName] = useState('');
   const [entryValue, setEntryValue] = useState('');
@@ -39,27 +53,80 @@ export function VaultCard() {
   const [loginPass, setLoginPass] = useState('');
   const [loginPerm, setLoginPerm] = useState<'ask' | 'auto'>('ask');
   const [editingLogin, setEditingLogin] = useState<string | null>(null);
+  const stateRef = useRef<{ exists: boolean | null; unlocked: boolean; generation: string | null }>({
+    exists: null,
+    unlocked: false,
+    generation: null,
+  });
 
-  const refreshLogins = useCallback(async () => {
-    const r = (await chrome.runtime.sendMessage({ type: VAULT_REQUEST, op: 'login-list' }).catch(() => null)) as {
-      ok?: boolean;
-      logins?: typeof logins;
-    } | null;
-    setLogins(r?.ok && r.logins ? r.logins : []);
+  const clearSecrets = useCallback(() => {
+    setPassphrase('');
+    setEntryName('');
+    setEntryValue('');
+    setLoginOrigin('');
+    setLoginUser('');
+    setLoginPass('');
+    setEditingLogin(null);
+    setConfirmErase(false);
   }, []);
 
+  const applyStatus = useCallback(
+    (r: VaultReply) => {
+      const prev = stateRef.current;
+      const next = {
+        exists: r.exists ?? prev.exists,
+        unlocked: r.unlocked ?? false,
+        generation: r.generation ?? null,
+      };
+      // Another tab wiped/erased/recreated/locked the vault: close this
+      // stale editor and drop anything typed into it.
+      if (
+        prev.exists !== null &&
+        (next.exists !== prev.exists || next.generation !== prev.generation || (prev.unlocked && !next.unlocked))
+      )
+        clearSecrets();
+      stateRef.current = next;
+      setExists(next.exists);
+      setUnlocked(next.unlocked);
+      setGeneration(next.generation);
+      if (r.names) setNames(r.names);
+      if (!next.unlocked) setLogins([]);
+    },
+    [clearSecrets],
+  );
+
+  const refreshLogins = useCallback(async () => {
+    try {
+      const r = await vaultRequest('login-list');
+      setLogins(r.logins ?? []);
+      applyStatus(r);
+    } catch {
+      setLogins([]);
+    }
+  }, [applyStatus]);
+
   const refresh = useCallback(async () => {
-    const record = await readVaultRecord();
-    setExists(!!record);
-    setNames(vaultSession.unlocked ? vaultSession.names() : (record?.entryNames ?? []));
-    setUnlocked(vaultSession.unlocked);
-    if (vaultSession.unlocked) void refreshLogins();
-  }, [refreshLogins]);
+    try {
+      const r = await vaultRequest('status');
+      applyStatus(r);
+      if (r.unlocked) void refreshLogins();
+    } catch {
+      setExists(false);
+      setUnlocked(false);
+    }
+  }, [applyStatus, refreshLogins]);
+
   useEffect(() => {
     void refresh();
-    vaultSession.onLock = () => void refresh();
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && VAULT_STORAGE_KEY in changes) void refresh();
+    };
+    chrome.storage?.onChanged?.addListener(onChanged);
+    const onFocus = () => void refresh();
+    window.addEventListener('focus', onFocus);
     return () => {
-      vaultSession.onLock = null;
+      chrome.storage?.onChanged?.removeListener(onChanged);
+      window.removeEventListener('focus', onFocus);
     };
   }, [refresh]);
 
@@ -98,8 +165,7 @@ export function VaultCard() {
           <Button
             onClick={act(async () => {
               if (passphrase.length < 8) throw new Error('Use at least 8 characters');
-              await createVault(passphrase);
-              await chrome.runtime.sendMessage({ type: VAULT_REQUEST, op: 'unlock', passphrase }).catch(() => null);
+              applyStatus(await vaultRequest('create', { passphrase }));
               return 'Vault created and unlocked';
             })}>
             Create vault
@@ -122,11 +188,8 @@ export function VaultCard() {
             />
             <Button
               onClick={act(async () => {
-                await unlockVault(passphrase);
-                const worker = (await chrome.runtime
-                  .sendMessage({ type: VAULT_REQUEST, op: 'unlock', passphrase })
-                  .catch(() => null)) as { ok?: boolean } | null;
-                return worker?.ok ? 'Vault unlocked (this page + agent worker)' : 'Vault unlocked (this page)';
+                applyStatus(await vaultRequest('unlock', { passphrase, generation: generation ?? undefined }));
+                return 'Vault unlocked';
               })}>
               Unlock
             </Button>
@@ -154,7 +217,7 @@ export function VaultCard() {
             <Button
               onClick={act(async () => {
                 if (!entryName.trim() || !entryValue) throw new Error('Name and value required');
-                await vaultPut(entryName.trim(), entryValue);
+                applyStatus(await vaultRequest('put', { name: entryName.trim(), value: entryValue, generation }));
                 setEntryName('');
                 setEntryValue('');
                 return 'Entry saved encrypted';
@@ -168,7 +231,7 @@ export function VaultCard() {
                 key={name}
                 variant="ghost"
                 onClick={act(async () => {
-                  await vaultRemove(name);
+                  applyStatus(await vaultRequest('remove', { name, generation }));
                   return `Removed ${name}`;
                 })}>
                 Remove {name}
@@ -187,7 +250,8 @@ export function VaultCard() {
             {logins.map(l => (
               <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                 <span>
-                  {l.origin} · {l.maskedUsername} · {'••••••••'} · {l.permission === 'auto' ? 'Use automatically' : 'Always ask'}
+                  {l.origin} · {l.maskedUsername} · {'••••••••'} ·{' '}
+                  {l.permission === 'auto' ? 'Use automatically' : 'Always ask'}
                 </span>
                 <Button
                   variant="ghost"
@@ -204,12 +268,7 @@ export function VaultCard() {
                 <Button
                   variant="ghost"
                   onClick={act(async () => {
-                    const r = (await chrome.runtime.sendMessage({
-                      type: VAULT_REQUEST,
-                      op: 'login-remove',
-                      id: l.id,
-                    })) as { ok?: boolean; error?: string };
-                    if (!r?.ok) throw new Error(r?.error ?? 'Remove failed');
+                    applyStatus(await vaultRequest('login-remove', { id: l.id, generation }));
                     await refreshLogins();
                     return 'Login removed';
                   })}>
@@ -258,12 +317,13 @@ export function VaultCard() {
                     password: loginPass,
                     permission: loginPerm,
                   };
-                  const r = (await chrome.runtime.sendMessage(
-                    editingLogin
-                      ? { type: VAULT_REQUEST, op: 'login-update', id: editingLogin, login }
-                      : { type: VAULT_REQUEST, op: 'login-add', login },
-                  )) as { ok?: boolean; error?: string };
-                  if (!r?.ok) throw new Error(r?.error ?? 'Save failed — is the vault unlocked?');
+                  applyStatus(
+                    await vaultRequest(editingLogin ? 'login-update' : 'login-add', {
+                      ...(editingLogin ? { id: editingLogin } : {}),
+                      login,
+                      generation,
+                    }),
+                  );
                   setLoginOrigin('');
                   setLoginUser('');
                   setLoginPass('');
@@ -292,19 +352,17 @@ export function VaultCard() {
             <Button
               variant="ghost"
               onClick={act(async () => {
-                const [providers, keys] = await Promise.all([providersStorage.get(), keysStorage.get()]);
-                const movable = providers.filter(p => keys[p.id]);
-                if (!movable.length) throw new Error('No plain-stored provider keys to move');
-                for (const p of movable) await moveProviderKeyToVault(p.id);
-                return `Moved ${movable.length} provider key(s) into the vault; plain copies deleted. Unlock before runs.`;
+                const r = await vaultRequest('move-provider-keys', { generation });
+                applyStatus(r);
+                return `Moved ${r.moved ?? 0} provider key(s) into the vault; plain copies deleted. Unlock before runs.`;
               })}>
               Move provider API keys into vault
             </Button>
             <Button
               variant="ghost"
               onClick={act(async () => {
-                lockVault();
-                await chrome.runtime.sendMessage({ type: VAULT_REQUEST, op: 'lock' }).catch(() => null);
+                applyStatus(await vaultRequest('lock'));
+                clearSecrets();
                 return 'Vault locked';
               })}>
               Lock now
@@ -318,9 +376,8 @@ export function VaultCard() {
             <Button
               variant="danger"
               onClick={act(async () => {
-                await eraseVault();
-                await chrome.runtime.sendMessage({ type: VAULT_REQUEST, op: 'lock' }).catch(() => null);
-                setConfirmErase(false);
+                applyStatus(await vaultRequest('erase', { generation }));
+                clearSecrets();
                 return 'Vault erased. Vault-stored keys are gone.';
               })}>
               Confirm erase vault

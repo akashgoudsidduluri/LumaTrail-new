@@ -15,19 +15,12 @@ export const PRIVACY_URL = 'https://github.com/akashgoudsidduluri/LumaTrail-new/
 export function PrivacyCard() {
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
   const rawGrants = useStorage(rememberedConsentStorage, []);
-  const grants = rawGrants
-    .map(g => validateRememberedGrant(g))
-    .filter((g): g is ProviderGrant => g !== null);
+  const grants = rawGrants.map(g => validateRememberedGrant(g)).filter((g): g is ProviderGrant => g !== null);
   const revokeGrant = (grant: ProviderGrant) =>
     void rememberedConsentStorage.set(list =>
       list.filter(raw => {
         const g = validateRememberedGrant(raw);
-        return !(
-          g &&
-          g.providerId === grant.providerId &&
-          g.model === grant.model &&
-          g.endpoint === grant.endpoint
-        );
+        return !(g && g.providerId === grant.providerId && g.model === grant.model && g.endpoint === grant.endpoint);
       }),
     );
   return (
@@ -64,8 +57,7 @@ export function PrivacyCard() {
                 {grant.model} → {grant.origin}
                 <span className="text-nb-muted">
                   {' '}
-                  · remembered until revoked or changed · categories:{' '}
-                  {grant.dataClasses.join(', ')}
+                  · remembered until revoked or changed · categories: {grant.dataClasses.join(', ')}
                   {grant.screenshotsAllowed ? ', screenshots' : ''}
                 </span>
               </span>
@@ -79,8 +71,8 @@ export function PrivacyCard() {
           ))
         ) : (
           <p className="text-sm text-nb-muted">
-            None. “Allow” on a consent card remembers that exact provider, model, destination and checked boxes
-            here; matching runs then do not ask again until you revoke it or something in that scope changes.
+            None. “Allow” on a consent card remembers that exact provider, model, destination and checked boxes here;
+            matching runs then do not ask again until you revoke it or something in that scope changes.
           </p>
         )}
       </div>

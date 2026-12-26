@@ -9,6 +9,7 @@
  * passphrase and the recovery key loses synced data (by design).
  */
 import { GOOGLE_AUTH_ENDPOINT, validClientId } from './google-calendar';
+import { decodeBase64Strict } from './sync';
 
 export const GOOGLE_SIGNIN_SCOPE = 'openid email profile';
 
@@ -18,6 +19,8 @@ export function buildGoogleSignInUrl(o: {
   state: string;
   codeChallenge: string;
 }): string {
+  if (!o.state || o.state.length > 256 || !o.codeChallenge || o.codeChallenge.length > 256)
+    throw new Error('Google sign-in state/challenge invalid');
   if (!validClientId(o.clientId))
     throw new Error('That does not look like a Google OAuth client ID (…apps.googleusercontent.com)');
   const u = new URL(GOOGLE_AUTH_ENDPOINT);
@@ -62,7 +65,11 @@ export function generateRecoveryKey(): string {
 }
 
 export function normalizeRecoveryKey(key: string): string {
-  return key.trim().toUpperCase().replace(/[^A-Z2-7]/g, '').replace(/^LT/, '');
+  return key
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z2-7]/g, '')
+    .replace(/^LT/, '');
 }
 
 export interface RecoveryWrap {
@@ -76,7 +83,7 @@ export interface RecoveryWrap {
 
 async function recoveryAesKey(recoveryKey: string, salt: Uint8Array): Promise<CryptoKey> {
   const normalized = normalizeRecoveryKey(recoveryKey);
-  if (normalized.length < 40) throw new Error('Recovery key looks incomplete');
+  if (normalized.length < 40 || normalized.length > 128) throw new Error('Recovery key looks incomplete');
   const base = await crypto.subtle.importKey('raw', enc.encode(normalized), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations: 600_000 },
@@ -90,7 +97,9 @@ async function recoveryAesKey(recoveryKey: string, salt: Uint8Array): Promise<Cr
 const RECOVERY_AAD = enc.encode('lumatrail-recovery-wrap:v1');
 
 export async function wrapSyncPassphrase(passphrase: string, recoveryKey: string): Promise<RecoveryWrap> {
-  if (passphrase.length < 10) throw new Error('Sync passphrase must be at least 10 characters');
+  if (typeof passphrase !== 'string' || passphrase.length < 10)
+    throw new Error('Sync passphrase must be at least 10 characters');
+  if (passphrase.length > 1024) throw new Error('Sync passphrase too long');
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await recoveryAesKey(recoveryKey, salt);
@@ -109,9 +118,36 @@ export async function wrapSyncPassphrase(passphrase: string, recoveryKey: string
   };
 }
 
-export async function unwrapSyncPassphrase(wrap: RecoveryWrap, recoveryKey: string): Promise<string> {
-  if (wrap.kind !== 'lumatrail-recovery-wrap' || wrap.v !== 1)
+/** Strict recovery-wrap schema (server-supplied JSON is untrusted):
+ *  exact salt/iv sizes, bounded ciphertext, no junk fields relied on. */
+export function validateRecoveryWrap(raw: unknown): RecoveryWrap {
+  const w = raw as Partial<RecoveryWrap> | null;
+  if (
+    !w ||
+    typeof w !== 'object' ||
+    Array.isArray(w) ||
+    w.kind !== 'lumatrail-recovery-wrap' ||
+    w.v !== 1 ||
+    !decodeBase64Strict(w.salt, 16, 16) ||
+    !decodeBase64Strict(w.iv, 12, 12) ||
+    !decodeBase64Strict(w.ciphertext, 17, 4096) ||
+    typeof w.createdAt !== 'number' ||
+    !Number.isFinite(w.createdAt) ||
+    w.createdAt <= 0
+  )
     throw new Error('Not a LumaTrail recovery wrap');
+  return {
+    v: 1,
+    kind: 'lumatrail-recovery-wrap',
+    salt: w.salt as string,
+    iv: w.iv as string,
+    ciphertext: w.ciphertext as string,
+    createdAt: w.createdAt,
+  };
+}
+
+export async function unwrapSyncPassphrase(rawWrap: RecoveryWrap, recoveryKey: string): Promise<string> {
+  const wrap = validateRecoveryWrap(rawWrap);
   const key = await recoveryAesKey(recoveryKey, unb64(wrap.salt));
   try {
     const pt = await crypto.subtle.decrypt(

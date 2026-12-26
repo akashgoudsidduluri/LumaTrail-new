@@ -31,6 +31,10 @@ export function readCalendarTokens(): CalendarTokens | null {
 export async function writeCalendarTokens(tokens: CalendarTokens): Promise<void> {
   await vaultPut(CALENDAR_TOKENS_ENTRY, JSON.stringify(tokens));
 }
-export async function clearCalendarTokens(): Promise<void> {
-  if (vaultSession.unlocked) await vaultRemove(CALENDAR_TOKENS_ENTRY);
+/** True only when tokens are actually gone. Locked vault = false:
+ *  the encrypted entry remains and the connector still reads connected. */
+export async function clearCalendarTokens(): Promise<boolean> {
+  if (!vaultSession.unlocked) return false;
+  await vaultRemove(CALENDAR_TOKENS_ENTRY);
+  return !(await calendarConnected());
 }

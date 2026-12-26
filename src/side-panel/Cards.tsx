@@ -418,6 +418,7 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
   return (
     <Frame title={t('card.memory.title')} tone="yours">
       <Line>{plain(d.fact)}</Line>
+      {d.evidenceQuote ? <Line muted>Your words: “{plain(d.evidenceQuote)}”</Line> : null}
       <Line muted>
         {t('card.memory.meta', { scope: plain(d.scope), source: plain(d.source), expires: plain(d.expiresAt) })}
       </Line>
@@ -436,13 +437,33 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
 
 function WatchConfirmCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
+  const warnings = Array.isArray(d.warnings) ? d.warnings.map(w => plain(w)).filter(Boolean) : [];
   return (
-    <Frame title="Create this watch?" tone="yours">
+    <Frame title={plain(d.title) || 'Create this watch?'} tone="yours">
       <Line>{plain(d.name)}</Line>
+      {d.sourceLabel ? <Line muted>Source: {plain(d.sourceLabel)}</Line> : null}
+      {d.triggerLabel ? <Line muted>Notify when: {plain(d.triggerLabel)}</Line> : null}
+      {d.scheduleLabel ? <Line muted>Schedule: {plain(d.scheduleLabel)}</Line> : null}
+      {d.actionLabel ? <Line muted>Action: {plain(d.actionLabel)}</Line> : null}
       <Line muted>{plain(d.scope)}</Line>
+      {warnings.map(w => (
+        <Line key={w} muted>
+          {w}
+        </Line>
+      ))}
+      <Line muted>
+        Desktop notifications need permission; if you decline, alerts still appear as notices in this panel.
+      </Line>
       <Buttons>
-        <button type="button" className={primary} onClick={() => answer('approve')}>
-          Create watch
+        <button
+          type="button"
+          className={primary}
+          onClick={() => {
+            // First synchronous call in the gesture, then approve either way.
+            const perm = requestOptionalPermissions(['notifications']);
+            void perm.then(() => answer('approve'));
+          }}>
+          {plain(d.approveLabel) || 'Create watch'}
         </button>
         <button type="button" className={secondary} onClick={() => answer('decline')}>
           Cancel

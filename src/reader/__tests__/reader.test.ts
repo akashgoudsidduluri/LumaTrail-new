@@ -83,10 +83,7 @@ describe('answerQuestion', () => {
   });
 
   it('filters overdue rows with count, row numbers and sum', () => {
-    const answer = answerQuestion(
-      fixtureSnapshot(),
-      'Which items are overdue, and what is the total hours?',
-    );
+    const answer = answerQuestion(fixtureSnapshot(), 'Which items are overdue, and what is the total hours?');
     expect(answer.text).toContain('Atlas');
     expect(answer.text).toContain('Cedar');
     expect(answer.text).not.toContain('Birch');
@@ -187,10 +184,7 @@ describe('answerQuestion', () => {
   });
 
   it('answers both halves of a compound born+died question, each cited', () => {
-    const answer = answerQuestion(
-      infoboxSnapshot(),
-      'When was Example Person born and when did he die?',
-    );
+    const answer = answerQuestion(infoboxSnapshot(), 'When was Example Person born and when did he die?');
     expect(answer.text).toContain('1 January 1900');
     expect(answer.text).toContain('[T1 R3]');
     expect(answer.text).toContain('2 February 1980');
@@ -207,10 +201,7 @@ describe('answerQuestion', () => {
   });
 
   it('says so when one half of a compound question has no answer', () => {
-    const answer = answerQuestion(
-      infoboxSnapshot(),
-      'When was Example Person born and when did she retire?',
-    );
+    const answer = answerQuestion(infoboxSnapshot(), 'When was Example Person born and when did she retire?');
     expect(answer.text).toContain('1 January 1900');
     expect(answer.text).toContain('[T1 R3]');
     expect(answer.text).toContain('could not find an answer to "when did she retire?"');

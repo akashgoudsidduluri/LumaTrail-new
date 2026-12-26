@@ -262,11 +262,13 @@ export type PanelEvent = PanelEventBody & { seq: number; conversationId: string 
  * `{ type: DATA_REQUEST, op: 'delete-all' }`, answered with `{ ok: true }`.
  */
 export const DATA_REQUEST = 'nb.data';
-/** Vault unlock/lock/status for the worker session: `{type, op, passphrase?}` (same-extension only). */
+/** Vault requests to the worker, sole owner/writer of the unlocked session (.25 A):
+ *  `{type, op, passphrase?, name?, value?, generation?, login?, text?}` — mutations echo the
+ *  editor generation; stale generations are rejected (same-extension only). */
 export const CONNECTOR_REQUEST = 'lumatrail.connector';
 export const SYNC_REQUEST = 'lt.sync';
 export const VAULT_REQUEST = 'lt.vault';
-/** Settings → Watches asks the worker to sync alarms or check one watch now. */
+/** Settings → Watches: every watch mutation (create/pause/resume/delete/check/clear-notices/sync) goes through the worker's serialized queue; answered with a WatchRequestResult. */
 export const WATCH_REQUEST = 'lt.watch';
 /** Settings -> Data -> Relay asks the worker to (re)sync the relay client. */
 export const RELAY_REQUEST = 'lt.relay';
