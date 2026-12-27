@@ -257,6 +257,7 @@ describe('the conversation record', () => {
       createdAt: 'x',
       updatedAt: 'x',
       leafId: null,
+      owner: 'local-only',
       mode: 'ask',
       model: { providerId: 'p', model: 'm' },
       tabs: [],

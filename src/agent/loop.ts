@@ -29,8 +29,15 @@ import {
   createsDebt,
   debtLabel,
   incompleteSummary,
+  obligationRefusal,
+  obligationSummary,
   OUTCOME_TOOLS,
   receiptLines,
+  requestedEffectLabel,
+  requestedEffects,
+  settleObligations,
+  contentIdentity,
+  stripUnreceiptedClaims,
   refusal,
   unresolvedLines,
   unresolvedRefusal,
@@ -39,6 +46,8 @@ import {
   unverifiedLines,
   type DebtEntry,
   type OutcomeReceipt,
+  type PageEvidence,
+  type RequestedEffect,
   type UnresolvedOutcome,
 } from './completion';
 import { Guards } from './guards';
@@ -182,7 +191,15 @@ export interface LoopOptions {
   now?: () => Date;
   timeZone?: string;
   /** A run continued after Continue or Resume keeps the debt and guard state it had. */
-  restore?: { debt: DebtEntry[]; guards: GuardState; unresolved?: UnresolvedOutcome[]; receipts?: OutcomeReceipt[] };
+  restore?: {
+    debt: DebtEntry[];
+    guards: GuardState;
+    unresolved?: UnresolvedOutcome[];
+    receipts?: OutcomeReceipt[];
+    obligations?: RequestedEffect[];
+    pageEvidence?: PageEvidence[];
+    settledObligations?: string[];
+  };
   /** Messages the user sent while the run worked, taken once each. */
   takeSteering?: () => string[];
   /** Makes a small thumbnail of a screenshot for the activity block; none when absent. */
@@ -226,7 +243,7 @@ export interface CallOutcome {
   result?: Result;
   skipped?: boolean;
   /** `done` ended the run. */
-  done?: { outcome: 'success' | 'partial' | 'failed'; summary: string };
+  done?: { outcome: 'success' | 'partial' | 'failed'; summary: string; awaiting?: boolean };
   /** The model's own screenshot, for a vision model. */
   image?: { data: string; mediaType: string; note: string; thumb?: string };
   /** The call met a step that is the user's, and the user was handed it. */
@@ -291,6 +308,17 @@ export class AgentLoop {
   #observedTexts: ObservedText[] = [];
   #refLabels = new Map<string, string>();
   #userText = '';
+  /** The latest user request: requested-effect obligations derive from it (.30.1 P0-1). */
+  /** Structured obligations (.30.2), persisted in the run record and
+   *  preserved across follow-ups, clarification, compaction, restart. */
+  #obligations: RequestedEffect[] = [];
+  #obligationsSeenUsers = 0;
+  /** Obligation instances already proved: replaying history in a later
+   *  run must not re-demand them, and their proof is consumed. */
+  #settledObligations = new Set<string>();
+  readonly #startedAt = new Date().toISOString();
+  /** Page mutations that demonstrably reacted: send/delete evidence (.30.1 P1-2). */
+  #pageEvidence: PageEvidence[] = [];
   #repeatTracker = new RepeatTracker();
   #repeatNudge: string | null = null;
   /** The segment plan and where the run is in it (BUG-01). */
@@ -346,6 +374,18 @@ export class AgentLoop {
     return this.#receipts;
   }
 
+  get obligations(): RequestedEffect[] {
+    return this.#obligations.map(o => ({ ...o }));
+  }
+
+  get pageEvidence(): PageEvidence[] {
+    return this.#pageEvidence.map(e => ({ ...e }));
+  }
+
+  get settledObligations(): string[] {
+    return [...this.#settledObligations].slice(-200);
+  }
+
   constructor(readonly options: LoopOptions) {
     this.plan = resolveSegmentPlan({
       turnCap: options.turnCap,
@@ -366,6 +406,9 @@ export class AgentLoop {
       this.#debt = options.restore.debt.map(d => ({ ...d }));
       this.#unresolved = (options.restore.unresolved ?? []).map(u => ({ ...u }));
       this.#receipts = (options.restore.receipts ?? []).map(r => ({ ...r }));
+      this.#obligations = (options.restore.obligations ?? []).map(o => ({ ...o }));
+      this.#pageEvidence = (options.restore.pageEvidence ?? []).map(e => ({ ...e }));
+      this.#settledObligations = new Set(options.restore.settledObligations ?? []);
     }
     this.#toolNames = new Set(options.tools.map(t => t.name));
   }
@@ -552,8 +595,125 @@ export class AgentLoop {
     });
   }
 
+  /**
+   * Track the latest user request for requested-effect obligations
+   * (.30.1 P0-1). An additive steering message ("also save a PDF")
+   * extends the request it follows; any other new message replaces it,
+   * so a negated follow-up ("don't create an alert") drops the effect.
+   */
+  #noteLatestUser(branch: Entry[]): void {
+    const users = branch
+      .filter((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned)
+      .map(e => ({
+        at: e.at,
+        text: e.message.parts
+          // Attached page context is not the user's request (.30.2
+          // chat-watch): its URL must not become a requested URL the
+          // bound-tab watch receipt then fails to match.
+          .filter(p => p.type === 'text' && !(p as { attached?: boolean }).attached)
+          .map(p => (p as { text: string }).text)
+          .join('\n'),
+      }))
+      .filter(u => u.text.trim());
+    // Structured obligations (.30.2): derive once per user message, in
+    // order, and keep them until proved or explicitly dropped. A
+    // follow-up ("continue", a clarification answer, a new question)
+    // never erases an unproved obligation; compaction/restart restore
+    // them from the run record.
+    if (users.length < this.#obligationsSeenUsers) this.#obligationsSeenUsers = 0;
+    for (const [offset, user] of users.slice(this.#obligationsSeenUsers).entries()) {
+      const message = user.text;
+      const userIndex = this.#obligationsSeenUsers + offset;
+      const lower = message.toLowerCase();
+      if (/^\s*(?:never mind|forget it|drop it|cancel that|stop that|don'?t do (?:it|that))\b/.test(lower)) {
+        this.#obligations = [];
+        continue;
+      }
+      const effects = requestedEffects(message);
+      // A clarification answer fills missing watch parameters.
+      const watch = this.#obligations.find(o => o.kind === 'watch');
+      if (watch && !effects.length) {
+        const threshold = /\b(?:below|under|less than)?\s*(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?\s*(\d[\d,]*)\b/i.exec(
+          message,
+        );
+        if (threshold && !watch.threshold && /\b(?:below|under|₹|inr|rs\.?|\$|€|£)\b/i.test(message))
+          watch.threshold = threshold[2].replace(/,/g, '');
+        const interval = /\bevery\s+(\d+)\s*(min|hour)/i.exec(message);
+        if (interval && !watch.intervalMinutes)
+          watch.intervalMinutes = Number(interval[1]) * (/hour/.test(interval[2]) ? 60 : 1);
+      }
+      for (const effect of effects) {
+        // Instance identity (.30.2 eval): same words in a later message
+        // are a new obligation; the same message replayed in a later
+        // run is the same one, and a settled one stays settled.
+        const stamped: RequestedEffect = {
+          ...effect,
+          id: `obl-${userIndex}-${contentIdentity(JSON.stringify(effect))}`,
+          since: user.at,
+        };
+        if (this.#settledObligations.has(stamped.id!)) continue;
+        if (/\binstead\b|\bchange\b/.test(lower))
+          this.#obligations = this.#obligations.filter(o => o.kind !== effect.kind);
+        if (!this.#obligations.some(o => o.id === stamped.id)) this.#obligations.push(stamped);
+      }
+    }
+    this.#obligationsSeenUsers = users.length;
+  }
+
+  /** Requested effects with no matching proof yet. Settling consumes
+   *  proof and prunes proved obligations (.30.2 eval), so the same
+   *  receipt/evidence can never satisfy a later identical request. */
+  #unmet(): RequestedEffect[] {
+    const settled = settleObligations(this.#obligations, this.#receipts, this.#pageEvidence);
+    if (settled.proved) {
+      const unmetIds = new Set(settled.unmet.map(o => o.id));
+      for (const o of this.#obligations) if (o.id && !unmetIds.has(o.id)) this.#settledObligations.add(o.id);
+      this.#obligations = settled.unmet;
+      this.#receipts = settled.receipts;
+      this.#pageEvidence = settled.page;
+    }
+    return settled.unmet;
+  }
+
+  /** Proof minted in this run supports claims even after settling
+   *  consumed it; restored/consumed proof from earlier runs does not. */
+  #claimProof(): { receipts: OutcomeReceipt[]; page: PageEvidence[] } {
+    const started = this.options.startedAt ?? this.#startedAt;
+    const fresh = (at?: string) => !!at && !!started && at >= started;
+    return {
+      receipts: this.#receipts.map(r => (fresh(r.at) ? { ...r, consumed: false } : r)),
+      page: this.#pageEvidence.map(e => (fresh(e.at) ? { ...e, consumed: false } : e)),
+    };
+  }
+
+  #claims(text: string) {
+    const proof = this.#claimProof();
+    return unreceiptedEffectClaims(text, proof.receipts, proof.page);
+  }
+
+  #isQuestionEnding(text: string): boolean {
+    return /\?\s*$/.test(text.trim());
+  }
+
+  /**
+   * A done summary carrying an unconfirmed effect claim is never stored
+   * verbatim (.30.1 P1-2): not in the assistant tool-call part, not in
+   * the intent record, not in the emitted tool row. The judged outcome
+   * and its deterministic summary are stored separately.
+   */
+  #storedInput(toolName: string, input: unknown): unknown {
+    if (toolName !== 'done' || !input || typeof input !== 'object') return input;
+    const args = input as Record<string, unknown>;
+    const summary = typeof args.summary === 'string' ? args.summary : '';
+    if (!summary) return input;
+    if (this.#unmet().length || this.#unresolved.length || this.#claims(summary).length)
+      return { ...args, summary: '[summary withheld: unconfirmed effect claim]' };
+    return input;
+  }
+
   async prepareRequest(): Promise<Request> {
     const branch = await activeBranch(this.options.conversationId);
+    this.#noteLatestUser(branch);
     this.#userText = branch
       .filter(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)
       .flatMap(e => (e.type === 'message' ? e.message.parts : []))
@@ -623,6 +783,7 @@ export class AgentLoop {
     const branch = await activeBranch(this.options.conversationId);
     // What the user supplied, for the claim/identity guards: their own
     // messages only, never app notes or page content.
+    this.#noteLatestUser(branch);
     this.#userText = branch
       .filter((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned)
       .flatMap(e => e.message.parts.filter(p => p.type === 'text').map(p => (p as { text: string }).text))
@@ -850,6 +1011,7 @@ export class AgentLoop {
         ...this.#debt.filter(d => d.state === 'open').map(d => `${d.label}: not verified.`),
         ...unverifiedLines(this.#debt),
         ...unresolvedLines(this.#unresolved),
+        ...this.#unmet().map(e => `${requestedEffectLabel(e)}: not confirmed by a matching receipt.`),
       ],
       turns: this.#turns,
       toolCalls: this.budget.toolCallsUsed,
@@ -957,7 +1119,15 @@ export class AgentLoop {
         `canceled: ${outcome.text}`,
       );
       this.#unresolved = applied.unresolved;
-      await this.writer.run({ unresolved: this.#unresolved, receipts: this.#receipts }).catch(() => undefined);
+      await this.writer
+        .run({
+          unresolved: this.#unresolved,
+          receipts: this.#receipts,
+          obligations: this.#obligations,
+          pageEvidence: this.#pageEvidence,
+          settledObligations: this.settledObligations,
+        })
+        .catch(() => undefined);
     }
     if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
       this.#trackDebt(outcome);
@@ -973,8 +1143,52 @@ export class AgentLoop {
       const changed = applied.unresolved.length !== this.#unresolved.length || applied.receipt !== undefined;
       this.#unresolved = applied.unresolved;
       if (applied.receipt) this.#receipts = [...this.#receipts, applied.receipt].slice(-50);
+      // Send/delete evidence (.30.1 P1-2): only a dispatched page action
+      // whose page demonstrably reacted counts. A gate category
+      // (sensitive: 'submit') with no observed effect is not evidence.
+      const pageResult = outcome.result;
+      const pageReceipt = pageResult?.receipt;
+      if (
+        pageResult?.ok &&
+        PAGE_ACTIONS.has(outcome.call.toolName) &&
+        pageReceipt?.dispatched === true &&
+        (pageReceipt.effect.verdict === 'changed' ||
+          pageReceipt.postcondition?.status === 'met' ||
+          pageReceipt.navigation ||
+          pageReceipt.newTab)
+      ) {
+        const callArgs = (outcome.call.input ?? {}) as Record<string, unknown>;
+        const ref = targetRef(callArgs);
+        const label = ref ? (this.#refLabels.get(ref) ?? '') : '';
+        const submitHint = outcome.call.toolName === 'fill_form' && callArgs.submit ? 'submit form' : '';
+        // Evidence text is the confirmation surface (.30.2 eval): keep
+        // the window around a confirmation phrase, not just the first
+        // 240 chars (which are usually the diff header / stale banner).
+        const flat = outcome.text.replace(/\s+/g, ' ');
+        const hit =
+          /\b(?:sent|delivered|submitted|posted|deleted|removed|confirmed|booked|paid|payment|transfer|unsubscribed|password|refund|cancelled|canceled)\b/i.exec(
+            flat,
+          )?.index ?? 0;
+        this.#pageEvidence = [
+          ...this.#pageEvidence,
+          {
+            tool: outcome.call.toolName,
+            target: [pageReceipt.target, label, submitHint].filter(Boolean).join(' '),
+            evidence: flat.slice(Math.max(0, hit - 80), Math.max(0, hit - 80) + 320),
+            id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+            at: new Date().toISOString(),
+          },
+        ].slice(-50);
+      }
       if (changed)
-        await this.writer.run({ unresolved: this.#unresolved, receipts: this.#receipts }).catch(() => undefined);
+        await this.writer
+          .run({
+            unresolved: this.#unresolved,
+            receipts: this.#receipts,
+            obligations: this.#obligations,
+            pageEvidence: this.#pageEvidence,
+          })
+          .catch(() => undefined);
       const verdict = this.guards.record(
         outcome.call.toolName,
         (outcome.call.input ?? {}) as Record<string, unknown>,
@@ -1092,7 +1306,7 @@ export class AgentLoop {
             : outcome.text,
           details.reason === 'prompt'
             ? "hand-over: the user did the step (prompt): they answered the page's prompt dialog themselves and gave the tab back. The dialog is closed; do not ask for its answer."
-            : `hand-over: the user did the step (${details.reason}) and gave the tab back.`,
+            : `hand-over: the user did the step (${details.reason}) and gave the tab back. That alone does not confirm it succeeded — claim success (paid, sent, deleted, …) only if the fresh snapshot shows a confirmation.`,
           ...(moved ? [moved] : []),
           seen.text,
         ].join('\n'),
@@ -1122,6 +1336,14 @@ export class AgentLoop {
     const tool = outcome.call.toolName;
     const args = (outcome.call.input ?? {}) as Record<string, unknown>;
     const tabId = r?.page?.tabId ?? (args.tabId as number | undefined) ?? this.#activeTab ?? -1;
+    if (outcome.handover) {
+      // A given-back hand-over carries a fresh full snapshot of the tab:
+      // that observation clears debt on the tab, and the snapshot result
+      // (attributed to the original click) must not itself create debt
+      // via its pending/partial lines (.30.2 eval G-6.11).
+      this.#debt = this.#debt.filter(d => d.state !== 'open' || d.tabId !== tabId);
+      return;
+    }
     if (r) this.#debt = this.#debt.filter(d => d.state !== 'open' || !clearsDebt(tool, r, d));
     if (PAGE_ACTIONS.has(tool) && r && (r.ok ? r.receipt?.dispatched !== false : r.error?.delivered !== false)) {
       this.#mutated = true;
@@ -1177,16 +1399,59 @@ export class AgentLoop {
       }
       return { call, kind, text, isError: true };
     }
+    // Requested-effect obligations (.30.1 P0-1): success is impossible
+    // while an effect the user asked for has no matching receipt,
+    // whatever the summary says — paraphrase, another language, a
+    // future promise, or a generic "Done.".
+    const unmet = this.#unmet();
+    const earlyClaims = outcomeArg === 'success' ? this.#claims(summary) : [];
+    if (earlyClaims.length) {
+      return {
+        call,
+        kind,
+        text: 'refused: claimed effect has no tool receipt.',
+        isError: true,
+        done: { outcome: 'partial', summary: unreceiptedSummary(earlyClaims, this.#receipts) },
+      };
+    }
+    if (unmet.length && this.#isQuestionEnding(summary)) {
+      return {
+        call,
+        kind,
+        text: 'awaiting user input; the requested effect is not done yet.',
+        isError: false,
+        done: { outcome: 'partial', summary, awaiting: true },
+      };
+    }
+    if (outcomeArg === 'success' && unmet.length) {
+      this.#doneRefusals++;
+      const text = obligationRefusal(unmet);
+      if (this.#doneRefusals >= 2) {
+        return {
+          call,
+          kind,
+          text,
+          isError: true,
+          done: { outcome: 'partial', summary: obligationSummary(unmet, this.#receipts) },
+        };
+      }
+      return { call, kind, text, isError: true };
+    }
     if (outcomeArg === 'success' && open.length) {
       this.#doneRefusals++;
       if (this.#doneRefusals >= 2) {
-        // Refused twice in a row: the run ends as partial, with the agent's summary.
+        // Refused twice in a row: the run ends as partial. An
+        // unreceipted claim in the summary is replaced, never kept.
+        const claims = this.#claims(summary);
         return {
           call,
           kind,
           text: refusal(open),
           isError: true,
-          done: { outcome: 'partial', summary: this.#guard(summary) },
+          done: {
+            outcome: 'partial',
+            summary: claims.length ? unreceiptedSummary(claims, this.#receipts) : this.#guard(summary),
+          },
         };
       }
       return { call, kind, text: refusal(open), isError: true };
@@ -1194,7 +1459,7 @@ export class AgentLoop {
     this.#doneRefusals = 0;
     // Model prose is never effect proof: a success claim with no
     // matching receipt ends partial with the correction as the answer.
-    const unreceipted = unreceiptedEffectClaims(summary, this.#receipts);
+    const unreceipted = this.#claims(summary);
     if (unreceipted.length && outcomeArg === 'success') {
       return {
         call,
@@ -1213,6 +1478,7 @@ export class AgentLoop {
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
     if (outcome !== 'success' && this.#unresolved.length) summary = incompleteSummary(this.#unresolved, this.#receipts);
+    else if (outcome !== 'success' && unmet.length) summary = obligationSummary(unmet, this.#receipts);
     else if (outcome !== 'success' && unreceipted.length) summary = unreceiptedSummary(unreceipted, this.#receipts);
     else if (outcome === 'success') {
       // Mutating-operation receipts ride with the final answer, so a
@@ -1316,18 +1582,58 @@ export class AgentLoop {
       guards: this.guards.state,
       unresolved: this.#unresolved,
       receipts: this.#receipts,
+      obligations: this.#obligations,
+      pageEvidence: this.#pageEvidence,
+      settledObligations: this.settledObligations,
     });
     const done = outcomes.find(o => o.done)?.done;
     if (done) {
+      if (done.awaiting)
+        return {
+          status: 'awaiting_user',
+          reason: `Waiting for your answer before: ${this.#unmet().map(requestedEffectLabel).join('; ')}.`,
+          summary: done.summary,
+          usage: this.#usage,
+          turns: this.#turns,
+        };
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';
       return { status, outcome: done.outcome, summary: done.summary, usage: this.#usage, turns: this.#turns };
     }
     if (this.#guardStop) return this.salvage(this.#guardStop.reason, `guard_${this.#guardStop.guard}`);
     if (!reply.toolCalls.length && !this.#mutated && !this.#unresolved.length) {
-      const claims = unreceiptedEffectClaims(reply.text ?? '', this.#receipts);
+      const claims = this.#claims(reply.text ?? '');
+      const unmet = this.#unmet();
       // The persisted reply text already is the correction (see #stream).
-      if (claims.length) return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
+      // A plain ending cannot succeed while a requested effect is
+      // unconfirmed, whatever it says; a genuine question back to the
+      // user is the one ending that is not a completion claim.
+      if (claims.length || (unmet.length && !this.#isQuestionEnding(reply.text ?? '')))
+        return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
+      // A clarification question with an unproved obligation is
+      // awaiting the user (.30.2): no success outcome, no finished
+      // notification, obligation preserved for the answer.
+      if (unmet.length)
+        return {
+          status: 'awaiting_user',
+          reason: `Waiting for your answer before: ${unmet.map(requestedEffectLabel).join('; ')}.`,
+          usage: this.#usage,
+          turns: this.#turns,
+        };
       return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
+    }
+    if (!reply.toolCalls.length && this.#mutated && !this.#unresolved.length && this.#unmet().length) {
+      // Acted on a page but the requested send/delete/etc. is still
+      // unconfirmed: partial, with the correction as the summary when
+      // the reply itself was a question (kept above it).
+      const question = this.#isQuestionEnding(reply.text ?? '');
+      if (question)
+        return {
+          status: 'awaiting_user',
+          reason: `Waiting for your answer before: ${this.#unmet().map(requestedEffectLabel).join('; ')}.`,
+          usage: this.#usage,
+          turns: this.#turns,
+        };
+      return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
     }
     if (!reply.toolCalls.length && this.#unresolved.length) {
       this.#plainEndings++;
@@ -1442,7 +1748,13 @@ export class AgentLoop {
       if (capped) return { ...fallback, summary };
       return { status: 'done', outcome: 'partial', reason, cause, summary, usage: this.#usage, turns: this.#turns };
     }
-    const claims = unreceiptedEffectClaims(modelSummary, this.#receipts);
+    const unmet = this.#unmet();
+    if (unmet.length) {
+      const summary = obligationSummary(unmet, this.#receipts);
+      if (capped) return { ...fallback, summary };
+      return { status: 'done', outcome: 'partial', reason, cause, summary, usage: this.#usage, turns: this.#turns };
+    }
+    const claims = this.#claims(modelSummary);
     if (claims.length) {
       const summary = unreceiptedSummary(claims, this.#receipts);
       if (capped) return { ...fallback, summary };
@@ -1746,11 +2058,27 @@ export class AgentLoop {
     }
     const parts: MessagePart[] = [];
     if (reply.text) {
-      // An effect claim with no receipt (and no tool call in this reply
-      // that could produce one) is not persisted as fact above the
-      // correction; the deterministic correction replaces it.
-      const claims = reply.toolCalls.length ? [] : unreceiptedEffectClaims(reply.text, this.#receipts);
-      parts.push({ type: 'text', text: claims.length ? unreceiptedSummary(claims, this.#receipts) : reply.text });
+      // Rejected claims are never persisted visible (.30.1 P1-2). A
+      // plain-text ending while a requested effect is unconfirmed, or
+      // carrying an unreceipted claim, is replaced by the deterministic
+      // correction whatever language it was phrased in. A mixed
+      // text+tool reply keeps its text minus every claim sentence: the
+      // accompanying call may yet produce the receipt, but the claim
+      // must not sit in the transcript as if already true.
+      const claims = this.#claims(reply.text);
+      const unmet = this.#unmet();
+      if (!reply.toolCalls.length && (claims.length || (unmet.length && !this.#isQuestionEnding(reply.text)))) {
+        parts.push({
+          type: 'text',
+          text: unmet.length ? obligationSummary(unmet, this.#receipts) : unreceiptedSummary(claims, this.#receipts),
+        });
+      } else if (reply.toolCalls.length && claims.length) {
+        const proof = this.#claimProof();
+        const stripped = stripUnreceiptedClaims(reply.text, proof.receipts, proof.page);
+        if (stripped) parts.push({ type: 'text', text: stripped });
+      } else {
+        parts.push({ type: 'text', text: reply.text });
+      }
     }
     if (reply.finish !== 'aborted' && !reply.error) {
       for (const c of reply.toolCalls) {
@@ -1758,7 +2086,9 @@ export class AgentLoop {
           type: 'tool-call',
           toolCallId: c.toolCallId,
           toolName: c.toolName,
-          input: c.input ?? {},
+          // A done summary with an unconfirmed claim is withheld here,
+          // in the intent record and in the tool row alike.
+          input: this.#storedInput(c.toolName, c.input ?? {}),
           ...(c.providerOptions ? { providerOptions: c.providerOptions } : {}),
         });
       }
@@ -1814,7 +2144,7 @@ export class AgentLoop {
     return {
       toolCallId: call.toolCallId,
       tool: call.toolName,
-      args: call.input,
+      args: this.#storedInput(call.toolName, call.input),
       status,
       ...(outcome ? { text: outcome.text, result: outcome.result ? storedResult(outcome.result) : undefined } : {}),
       ...(outcome?.result?.receipt?.allowedBy ? { allowedBy: outcome.result.receipt.allowedBy } : {}),
@@ -1938,8 +2268,9 @@ export class AgentLoop {
         text: 'skipped: the run budget is spent; this call was not run. The final partial answer follows from what was already observed.',
       });
     }
-    // The intent record is on disk before anything is dispatched.
-    await this.writer.intent(call.toolCallId, call.toolName, args);
+    // The intent record is on disk before anything is dispatched. A
+    // done summary with an unconfirmed claim is withheld from it too.
+    await this.writer.intent(call.toolCallId, call.toolName, this.#storedInput(call.toolName, args));
     let outcome: CallOutcome;
     if (call.toolName === 'done') {
       outcome = await this.#judgeDone(call, kind, args);

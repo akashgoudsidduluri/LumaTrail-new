@@ -2,6 +2,109 @@
 
 Apache-2.0; see LICENSE and NOTICE.
 
+## .30.2 evaluation fix loop (2026-12-27, build .30.2)
+- P0 principal backfill race: a late `/v1/account` answer for account A
+  can no longer bind account B's token to A's principal (re-read +
+  epoch check inside the data lock; token-email binding required).
+- P0 receipts/evidence are single-use and time-bound: consumed proof
+  and proof minted before the obligation was asked never satisfy a
+  later identical request; settled obligation instances persist so
+  history replay does not re-demand them.
+- P0 page evidence: the confirmation must be in the page evidence
+  text, never the clicked label — "Send"/"Delete account" opening a
+  confirm dialog, or a stale banner, proves nothing. Amount/recipient
+  tokens must match the confirmation.
+- P0 effect classes: pay, transfer, unsubscribe, password change and
+  email sends are obligations; Hindi/Hinglish requests (alert lagao,
+  bhej do, yaad rakho, अलर्ट लगाओ, पासवर्ड बदलो, …) create the same
+  obligations, with Hindi negation/informational guards.
+- P1: verify-release byte-compares every zip entry against the current
+  tree (stale zip fails); What's-new has a 0.30.2 card + upgrade docs;
+  legacy claim/discard scoped to the signed-in account's own email
+  partition and bound to the preview fingerprint; volatile stripping
+  keeps appointment times/durations; sync version poisoning refused
+  (server jump cap + client pull guard); auth rate limits key by
+  client IP behind a trusted proxy (`TRUST_PROXY=1`, set in
+  render.yaml); compaction summary capped at 12k chars and ledger
+  hard-bounded incl. writes; connector/calendar fetches deadline-bound
+  (20s); Notice cards announce via status/alert without duplicate
+  aria-label; watch alarms recreate on sign-in/out; variant identity
+  applies with a selector; watch alerts persist notices before state
+  (crash-safe, at-least-once); active runs stop on principal switch;
+  relay restart epoch lets phone/extension detect reset and re-pair.
+- Regression suite: eval-30-2-fixes (22 cases) + server version-poison
+  checks. Deferred honestly: nth re-resolve count binding, reauth
+  destructiveness audit (see evaluation packet matrix).
+- Gate fixes: watch notice ids include the check run count, so dedupe
+  by id cannot collapse a second blocked alert in the same
+  millisecond; hand-over text tells the model a user-completed step
+  is not a confirmed success without a page confirmation (G-6.11
+  scenario summary made truthful to match).
+
+## .30.2 independent evaluation fixes (2026-12-27, build .30.2)
+- Receipt subjects pipe-escape fields: a watch name/text containing `|`
+  no longer shifts threshold/currency/interval parsing (crafted names
+  cannot forge a threshold). Watch URL identity preserves path/query
+  case. Two watches for the same product with different threshold or
+  interval are two obligations, not one merged. "Book an appointment"
+  is one calendar obligation; "order a smart watch" creates no watch
+  obligation. Regression suite: eval-30-2 (36 cases).
+
+## .30.2 leftover: legacy partition claim/discard (2026-12-27, build .30.2)
+- Email-keyed fact partitions (Settings → Memory) and watch/notice
+  partitions (Settings → Data → Watches) quarantined by .30.2 now have
+  an explicit claim/discard path: exact counts previewed first
+  (partitions, records, duplicates, will-claim, overflow), claim bound
+  to the current principal's view and cap-preflighted — no current
+  fact/watch/notice is evicted, duplicates are skipped, overflow stays
+  quarantined, a pending-principal session cannot claim, and nothing
+  is ever assigned silently. Discard is explicit and confirmed.
+
+## Codex .30.1 review corrective release (2026-12-27, build .30.2)
+- Ownership: every conversation, watch, notice, fact and notification
+  binds to an immutable principal (local device id, or sync server +
+  server account lifetime id — never email). List/search/open/memory/
+  backup/restore/sync filter by owner; unowned legacy data is
+  quarantined for explicit claim/discard, never first-collector
+  assigned. Watch approvals bind owner+generation and recheck at
+  commit/alarm/fetch/notify: a switch mid-card creates zero effects in
+  either account. A deleted account re-registered with the same email
+  inherits nothing; deleting an account purges only its principal.
+- Task truth: structured obligations derive from the request (order,
+  booking, cancel-order, addressed send, calendar, named file, polite
+  watch). Receipts match field by field — exact URL query, threshold
+  vs interval/maxRuns, product/variant, schedule, filename, recipient;
+  negative evidence never proves success; two items need two proofs;
+  a clarification question ends awaiting_user with no success
+  notification. Informational and draft-only requests still succeed.
+- Monitoring: price watches store a variant fingerprint from the
+  first trustworthy sample; a whole-product swap at a stable URL
+  suspends the watch with a product-changed notice and no price
+  alert. Capacity spacing (256 GB vs 256GB) is not a change.
+- Convenience/stability: model setup always probes tool support
+  before tasks; outcomes show one status, receipts and next action;
+  repeated notices collapse; unconfigured Google sign-in is hidden
+  behind Advanced setup. Scenario snapshot/replacement preconditions
+  report their own failure instead of masking it.
+
+## Codex .30 review corrective release (2026-12-27, build .30.1)
+- Outcome truth: requested effects derive from the user's request, not
+  model wording. Watch/file/memory/delete/send obligations need a
+  matching receipt (exact operation, resource, lifetime, content);
+  paraphrase, future promise, other language or generic Done without
+  one ends partial, and rejected claims are not persisted or shown.
+  Informational how-to answers still succeed.
+- Data: legacy-memory import preflights capacity — overflow stays in
+  quarantine, no current fact is evicted. Watches and history bind to
+  workspace; account B does not see account A's watch or conversation.
+- Standalone /compact Stop/Escape interrupts immediately; no summary
+  commits after Stop.
+- Watch variant model-code (X42/X43) and colour must match or abstain;
+  movie/help intent ineligible; schedule reuse applies new interval/
+  lifetime; stage5 alarm gate asserts future alarm + due check.
+- PWA icon-128 generated and verified; sign-in intro shortened,
+  welcome first-task line, memory card says "Will save to".
+
 ## Codex .28 review P0 fixes (2026-12-26, build .30)
 - Memory isolation: long-term facts are partitioned per workspace
   (local-only and each sync server+principal have separate stores).

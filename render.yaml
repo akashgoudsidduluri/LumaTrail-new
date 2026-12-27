@@ -18,6 +18,8 @@ services:
         value: '22'
       - key: DATABASE_URL
         sync: false # Neon connection string (sslmode=require), set in dashboard
+      - key: TRUST_PROXY
+        value: '1' # Render TLS proxy appends X-Forwarded-For; per-client auth rate limits
       - key: REGISTRATION_MODE
         value: restricted
       - key: REGISTRATION_ALLOWLIST

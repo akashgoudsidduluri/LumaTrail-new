@@ -26,6 +26,7 @@ import {
   writeCalendarTokens,
 } from '@src/store/google-calendar';
 import { vaultSession } from '@src/store/vault';
+import { fetchWithTimeout } from '@src/lumatrail/connector-apis';
 import { assertWipeEpoch, currentWipeEpoch } from '@src/store/generation';
 
 export interface CalendarDeps {
@@ -34,7 +35,7 @@ export interface CalendarDeps {
   redirectUri: () => string;
 }
 const realDeps: CalendarDeps = {
-  fetchFn: (...a) => fetch(...a),
+  fetchFn: (input, init) => fetchWithTimeout(input, init),
   launchAuth: url =>
     new Promise((resolve, reject) =>
       chrome.identity.launchWebAuthFlow({ url, interactive: true }, redirect =>

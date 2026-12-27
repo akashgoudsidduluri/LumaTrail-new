@@ -214,7 +214,7 @@ export function mergeLedger(lines: LedgerLine[], maxChars: number, unverified: R
     (l.kind === 'read' || l.kind === 'visit' || l.kind === 'merged') && !(l.toolCallId && unverified.has(l.toolCallId));
   const out = [...lines];
   const counts = new Map<string, { n: number; turn: number }>();
-  for (let i = 0; i < out.length && size(out) > maxChars;) {
+  for (let i = 0; i < out.length && size(out) + counts.size * 56 > maxChars;) {
     const l = out[i];
     if (!mergeable(l)) {
       i++;
@@ -232,7 +232,32 @@ export function mergeLedger(lines: LedgerLine[], maxChars: number, unverified: R
     kind: 'merged',
     text: `tab ${tab}: ${c.n} earlier reads and moves`,
   }));
-  return [...merged, ...out];
+  const result = [...merged, ...out];
+  // Hard bound (.30.2 eval): writes/hand-overs were never merged, so a
+  // long run's ledger grew past maxChars without limit and compaction
+  // stopped compacting. Oldest lines collapse into one count line
+  // (kinds named, newest kept verbatim) until the bound holds.
+  if (size(result) <= maxChars) return result;
+  const dropped = new Map<string, number>();
+  let droppedTurn = 0;
+  while (result.length > 1 && size(result) > maxChars) {
+    // Reads/moves collapse first, then merged counts, then oldest
+    // writes — the bound holds without eating the count line first.
+    let at = result.findIndex(l => l.kind === 'read' || l.kind === 'visit');
+    if (at < 0) at = result.findIndex(l => l.kind === 'merged');
+    if (at < 0) at = 0;
+    const l = result.splice(at, 1)[0];
+    if (l.kind === 'merged') {
+      const n = Number(/^(\d+)/.exec(l.text.split(': ')[1] ?? '')?.[1] ?? 1);
+      dropped.set('read/move', (dropped.get('read/move') ?? 0) + n);
+    } else dropped.set(l.kind, (dropped.get(l.kind) ?? 0) + 1);
+    droppedTurn = Math.max(droppedTurn, l.turn);
+  }
+  const summary = [...dropped].map(([kind, n]) => `${n} ${kind}`).join(', ');
+  return [
+    { turn: droppedTurn, kind: 'merged', text: `earlier steps collapsed to bound the ledger: ${summary}` },
+    ...result,
+  ];
 }
 
 /** The ledger as a note, with "unverified" added from the run record when it is rendered. */
@@ -244,7 +269,9 @@ export function renderLedger(lines: LedgerLine[], unverified: ReadonlySet<string
 }
 
 export function summaryText(summary: string): string {
-  return `${SUMMARY_LINE}\n<agent-notes>\n${summary.replaceAll('</agent-notes>', '')}\n</agent-notes>`;
+  const bounded =
+    summary.length > 12_000 ? `${summary.slice(0, 12_000)}\n[summary truncated at 12000 characters]` : summary;
+  return `${SUMMARY_LINE}\n<agent-notes>\n${bounded.replaceAll('</agent-notes>', '')}\n</agent-notes>`;
 }
 
 /** An `ask_user` call of a reply and its result, as a group of their own. */
@@ -412,6 +439,7 @@ Do not restate the user's task or instructions: their messages are kept word for
  *  minutes with no progress. On deadline the summary is missing (the
  *  ledger still compacts) instead of hanging the run. */
 export const SUMMARY_TIMEOUT_MS = 120_000;
+export const SUMMARY_MAX_CHARS = 12_000;
 
 export async function summarise(
   model: ResolvedModel,
@@ -454,7 +482,13 @@ export async function summarise(
   // error; partial notes are never stored as the summary.
   if (reply.finish === 'aborted' || signal?.aborted) return null;
   const text = reply.error ? '' : reply.text.trim();
-  return text && !text.startsWith(NOTE_LABEL) ? text : null;
+  if (!text || text.startsWith(NOTE_LABEL)) return null;
+  // Hard cap (.30.2 eval): maxOutputTokens is a request, not a bound —
+  // a provider ignoring it stored an unbounded summary that then rode
+  // every later context. Truncation is stated, never silent.
+  return text.length > SUMMARY_MAX_CHARS
+    ? `${text.slice(0, SUMMARY_MAX_CHARS)}\n[summary truncated at ${SUMMARY_MAX_CHARS} characters]`
+    : text;
 }
 
 export interface CompactionResult {

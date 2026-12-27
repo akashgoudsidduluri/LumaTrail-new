@@ -204,8 +204,14 @@ defineScenario({
   covers: 'clicked at the point converted up the frame chain (the click itself is checked under pointer dispatch)',
   async run(ctx) {
     await ctx.open(`${FIXTURE_ORIGIN}/frames-nested.html`);
-    await sleep(500);
-    const r = await inspect(ctx, { ref: refOf(await ctx.call('snapshot'), /button "Grandchild button"/) });
+    // Poll for the grandchild frame to load (.30.2): a fixed sleep
+    // raced frame loading under load and flaked the whole gate.
+    let snap = await ctx.call('snapshot');
+    for (let i = 0; i < 40 && !/Grandchild button/.test(snap.text ?? ''); i++) {
+      await sleep(250);
+      snap = await ctx.call('snapshot');
+    }
+    const r = await inspect(ctx, { ref: refOf(snap, /button "Grandchild button"/) });
     const point = r.ok ? r.point : null;
     return outcome(
       'actionable at a top-level point inside both iframes',

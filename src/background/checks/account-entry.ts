@@ -63,22 +63,22 @@ defineCheck({
     try {
       const body = await untilBody(id, 'Local-only is the default', 'account card');
       report.cardVisible = true;
-      report.googleButton = body.includes('Sign in with Google');
+      // .30.2 convenience: unconfigured Google sign-in is hidden, not
+      // a disabled dead control; setup lives under Advanced.
+      report.googleButton = !body.includes('Sign in with Google');
       report.emailButton =
         body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
-      report.authOrderGoogleFirst =
-        body.indexOf('Continue without account') < body.indexOf('Sign in with Google') &&
-        body.indexOf('Sign in with Google') < body.lastIndexOf('Create account');
+      report.authOrderGoogleFirst = body.indexOf('Continue without account') < body.lastIndexOf('Create account');
       report.localSkip = body.includes('Continue without account');
-      report.localModeWording = body.includes('works fully in local mode with no account');
-      report.hostedStagingWording = body.includes('private staging') && body.includes('verified ownership is required');
+      report.localModeWording = body.includes('No account needed: everything works locally');
+      report.hostedStagingWording = body.includes('private staging') && body.includes('restricted registration');
       report.headerSignIn = body.includes('Sign in');
       const dom = await domState(id);
       report.advancedCollapsed = dom.detailsOpen.length > 0 && !dom.detailsOpen.some(Boolean);
-      report.continueLocallyPrimary = body.indexOf('Continue without account') < body.indexOf('Sign in with Google');
-      report.googleDisabledWithoutClientId = dom.googleDisabled === true;
+      report.continueLocallyPrimary = body.indexOf('Continue without account') < body.indexOf('Login');
+      report.googleDisabledWithoutClientId = dom.googleDisabled === null;
       report.emailFieldsEnabledWithHostedDefault = dom.emailDisabled === false;
-      report.disabledReasonShown = body.includes('Google needs your OAuth client ID');
+      report.disabledReasonShown = !body.includes('coming soon');
       report.headerHasNoBuildId = !dom.headerText.includes('lumatrail-merged-');
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
 

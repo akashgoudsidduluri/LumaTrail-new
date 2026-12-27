@@ -8,7 +8,7 @@ import { listenForSelections } from './selection';
 import { upgradeFromOldVersion } from './upgrade';
 import { setUninstallPage } from './uninstall';
 import { openWhatsNew } from '@src/store/whats-new';
-import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
+import { WHATS_NEW, whatsNewRelease } from '@src/ui/whats-new';
 import {
   CONNECTOR_REQUEST,
   DATA_REQUEST,
@@ -58,8 +58,16 @@ import { handleMemoryRequest } from './memory-request';
 import type { MemoryRequestMessage } from './memory-request';
 import type { VaultRequestMessage } from './vault-request';
 import { currentWipeEpoch } from '@src/store/generation';
+import { principalSwitch } from '@src/store/principal';
 
 export const runManager = new RunManager();
+// Principal switch stops active runs (.30.2 eval): work started under
+// one account/local space never continues under another.
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const change = changes['lt.sync.v1'];
+  if (change && principalSwitch(change.oldValue, change.newValue)) runManager.stopAllForIdentityChange();
+});
 listenForPanels(runManager);
 listenForSelections(runManager);
 // The watchdog alarm only wakes the worker; starting it is what restores an unfinished run.
@@ -69,8 +77,8 @@ chrome.runtime.onInstalled.addListener(details => {
   if (details.reason === 'update') {
     console.info(`[install] updated from ${details.previousVersion}`);
     // A release with highlights shows its card once in the side panel.
-    const release = releaseOf(chrome.runtime.getManifest().version);
-    if (WHATS_NEW[release] && releaseOf(details.previousVersion ?? '') !== release) {
+    const release = whatsNewRelease(chrome.runtime.getManifest().version);
+    if (WHATS_NEW[release] && whatsNewRelease(details.previousVersion ?? '') !== release) {
       void openWhatsNew(release).catch(error => console.error('[install] what is new failed', error));
     }
   }

@@ -21,6 +21,7 @@ import {
   GITHUB_SCOPES,
   GMAIL_SCOPE,
   driveListUrl,
+  fetchWithTimeout,
   driveReadUrl,
   formatDrive,
   formatDriveRead,
@@ -54,7 +55,7 @@ export interface ConnectorDeps {
   redirectUri: () => string;
 }
 const real: ConnectorDeps = {
-  fetchFn: (...a) => fetch(...a),
+  fetchFn: (input, init) => fetchWithTimeout(input, init),
   launchAuth: url =>
     new Promise((res, rej) =>
       chrome.identity.launchWebAuthFlow({ url, interactive: true }, x =>

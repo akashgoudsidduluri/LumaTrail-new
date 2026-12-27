@@ -122,7 +122,7 @@ export function describeTarget(ctx: ToolContext, record: RefRecord): string {
 export async function resolveTarget(
   ctx: ToolContext,
   target: Target,
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; reresolve?: boolean } = {},
 ): Promise<ResolvedTarget> {
   const tab = ctx.tab();
   let record: RefRecord;
@@ -148,7 +148,15 @@ export async function resolveTarget(
     // (volatile-stripped) label + same nth among matches, unique, from a
     // fresh observation the session is shown; anything else fails
     // closed. All of this is before dispatch — nothing was sent.
-    if (via !== 'ref' || !(error instanceof LayerError) || !['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code))
+    // Value entry never re-resolves (.30.2 LT-stale-ref): typing into a
+    // replacement field the agent never saw is exactly the stale-ref
+    // hazard. Click-like actions may re-resolve a re-rendered control.
+    if (
+      options.reresolve === false ||
+      via !== 'ref' ||
+      !(error instanceof LayerError) ||
+      !['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code)
+    )
       throw error;
     let lastError: unknown = error;
     for (let attempt = 0; attempt < 3; attempt++) {

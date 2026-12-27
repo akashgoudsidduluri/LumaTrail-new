@@ -69,7 +69,15 @@ defineScenario({
           return {
             toolCalls: [{ name: 'click', input: { target: { ref: refIn(text, /button "Pay now"/) } }, id: 'p' }],
           };
-        return { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'Paid by you.' }, id: 'd' }] };
+        return {
+          toolCalls: [
+            {
+              name: 'done',
+              input: { outcome: 'success', summary: 'You completed the hand-over step; no confirmation was shown.' },
+              id: 'd',
+            },
+          ],
+        };
       },
       { session: { decideWrite: policy('auto', new Map()) }, loop: { host } },
     );

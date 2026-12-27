@@ -29,6 +29,8 @@ export interface NotifyInput {
   url?: string;
   conversationId?: string;
   optionsSection?: string;
+  /** Owning principal (.30.2); default: current principal at commit. */
+  owner?: string;
 }
 
 export async function notifyUnified(input: NotifyInput): Promise<{ id: string; desktop: boolean; deduped: boolean }> {
@@ -120,9 +122,11 @@ export async function notifyWatchNotice(
   watch: WatchRecipe,
   notice: WatchNotice,
   epoch?: number,
+  owner?: string,
 ): Promise<{ ok: boolean; reason?: string }> {
   const result = await notifyUnified({
     epoch,
+    owner,
     id: notice.id,
     kind: 'watch',
     title: notice.title,

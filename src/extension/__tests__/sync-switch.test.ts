@@ -59,7 +59,11 @@ async function fakeFetch(url: string, init: RequestInit = {}): Promise<Response>
   const respond = (): Response => {
     if (url.endsWith('/v1/register') || url.endsWith('/v1/login')) {
       const body = JSON.parse(String(init.body)) as { email: string };
-      return Response.json({ token: tokenFor(body.email), email: body.email });
+      return Response.json({
+        token: tokenFor(body.email),
+        email: body.email,
+        principalId: `acct-${body.email.split('@')[0]}-12345678`,
+      });
     }
     if (url.endsWith('/v1/logout')) return Response.json({});
     const m = url.match(/\/v1\/blobs\/(\w+)$/);

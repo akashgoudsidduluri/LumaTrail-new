@@ -658,127 +658,132 @@ async function armFocusedGuard(
 
 export async function set(ctx: ToolContext, args: SetArgs): Promise<ToolOutcome> {
   assertNoModal(ctx);
-  return withTarget(ctx, args.target, async target => {
-    const state = await stateOf(ctx, target);
-    const role = target.record.print.role;
-    const toggle =
-      TOGGLE_ROLES.has(role) || state.type === 'checkbox' || state.type === 'radio' || state.checked !== null;
-    if (toggle && state.tag !== 'select') {
-      const wanted =
-        typeof args.value === 'boolean'
-          ? args.value
-          : args.value === 'true'
-            ? true
-            : args.value === 'false'
-              ? false
-              : null;
-      if (wanted === null) throw new LayerError('INVALID_ARGUMENT', `${target.description} takes true or false`);
-      // Enter on a toggle is not how a form is sent here: refused before anything, whatever the toggle's state.
-      if (args.submit) {
-        throw new LayerError(
-          'INVALID_ARGUMENT',
-          `submit is not supported on ${target.description}. Set the toggle, then activate the form's submit control.`,
-        );
-      }
-      if (state.checked === wanted) return toggleAlready(ctx, target, wanted, args);
-      if (!wanted && (state.type === 'radio' || role === 'radio')) {
-        throw new LayerError(
-          'NOT_INTERACTABLE',
-          `${target.description} is a radio button; it is unchecked by checking another one`,
-        );
-      }
-      const gated = await gateOn(ctx, target, 'set', 'activate', args.intent, {
-        pointer: true,
-        budgetMs: args.timeoutMs,
-      });
-      return withReleased(
-        ctx,
-        target,
-        gated.target,
-        () => setToggle(ctx, gated.target, wanted, args, gated.gate),
-        gated.gate,
-      );
-    }
-    if (state.tag === 'select') {
-      const values = Array.isArray(args.value) ? args.value : [String(args.value)];
-      const gated = await gateOn(
-        ctx,
-        target,
-        'set',
-        args.submit ? 'enter' : 'none',
-        args.intent,
-        {
-          pointer: false,
-          budgetMs: args.timeoutMs,
-        },
-        true,
-      );
-      return withReleased(
-        ctx,
-        target,
-        gated.target,
-        () => setSelect(ctx, gated.target, values, args, gated.gate),
-        gated.gate,
-      );
-    }
-    if (typeof args.value !== 'string')
-      throw new LayerError('INVALID_ARGUMENT', `${target.description} takes a text value`);
-    const value = args.value;
-    if (state.tag === 'input' && NATIVE_VALUE_TYPES.has(state.type)) {
-      // Enter in a colour field opens its picker instead of submitting: refused before the user is asked.
-      if (args.submit && state.type === 'color') {
-        throw new LayerError(
-          'INVALID_ARGUMENT',
-          `submit is not supported on ${target.description}: Enter opens a colour field's picker. Set the value, then activate the form's submit control.`,
-        );
-      }
-      const gated = await gateOn(
-        ctx,
-        target,
-        'set',
-        args.submit ? 'enter' : 'none',
-        args.intent,
-        {
-          pointer: false,
-          budgetMs: args.timeoutMs,
-        },
-        true,
-      );
-      return withReleased(
-        ctx,
-        target,
-        gated.target,
-        () => setNative(ctx, gated.target, value, args, gated.gate),
-        gated.gate,
-      );
-    }
-    if (state.editable || state.contentEditable || state.tag === 'input' || state.tag === 'textarea') {
-      const gated = await gateOn(
-        ctx,
-        target,
-        'set',
-        args.submit ? 'enter' : 'none',
-        args.intent,
-        {
+  return withTarget(
+    ctx,
+    args.target,
+    async target => {
+      const state = await stateOf(ctx, target);
+      const role = target.record.print.role;
+      const toggle =
+        TOGGLE_ROLES.has(role) || state.type === 'checkbox' || state.type === 'radio' || state.checked !== null;
+      if (toggle && state.tag !== 'select') {
+        const wanted =
+          typeof args.value === 'boolean'
+            ? args.value
+            : args.value === 'true'
+              ? true
+              : args.value === 'false'
+                ? false
+                : null;
+        if (wanted === null) throw new LayerError('INVALID_ARGUMENT', `${target.description} takes true or false`);
+        // Enter on a toggle is not how a form is sent here: refused before anything, whatever the toggle's state.
+        if (args.submit) {
+          throw new LayerError(
+            'INVALID_ARGUMENT',
+            `submit is not supported on ${target.description}. Set the toggle, then activate the form's submit control.`,
+          );
+        }
+        if (state.checked === wanted) return toggleAlready(ctx, target, wanted, args);
+        if (!wanted && (state.type === 'radio' || role === 'radio')) {
+          throw new LayerError(
+            'NOT_INTERACTABLE',
+            `${target.description} is a radio button; it is unchecked by checking another one`,
+          );
+        }
+        const gated = await gateOn(ctx, target, 'set', 'activate', args.intent, {
           pointer: true,
-          editable: true,
           budgetMs: args.timeoutMs,
-        },
-        true,
+        });
+        return withReleased(
+          ctx,
+          target,
+          gated.target,
+          () => setToggle(ctx, gated.target, wanted, args, gated.gate),
+          gated.gate,
+        );
+      }
+      if (state.tag === 'select') {
+        const values = Array.isArray(args.value) ? args.value : [String(args.value)];
+        const gated = await gateOn(
+          ctx,
+          target,
+          'set',
+          args.submit ? 'enter' : 'none',
+          args.intent,
+          {
+            pointer: false,
+            budgetMs: args.timeoutMs,
+          },
+          true,
+        );
+        return withReleased(
+          ctx,
+          target,
+          gated.target,
+          () => setSelect(ctx, gated.target, values, args, gated.gate),
+          gated.gate,
+        );
+      }
+      if (typeof args.value !== 'string')
+        throw new LayerError('INVALID_ARGUMENT', `${target.description} takes a text value`);
+      const value = args.value;
+      if (state.tag === 'input' && NATIVE_VALUE_TYPES.has(state.type)) {
+        // Enter in a colour field opens its picker instead of submitting: refused before the user is asked.
+        if (args.submit && state.type === 'color') {
+          throw new LayerError(
+            'INVALID_ARGUMENT',
+            `submit is not supported on ${target.description}: Enter opens a colour field's picker. Set the value, then activate the form's submit control.`,
+          );
+        }
+        const gated = await gateOn(
+          ctx,
+          target,
+          'set',
+          args.submit ? 'enter' : 'none',
+          args.intent,
+          {
+            pointer: false,
+            budgetMs: args.timeoutMs,
+          },
+          true,
+        );
+        return withReleased(
+          ctx,
+          target,
+          gated.target,
+          () => setNative(ctx, gated.target, value, args, gated.gate),
+          gated.gate,
+        );
+      }
+      if (state.editable || state.contentEditable || state.tag === 'input' || state.tag === 'textarea') {
+        const gated = await gateOn(
+          ctx,
+          target,
+          'set',
+          args.submit ? 'enter' : 'none',
+          args.intent,
+          {
+            pointer: true,
+            editable: true,
+            budgetMs: args.timeoutMs,
+          },
+          true,
+        );
+        return withReleased(
+          ctx,
+          target,
+          gated.target,
+          () => setText(ctx, gated.target, value, args, gated.gate),
+          gated.gate,
+        );
+      }
+      throw new LayerError(
+        'NOT_INTERACTABLE',
+        `${target.description} is not a field, toggle or select that set can change`,
       );
-      return withReleased(
-        ctx,
-        target,
-        gated.target,
-        () => setText(ctx, gated.target, value, args, gated.gate),
-        gated.gate,
-      );
-    }
-    throw new LayerError(
-      'NOT_INTERACTABLE',
-      `${target.description} is not a field, toggle or select that set can change`,
-    );
-  });
+    },
+    { reresolve: false },
+  );
 }
 
 export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcome> {
@@ -909,7 +914,7 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
     }
     return withPageState(ctx, args.observe, { receipt });
   };
-  return args.target ? withTarget(ctx, args.target, run) : run(null);
+  return args.target ? withTarget(ctx, args.target, run, { reresolve: false }) : run(null);
 }
 
 /**
@@ -1059,7 +1064,7 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
     };
     return withPageState(ctx, args.observe, { receipt });
   };
-  return args.target ? withTarget(ctx, args.target, run) : run(null);
+  return args.target ? withTarget(ctx, args.target, run, { reresolve: false }) : run(null);
 }
 
 export { MASK };

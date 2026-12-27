@@ -1,5 +1,6 @@
 // Verifies release artifacts: manifests, permissions, no source maps / analytics / bundled keys.
 import { readFile, readdir, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
@@ -75,9 +76,11 @@ for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip'
     );
     check(list.includes('CHANGES.md'), `${zip}: CHANGES.md included`);
   } catch (e) {
+    // .30.2: archives are mandatory — a missing zip is a failed
+    // release check, never a skip.
     if (e.code === 'ENOENT' || /No such file/.test(String(e.stderr ?? e)))
-      console.log('skip -', zip, 'not packaged yet');
-    else throw e;
+      throw new Error(`${zip}: archive missing — run package before verify:release`);
+    throw e;
   }
 }
 // .29 SBOM/notices: inventory matches package.json, MIT/ISC texts present,
@@ -100,4 +103,101 @@ check(
   notices.includes('09ffdf47e53b1f2b35ccc815fbc83c56f266965f') && notices.includes('modified derivative'),
   'notices: Nanobrowser Apache provenance + modified-file notice',
 );
+// .30.1 P1-6: every icon the Reader PWA manifest references must exist in
+// the tree at its declared size — icon-128.png was in the packet but the
+// generator never produced it, so a fresh checkout shipped a broken PWA.
+const pwa = JSON.parse(await readFile(join(root, 'apps/reader-pwa/manifest.webmanifest'), 'utf8'));
+for (const icon of pwa.icons ?? []) {
+  const file = await readFile(join(root, 'apps/reader-pwa', icon.src)).catch(() => null);
+  check(!!file, `reader-pwa: manifest icon ${icon.src} exists`);
+  if (file && icon.type === 'image/png' && /^\d+x\d+$/.test(icon.sizes ?? '')) {
+    const [w, h] = icon.sizes.split('x').map(Number);
+    check(
+      file.readUInt32BE(16) === w && file.readUInt32BE(20) === h,
+      `reader-pwa: ${icon.src} is ${icon.sizes} (IHDR ${file.readUInt32BE(16)}x${file.readUInt32BE(20)})`,
+    );
+  }
+}
+
+// Stale-zip guard (.30.2 eval): existence + entry names proved nothing
+// about freshness — a zip packaged before the last build passed. Every
+// entry must byte-match the tree it claims to package, and no entry
+// may be missing or extra.
+async function expectedTree(dir, { stripTestPanel = false } = {}) {
+  const out = new Map();
+  for (const f of await walk(join(root, dir))) {
+    const rel = f.slice(join(root, dir).length + 1);
+    if (rel.endsWith('.map')) continue;
+    if (stripTestPanel && (rel === 'testpanel.html' || /^(chunks|assets)\/testpanel-/.test(rel))) continue;
+    out.set(rel, f);
+  }
+  for (const f of ['LICENSE', 'NOTICE', 'CHANGES.md', 'THIRD-PARTY-NOTICES.md', 'sbom.json']) out.set(f, join(root, f));
+  return out;
+}
+async function checkZipFresh(zip, expected) {
+  const listing = execFileSync(
+    'python3',
+    [
+      '-c',
+      'import zipfile,hashlib,sys; z=zipfile.ZipFile(sys.argv[1]); [print(hashlib.sha256(z.read(n)).hexdigest(), n) for n in z.namelist()]',
+      join(root, zip),
+    ],
+    { encoding: 'utf8' },
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+  const inZip = new Map(listing.map(line => [line.slice(65), line.slice(0, 64)]));
+  check(inZip.size === expected.size, `${zip}: entry count matches packaged tree (${inZip.size}/${expected.size})`);
+  for (const [rel, abs] of expected) {
+    const want = createHash('sha256')
+      .update(await readFile(abs))
+      .digest('hex');
+    check(inZip.get(rel) === want, `${zip}: ${rel} byte-identical to current tree (not stale)`);
+  }
+  for (const rel of inZip.keys()) check(expected.has(rel), `${zip}: no extra entry ${rel}`);
+}
+await checkZipFresh('release/lumatrail-agent.zip', await expectedTree('dist', { stripTestPanel: true }));
+await checkZipFresh('release/lumatrail-reader.zip', await expectedTree('dist-reader'));
+{
+  const listed = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter(Boolean);
+  const icons = [
+    'public/icon-16.png',
+    'public/icon-32.png',
+    'public/icon-48.png',
+    'public/icon-128.png',
+    'public/brand/wave.png',
+    'public/brand/panel-wave.png',
+    'reader/icons/icon16.png',
+    'reader/icons/icon32.png',
+    'reader/icons/icon48.png',
+    'reader/icons/icon128.png',
+  ];
+  const expected = new Map();
+  for (const rel of [...new Set([...listed, ...icons])]) {
+    try {
+      if ((await stat(join(root, rel))).isFile()) expected.set(rel, join(root, rel));
+    } catch {
+      // listed but deleted in worktree: package.mjs skips it too
+    }
+  }
+  await checkZipFresh('release/lumatrail-source.zip', expected);
+  const sourcePkg = JSON.parse(
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import zipfile,sys; print(zipfile.ZipFile(sys.argv[1]).read("package.json").decode())',
+        join(root, 'release/lumatrail-source.zip'),
+      ],
+      { encoding: 'utf8' },
+    ),
+  );
+  check(sourcePkg.version === pkg.version, `source zip package version matches (${sourcePkg.version})`);
+}
+
 console.log('verify-release: all checks passed');

@@ -70,6 +70,14 @@ defineScenario({
   async run(ctx) {
     const tabId = await ctx.open(`${FIXTURE_ORIGIN}/large-table.html`);
     const snap = await ctx.call('snapshot');
+    // Explicit success check (.30.2): a failed snapshot must report its
+    // own error, not throw reading notices off missing data.
+    if (!snap.ok || !snap.data)
+      return outcome(
+        'outline within 30,000 characters with a cut notice',
+        `snapshot failed: ${snap.error?.code ?? 'no data'} ${snap.error?.message ?? snap.text ?? ''}`.slice(0, 500),
+        false,
+      );
     const data = snap.data as SnapshotData;
     const text = snap.page?.snapshot ?? '';
     const printed = [...text.matchAll(/\[(\w+)\]/g)].map(m => m[1]);

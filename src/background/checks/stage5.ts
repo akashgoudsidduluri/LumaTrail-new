@@ -27,12 +27,21 @@ defineCheck({
     report.validRecipe = valid.ok;
     report.unboundedRefused = !validateWatchInput({ ...input, intervalMinutes: 1 }).ok;
     if (!valid.ok) throw new Error(JSON.stringify(report));
-    const watch = newWatch(valid.input, Date.now(), 'stage5-watch');
+    // Alarm assertion (.30.1 P1-4): a watch due *now* gets a one-shot alarm
+    // at now, which Chrome may fire and clear before it is read back — the
+    // old check raced delivery and failed red. Schedule the first check in
+    // the future and assert that future alarm; the due check itself is
+    // exercised directly below (runWatchCheck), separately from delivery.
+    const watch = { ...newWatch(valid.input, Date.now(), 'stage5-watch'), nextRunAt: Date.now() + 10 * 60_000 };
     await upsertWatch(watch);
     await syncWatchAlarms();
-    report.alarmCreated = !!(await chrome.alarms.get(watchAlarmName(watch.id)));
+    const alarm = await chrome.alarms.get(watchAlarmName(watch.id));
+    report.alarmCreated = !!alarm;
+    report.alarmScheduledFuture =
+      !!alarm && alarm.scheduledTime > Date.now() && Math.abs(alarm.scheduledTime - watch.nextRunAt) < 60_000;
 
     const noTrigger = await runWatchCheck(watch.id);
+    report.dueCheckRuns = noTrigger?.runs === 1;
     report.noTriggerAt949 =
       noTrigger?.state === 'active' && noTrigger.lastStatus === 'ok' && noTrigger.lastValue === 'INR 949';
 
@@ -62,11 +71,21 @@ defineCheck({
     report.expiredNoRun = expiredResult?.state === 'expired' && expiredResult.runs === 0;
 
     // Restart persistence: stored recipes + alarm re-sync from storage alone.
-    const active = { ...watch, id: 'stage5-active', state: 'active' as const, runs: 0, history: [] };
+    // Future due time again, so the recreated alarm cannot fire-and-clear
+    // before the read-back (same race as alarmCreated above).
+    const active = {
+      ...watch,
+      id: 'stage5-active',
+      state: 'active' as const,
+      runs: 0,
+      history: [],
+      nextRunAt: Date.now() + 10 * 60_000,
+    };
     await upsertWatch(active);
     await chrome.alarms.clear(watchAlarmName(active.id));
     const afterSync = await syncWatchAlarms();
-    report.restartSyncRecreatesAlarm = !!(await chrome.alarms.get(watchAlarmName(active.id)));
+    const recreated = await chrome.alarms.get(watchAlarmName(active.id));
+    report.restartSyncRecreatesAlarm = !!recreated && recreated.scheduledTime > Date.now();
     report.persistedInStorage = afterSync.length === 4 && (await listWatches()).length === 4;
 
     await eraseAllWatches();

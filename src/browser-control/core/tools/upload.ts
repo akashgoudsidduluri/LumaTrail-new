@@ -81,7 +81,7 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
   let input: Input;
   let gate: GateResult;
   if (args.target) {
-    let resolved = await resolveTarget(ctx, args.target);
+    let resolved = await resolveTarget(ctx, args.target, { reresolve: false });
     const check = async (t: ResolvedTarget) => {
       const facts = await tab.probe!.call<FileInputFacts>(t.frame, t.objectId, 'fileInputFacts');
       if (!facts.isFileInput) {

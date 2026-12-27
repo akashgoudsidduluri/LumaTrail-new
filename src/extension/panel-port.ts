@@ -5,6 +5,56 @@ import type { PanelCommand, PanelEvent } from '@src/ui/protocol';
 import type { PanelConnection, RunManager } from './run-manager';
 import { observeCommand } from './analytics';
 
+/**
+ * Commands that must not wait behind queued work (.30 P1-1): an answer to a
+ * card (a queued command may be waiting for that very card), and Stop /
+ * revoke-consent. A standalone `/compact` is awaited by the queue, so a
+ * queued Stop reached the abort controller only after the summary had
+ * already committed — Stop looked live and changed nothing. Interrupts run
+ * at once; the in-flight command sees its abort signal and writes nothing.
+ */
+const INTERRUPTS = new Set<PanelCommand['type']>(['answer', 'stop', 'revoke-consent']);
+
+/**
+ * Queued-but-not-started commands a Stop cancels for its conversation: a
+ * `/compact` that has not begun must not start after the user stopped it,
+ * and Continue/Resume must not relaunch a run the user just stopped. A
+ * queued `send` is kept — it is the user's message, typed before Stop, and
+ * dropping it would lose their words; it runs once the stopped work unwinds.
+ */
+const CANCELLED_BY_STOP = new Set<PanelCommand['type']>(['compact', 'continue', 'resume']);
+
+/**
+ * One panel's command queue: commands run in order, so a send that follows
+ * a subscribe sees its result, except interrupts, which jump the queue.
+ * Exported for tests; `run` must not reject (the caller logs and reports).
+ */
+export function createPanelQueue(run: (command: PanelCommand) => Promise<void>): (command: PanelCommand) => void {
+  let queue: Promise<void> = Promise.resolve();
+  const waiting: Array<{ command: PanelCommand; cancelled: boolean }> = [];
+  return command => {
+    if (INTERRUPTS.has(command.type)) {
+      if (command.type === 'stop' || command.type === 'revoke-consent') {
+        for (const entry of waiting)
+          if (
+            CANCELLED_BY_STOP.has(entry.command.type) &&
+            'conversationId' in entry.command &&
+            entry.command.conversationId === command.conversationId
+          )
+            entry.cancelled = true;
+      }
+      void run(command);
+      return;
+    }
+    const entry = { command, cancelled: false };
+    waiting.push(entry);
+    queue = queue.then(async () => {
+      waiting.splice(waiting.indexOf(entry), 1);
+      if (!entry.cancelled) await run(command);
+    });
+  };
+}
+
 export function listenForPanels(manager: RunManager): void {
   const panelUrl = chrome.runtime.getURL('/sidepanel.html');
   chrome.runtime.onConnect.addListener(port => {
@@ -37,17 +87,10 @@ export function listenForPanels(manager: RunManager): void {
           conversationId: connection.conversationId,
         });
       });
-    // Commands are handled in order, so a send that follows a subscribe sees its result. An answer to a card is not
-    // queued: a command can be waiting for that very card (sharing a tab another conversation holds), and the card
-    // it answers is already open.
-    let queue = Promise.resolve();
+    const enqueue = createPanelQueue(run);
     port.onMessage.addListener((command: PanelCommand) => {
       observeCommand(command);
-      if (command.type === 'answer') {
-        void run(command);
-        return;
-      }
-      queue = queue.then(() => run(command));
+      enqueue(command);
     });
   });
 }

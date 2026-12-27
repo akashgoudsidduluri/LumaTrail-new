@@ -300,6 +300,15 @@ const got = await call('GET', '/v1/blobs/memory', null, token);
 check('pull ciphertext', got.json.ciphertext === 'Y2lwaGVydGV4dC1jaXBoZXJ0ZXh0LTAxMjM0NTY3ODk=');
 const tomb = { ...env, version: 2, ciphertext: '', salt: '', iv: '', tombstone: true };
 check('tombstone v2', (await call('PUT', '/v1/blobs/memory', tomb, token)).status === 200);
+// Version poisoning (.30.2 eval): a tombstone at 2^31-1 must not pin cursors.
+check(
+  'version poison jump refused',
+  (await call('PUT', '/v1/blobs/memory', { ...tomb, version: 2147483647 }, token)).status === 400,
+);
+check(
+  'honest next version still accepted',
+  (await call('PUT', '/v1/blobs/memory', { ...tomb, version: 3 }, token)).status === 200,
+);
 const list = await call('GET', '/v1/blobs', null, token);
 check('list metadata', list.json.blobs?.[0]?.tombstone === true);
 check(

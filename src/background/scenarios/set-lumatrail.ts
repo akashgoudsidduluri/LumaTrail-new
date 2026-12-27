@@ -49,13 +49,30 @@ defineScenario({
     const tabId = await ctx.open(CONTROLS);
     const snap = await ctx.call('snapshot');
     const products = refOf(snap, /searchbox "Search products"/);
-    await ctx.call('click', { target: { ref: refOf(snap, /button "Replace product field"/) } });
+    // Observed replacement precondition (.30.2): tag the old node, click
+    // Replace, and verify the click succeeded AND the DOM node actually
+    // changed before judging the stale ref (expando tag: cloneNode
+    // copies attributes but not expandos) — otherwise a no-op click
+    // and a stale-ref dispatch are indistinguishable.
+    await evaluate(tabId, undefined, `document.querySelector('#products').__ltOldNode = 1`);
+    const replace = await ctx.call('click', { target: { ref: refOf(snap, /button "Replace product field"/) } });
+    const replaced = await evaluate<boolean>(
+      tabId,
+      undefined,
+      `!!document.querySelector('#products') && !document.querySelector('#products').__ltOldNode`,
+    );
+    if (!replace.ok || !replaced)
+      return outcome(
+        'old ref rejected, new field empty',
+        `precondition failed: replace click ok=${replace.ok} (${replace.error?.code ?? ''}), node replaced=${replaced}`,
+        false,
+      );
     const stale = await ctx.call('set', { target: { ref: products }, value: 'lamp' });
     const value = await evaluate<string>(tabId, undefined, `document.querySelector('#products').value`);
     const ok = !stale.ok && value === '';
     return outcome(
       'old ref rejected, new field empty',
-      `${stale.error?.code ?? 'ok'} delivered=${stale.error?.delivered}; new field=${JSON.stringify(value)}`,
+      `replaced=true; ${stale.error?.code ?? 'ok'} delivered=${stale.error?.delivered}; new field=${JSON.stringify(value)}`,
       ok,
     );
   },

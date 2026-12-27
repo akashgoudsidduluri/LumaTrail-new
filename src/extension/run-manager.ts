@@ -105,6 +105,8 @@ import {
 import type { WatchCondition, WatchConditionKind, WatchExtract, WatchRecipe } from '@src/lumatrail/watch';
 import { listWatches } from '@src/store/watches';
 import {
+  assertWatchBinding,
+  captureWatchBinding,
   checkWatchManually,
   runWatchCheck,
   serializedWatchMutation,
@@ -290,14 +292,59 @@ export class RunManager {
    * Stop: the run aborts; queued messages go back to the composer rather than being sent. It is also how the user takes
    * the page back: there is no Take over, and a message afterwards carries the task on.
    */
-  #stop(conversationId: string): void {
+  #stop(conversationId: string, returnQueued = true): void {
     // Stop is also a revoke: nothing more may be sent to the model.
     this.#consents.get(conversationId)?.revoke();
     this.#runs.get(conversationId)?.controller.abort();
     this.#compactions.get(conversationId)?.abort();
     this.broker.withdrawAll(conversationId);
     const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
-    this.#emitQueue(conversationId, returned);
+    // Identity change must not hand A's queued words to B's composer.
+    this.#emitQueue(conversationId, returnQueued ? returned : undefined);
+  }
+
+  /** Principal switch (.30.2 eval): active runs stop — a run started
+   *  under A must not keep reading/writing memory, watches or chats
+   *  after B signs in. Queued messages return to their composers. */
+  stopAllForIdentityChange(): number {
+    const ids = [
+      ...new Set([
+        ...this.#runs.keys(),
+        ...this.#compactions.keys(),
+        ...[...this.connections].map(c => c.conversationId).filter((id): id is string => !!id),
+        ...this.#queues.keys(),
+      ]),
+    ];
+    for (const id of ids) this.#stop(id, false);
+    // No prior-principal surface survives in an already-open panel:
+    // prompts/cards, queued/returned words, selections, consent state
+    // and the panel's chat/history/tabs all invalidate together. The
+    // stored A records stay partitioned for A's return; B sees empty.
+    this.#queues.clear();
+    this.#returned.clear();
+    this.#selections.clear();
+    this.#consents.clear();
+    this.#consentSessions.clear();
+    this.#conversationGrants.clear();
+    this.#connectorGrantAccounts.clear();
+    for (const connection of this.connections) {
+      connection.unsubscribe?.();
+      connection.unsubscribe = undefined;
+      connection.conversationId = null;
+      this.journal.direct(null, connection.sink, { type: 'principal_changed' });
+      this.journal.direct(null, connection.sink, { type: 'bound', conversationId: null });
+      this.journal.direct(null, connection.sink, {
+        type: 'snapshot',
+        conversation: null,
+        entries: [],
+        status: 'idle',
+        queue: [],
+        prompts: [],
+      });
+      this.journal.direct(null, connection.sink, { type: 'history', items: [] });
+      this.journal.direct(null, connection.sink, { type: 'tabs', tabs: [] });
+    }
+    return ids.length;
   }
 
   #conversationOfSessionTab(tabId: number): string | null {
@@ -1387,6 +1434,7 @@ export class RunManager {
               text: `watch · "${watch.name}" is already ${watch.state}; nothing paused.`,
               isError: watch.state !== 'paused',
             };
+          const watchBinding = await captureWatchBinding();
           const answer = await this.broker.open<'approve' | 'decline'>(
             conversationId,
             'watch-confirm',
@@ -1411,6 +1459,14 @@ export class RunManager {
               text: `watch · the user declined; "${watch.name}" was not ${args.action === 'delete' ? 'deleted' : 'paused'}.`,
               isError: true,
             };
+          try {
+            await assertWatchBinding(watchBinding, 'Watch approval');
+          } catch {
+            return {
+              text: `watch · the account changed while the approval card was open, so "${watch.name}" was not ${args.action === 'delete' ? 'deleted' : 'paused'} in either account. Ask again under the current account.`,
+              isError: true,
+            };
+          }
           if (args.action === 'delete') {
             const { noticesRemoved } = await deleteWatchAndNotices(watch.id);
             return {
@@ -1426,7 +1482,7 @@ export class RunManager {
               target.nextRunAt = undefined;
             }
             return { watches: current, result: target };
-          });
+          }, watchBinding);
           return { text: `watch · "${watch.name}" is now ${paused?.state ?? 'paused'}.`, isError: false };
         }
         if (args.action === 'check') {
@@ -1462,6 +1518,11 @@ export class RunManager {
           const resumed = await serializedWatchMutation(current => {
             const target = current.find(w => w.id === watch.id);
             if (target && target.state === 'paused') {
+              if (target.pauseReason === 'product-changed') {
+                target.variantFingerprint = undefined;
+                target.baselineProduct = undefined;
+                target.wasTrue = undefined;
+              }
               target.state = 'active';
               target.pauseReason = undefined;
               target.consecutiveFailures = 0;
@@ -1527,6 +1588,9 @@ export class RunManager {
         };
       if (!existing && (await listWatches()).length >= WATCH_MAX_COUNT)
         return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
+      // Bind approval to owner+generation at card open (.30.2): a
+      // switch while deciding creates zero watches in either account.
+      const watchBinding = await captureWatchBinding();
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'watch-confirm',
@@ -1548,7 +1612,18 @@ export class RunManager {
       );
       if (answer !== 'approve')
         return { text: `watch · the user declined; no watch was ${existing ? 'updated' : 'created'}.`, isError: true };
+      try {
+        await assertWatchBinding(watchBinding, 'Watch approval');
+      } catch {
+        return {
+          text: `watch · the account changed while the approval card was open, so no watch was ${existing ? 'updated' : 'created'} in either account. Ask again under the current account.`,
+          isError: true,
+        };
+      }
       const now = Date.now();
+      // Set inside the mutation when a create reuses an existing recipe.
+      let reused = false;
+      let scheduleChanged = false;
       const saved = await serializedWatchMutation(current => {
         if (existing) {
           const target = current.find(w => w.id === existing!.id);
@@ -1576,6 +1651,8 @@ export class RunManager {
                   baselineHash: undefined,
                   baselineList: undefined,
                   baselineCurrency: undefined,
+                  variantFingerprint: undefined,
+                  baselineProduct: undefined,
                   consecutiveFailures: 0,
                   consecutiveBlocked: 0,
                 }
@@ -1586,17 +1663,56 @@ export class RunManager {
         // Idempotent create (.30): a retry of the same watch (same URL,
         // name and condition) returns the existing recipe instead of a
         // duplicate — safe retry after a scheduling failure or restart.
+        // Schedule reuse (.30.1 P1-4): the approved card showed an interval
+        // and lifetime, so a reuse that silently kept the old schedule
+        // would ignore what the user just approved. Apply the approved
+        // schedule to the existing recipe (no duplicate, no ignored
+        // change); an expired/exhausted recipe is not reused at all.
         const duplicate = current.find(
           w =>
             w.url === valid.input.url &&
             w.name === valid.input.name &&
-            JSON.stringify(w.condition) === JSON.stringify(valid.input.condition),
+            JSON.stringify(w.condition) === JSON.stringify(valid.input.condition) &&
+            w.state !== 'expired' &&
+            w.state !== 'exhausted' &&
+            // Stored state can lag the clock; never resurrect by schedule.
+            w.expiresAt > now,
         );
-        if (duplicate) return { result: duplicate };
+        if (duplicate) {
+          reused = true;
+          const remainingDays = Math.max(1, Math.ceil((duplicate.expiresAt - now) / 86_400_000));
+          const intervalChanged = duplicate.intervalMinutes !== valid.input.intervalMinutes;
+          scheduleChanged =
+            intervalChanged ||
+            duplicate.maxRuns !== valid.input.maxRuns ||
+            duplicate.windowHours !== valid.input.windowHours ||
+            duplicate.extract !== valid.input.extract ||
+            duplicate.selector !== valid.input.selector ||
+            remainingDays !== valid.input.lifetimeDays;
+          if (scheduleChanged) {
+            Object.assign(duplicate, {
+              intervalMinutes: valid.input.intervalMinutes,
+              maxRuns: valid.input.maxRuns,
+              windowHours: valid.input.windowHours,
+              extract: valid.input.extract,
+              selector: valid.input.selector,
+              // Only a changed lifetime moves the expiry; an identical
+              // retry must not extend the watch by the elapsed minutes.
+              ...(remainingDays !== valid.input.lifetimeDays
+                ? { expiresAt: now + valid.input.lifetimeDays * 86_400_000 }
+                : {}),
+              // A new interval takes effect from a check now, not from
+              // whenever the old schedule happened to be due.
+              ...(intervalChanged && duplicate.state === 'active' ? { nextRunAt: now } : {}),
+            });
+            return { watches: current, result: duplicate };
+          }
+          return { result: duplicate };
+        }
         if (current.length >= WATCH_MAX_COUNT) return { result: undefined };
         const watch = newWatch(valid.input, now);
         return { watches: [...current, watch], result: watch };
-      });
+      }, watchBinding);
       if (!saved)
         return { text: `error WATCH_LIMIT\nAlready ${WATCH_MAX_COUNT} watches; delete one first.`, isError: true };
       // Re-read after alarm sync: scheduling may have failed, and no
@@ -1613,12 +1729,19 @@ export class RunManager {
       const hasSample = fresh.runs > 0 || fresh.history.length > 0;
       // First check right after approval, without blocking the chat reply.
       if (fresh.state === 'active' && !hasSample) void runWatchCheck(fresh.id).catch(() => undefined);
+      const verb = existing
+        ? 'updated'
+        : reused
+          ? scheduleChanged
+            ? 'already existed; its schedule was updated to the approved one (no duplicate created)'
+            : 'already existed with this exact schedule (no duplicate created)'
+          : 'created';
       return {
         text:
-          `watch · ${existing ? 'updated' : 'created'} and ${fresh.state}: ${describe(fresh)}. ` +
+          `watch · ${verb} and ${fresh.state}: ${describe(fresh)}. ` +
           (hasSample
             ? 'A check has already run. '
-            : 'Created, first check pending — no sample yet, so do not claim a price/result was seen. ') +
+            : 'First check pending — no sample yet, so do not claim a price/result was seen. ') +
           'Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.',
         isError: false,
       };
@@ -1888,19 +2011,35 @@ export class RunManager {
       run.loop?.requestCompaction();
       return;
     }
-    const conversation = await getConversation(conversationId);
-    if (!conversation) return;
+    // One standalone compaction per conversation, registered synchronously
+    // (.30.1 P1-1): Stop jumps the panel queue, so the abort controller must
+    // exist before the first await — otherwise a Stop pressed while this
+    // command was still starting found nothing to abort and the summary
+    // committed anyway. A second /compact while one runs is a no-op, never
+    // a second summary racing the first.
+    if (this.#compactions.has(conversationId)) return;
     const controller = new AbortController();
     this.#compactions.set(conversationId, controller);
     this.emit(conversationId, { type: 'compacting', active: true });
-    await this.#notice(conversationId, 'Compacting earlier steps… press Stop to cancel.', 'info');
     try {
+      const conversation = await getConversation(conversationId);
+      if (!conversation) return;
+      if (controller.signal.aborted) {
+        await this.#notice(conversationId, 'Compaction stopped. Nothing was changed.', 'info');
+        return;
+      }
+      await this.#notice(conversationId, 'Compacting earlier steps… press Stop to cancel.', 'info');
       const model = await resolveModel(await livePair(conversationId));
       const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
       // A standalone compaction sends a summary request, so it needs the
       // same explicit decision as a run, before anything is released.
       const consent = this.#consentSession(conversationId, model, controller.signal);
       const grant = await consent.ask(consent.proposal(['prior-history']), { requirePresent: true });
+      // Stop while the consent card was open: nothing is sent, nothing commits.
+      if (controller.signal.aborted) {
+        await this.#notice(conversationId, 'Compaction stopped. Nothing was changed.', 'info');
+        return;
+      }
       if (!grant) {
         await this.#notice(conversationId, 'Compaction was not approved, so nothing was sent.', 'info');
         return;
@@ -2079,6 +2218,11 @@ export class RunManager {
     let loopRef: AgentLoop | undefined;
     const done = (async () => {
       const conversation = (await getConversation(conversationId))!;
+      // Obligations, receipts, page evidence and unresolved outcomes
+      // carry across runs in this conversation (.30.2): a follow-up
+      // ("check that watch now", "continue") must neither erase an
+      // unproved obligation nor re-demand a proved one.
+      const previous = restore ?? (await getRun(conversationId).catch(() => undefined));
       const now = new Date().toISOString();
       const record: RunRecord = {
         conversationId,
@@ -2091,8 +2235,11 @@ export class RunManager {
         turns: 0,
         usage: ZERO_USAGE,
         debt: restore?.debt ?? [],
-        unresolved: restore?.unresolved ?? [],
-        receipts: restore?.receipts ?? [],
+        unresolved: previous?.unresolved ?? [],
+        receipts: previous?.receipts ?? [],
+        obligations: previous?.obligations ?? [],
+        pageEvidence: previous?.pageEvidence ?? [],
+        settledObligations: previous?.settledObligations ?? [],
         checkpoints: [],
         guards: restore?.guards ?? EMPTY_GUARDS,
         tabs: conversation.tabs,
@@ -2233,14 +2380,15 @@ export class RunManager {
           onModelUsage: fallback.onModelUsage,
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal, model.ref),
-          restore: restore
-            ? {
-                debt: restore.debt as DebtEntry[],
-                guards: restore.guards,
-                unresolved: restore.unresolved ?? [],
-                receipts: restore.receipts ?? [],
-              }
-            : undefined,
+          restore: {
+            debt: (restore?.debt ?? []) as DebtEntry[],
+            guards: restore?.guards ?? EMPTY_GUARDS,
+            unresolved: previous?.unresolved ?? [],
+            receipts: previous?.receipts ?? [],
+            obligations: (previous?.obligations ?? []) as never,
+            pageEvidence: previous?.pageEvidence ?? [],
+            settledObligations: previous?.settledObligations ?? [],
+          },
           takeSteering: () => {
             const queue = this.#queues.get(conversationId)?.splice(0) ?? [];
             if (queue.length) this.#emitQueue(conversationId);
@@ -2258,6 +2406,9 @@ export class RunManager {
         record.debt = loop.debt;
         record.unresolved = loop.unresolved;
         record.receipts = loop.receipts;
+        record.obligations = loop.obligations;
+        record.pageEvidence = loop.pageEvidence;
+        record.settledObligations = loop.settledObligations;
         record.checkpoints = loop.checkpoints;
         record.guards = loop.guards.state;
         if (end.status === 'failed' && end.reason) await this.#notice(conversationId, end.reason, 'error');
@@ -2266,7 +2417,7 @@ export class RunManager {
           await new RunWriter(conversationId, runId).appNote(STOPPED_NOTE);
         }
         await this.#setStatus(record, end.status, end.reason);
-        if (end.status !== 'stopped' && !(await this.#inView(conversationId))) {
+        if (end.status !== 'stopped' && end.status !== 'awaiting_user' && !(await this.#inView(conversationId))) {
           await notifyFinished(
             conversationId,
             end.outcome === 'success',

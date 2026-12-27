@@ -78,3 +78,4 @@ import './account-entry';
 import './chat-watch';
 import './watch-failures';
 import './two-tab-memory-consent';
+import './stale-panel-principal';

@@ -679,11 +679,21 @@ const tokenHash = t => createHash('sha256').update(t).digest('hex');
 const deviceLabel = v => (typeof v === 'string' ? v.slice(0, 80) : '');
 const normalizeEmail = v => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 254;
-const ipHashOf = req =>
-  createHash('sha256')
-    .update(String(req.socket?.remoteAddress ?? ''))
-    .digest('hex')
-    .slice(0, 32);
+// Rate-limit identity: behind a TLS proxy (Render/Fly) remoteAddress is
+// the proxy, so every user would share one auth bucket. TRUST_PROXY=1
+// (set only when a trusted proxy that appends X-Forwarded-For fronts
+// this server and direct access is blocked) keys buckets by the first
+// forwarded address instead. Default off: XFF is spoofable direct.
+const clientIpOf = req => {
+  if (process.env.TRUST_PROXY === '1') {
+    const xff = String(req.headers?.['x-forwarded-for'] ?? '')
+      .split(',')[0]
+      .trim();
+    if (/^[0-9a-fA-F:.]{3,45}$/.test(xff)) return xff;
+  }
+  return String(req.socket?.remoteAddress ?? '');
+};
+const ipHashOf = req => createHash('sha256').update(clientIpOf(req)).digest('hex').slice(0, 32);
 
 // Auth rate limiting: token bucket per IP+route+email. In-memory is
 // correct for one instance; multi-instance deploys move this to Redis
@@ -726,7 +736,10 @@ async function issueSession(accountId, label, method = 'password', req = null) {
     userAgent: String(req?.headers?.['user-agent'] ?? '').slice(0, 200),
   };
   await store.createSession(s);
-  return { token, sessionId: s.id, expiresInDays: SESSION_DAYS };
+  // principalId (.30.2): the immutable account-lifetime id. Clients
+  // partition local data by it, never by email, so a deleted and
+  // re-registered same-email account inherits nothing.
+  return { token, sessionId: s.id, expiresInDays: SESSION_DAYS, principalId: accountId };
 }
 
 async function auth(req) {
@@ -1458,6 +1471,7 @@ export const server = createServer(async (req, res) => {
       const q = await store.getQuarantine(accountId);
       return json(res, 200, {
         email: me?.email,
+        principalId: accountId,
         emailVerified: !!me?.emailVerified,
         quarantine: q
           ? {
@@ -1507,6 +1521,11 @@ export const server = createServer(async (req, res) => {
         const ifMatch = Number(req.headers['if-match'] ?? NaN);
         if (existing && body.version <= existing.version)
           return json(res, 409, { error: 'version conflict', currentVersion: existing.version });
+        // Version poisoning: one push advances one version; a jump of
+        // more than 100k (e.g. a tombstone at 2^31-1 from a stolen
+        // session) would pin every device's cursor forever.
+        if (body.version > (existing?.version ?? 0) + 100_000)
+          return json(res, 400, { error: 'version too far ahead', currentVersion: existing?.version ?? 0 });
         if (existing && Number.isFinite(ifMatch) && ifMatch !== existing.version)
           return json(res, 409, { error: 'version conflict', currentVersion: existing.version });
         const written = await store.putBlob(accountId, body, session.sessionId);

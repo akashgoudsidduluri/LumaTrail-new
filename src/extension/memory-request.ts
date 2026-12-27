@@ -12,12 +12,14 @@ import {
   memoryEdit,
   memoryErase,
   memoryEraseAll,
+  memoryClaimLegacyPartitions,
   memoryDiscardLegacy,
+  memoryDiscardLegacyPartitions,
   memoryExport,
   memoryImportLegacy,
   memorySnapshot,
 } from '@src/store/long-term-memory';
-import { getSyncConfig, memoryWorkspaceFor } from '@src/store/sync';
+import { currentPrincipal } from '@src/store/principal';
 
 export interface MemoryRequestMessage {
   op?: string;
@@ -27,19 +29,24 @@ export interface MemoryRequestMessage {
   expectedVersion?: number;
   text?: string;
   scope?: string;
+  legacyFingerprint?: string;
 }
 
-/** Workspace identity facts belong to: sync owner, or local-only. */
+/** Workspace identity facts belong to: the current principal (.30.2). */
 export async function memoryWorkspace(): Promise<string> {
   // Fail closed: if the sync config cannot be read, do not guess
   // local-only — that could show local facts under an account (or the
   // reverse). The caller surfaces the error and nothing is read/written.
-  return memoryWorkspaceFor(await getSyncConfig());
+  return currentPrincipal();
 }
 
 export async function handleMemoryRequest(message: MemoryRequestMessage): Promise<Record<string, unknown>> {
   const workspace = await memoryWorkspace();
-  const binding = { generation: message.generation, workspace: message.workspace };
+  const binding = {
+    generation: message.generation,
+    workspace: message.workspace,
+    legacyFingerprint: message.legacyFingerprint,
+  };
   switch (message.op) {
     case 'list':
       return { ok: true, ...(await memorySnapshot(workspace)) };
@@ -73,6 +80,12 @@ export async function handleMemoryRequest(message: MemoryRequestMessage): Promis
       return { ok: true, ...(await memoryImportLegacy(binding, workspace)) };
     case 'discard-legacy':
       return { ok: true, ...(await memoryDiscardLegacy(binding, workspace)) };
+    // .30.2 leftover: email-keyed partitions, bound to this view's
+    // generation + current principal; counts preview rides the snapshot.
+    case 'claim-legacy-partitions':
+      return { ok: true, ...(await memoryClaimLegacyPartitions(binding, workspace)) };
+    case 'discard-legacy-partitions':
+      return { ok: true, ...(await memoryDiscardLegacyPartitions(binding, workspace)) };
     default:
       throw new Error('unknown memory request');
   }

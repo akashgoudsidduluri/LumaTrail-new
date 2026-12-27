@@ -38,6 +38,9 @@ Steps below are the reproducible deploy recipe.
    - `SMTP_HOST/PORT/USER/PASS/FROM` (optional) — enables magic link /
      forgot password. Nonlocal SMTP must do STARTTLS or implicit TLS
      (`SMTP_SECURE=1`); plaintext is refused.
+   - `TRUST_PROXY=1` — Render fronts the service with a TLS proxy, so
+     without this every user's auth rate-limit bucket is the shared
+     proxy IP. Set it only behind such a trusted proxy.
    - Never set `ALLOW_TEST_ENDPOINTS` or `MAGIC_LINK_DEBUG_RETURN_TOKEN`
      in production.
 3. Deploy, then check `GET /health` (storage=postgres,

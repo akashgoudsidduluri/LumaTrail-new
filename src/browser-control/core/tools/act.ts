@@ -24,8 +24,9 @@ export async function withTarget<T>(
   ctx: ToolContext,
   target: Target,
   fn: (t: ResolvedTarget) => Promise<T>,
+  options: { reresolve?: boolean } = {},
 ): Promise<T> {
-  const resolved = await resolveTarget(ctx, target);
+  const resolved = await resolveTarget(ctx, target, options);
   if (ctx.signal?.aborted) {
     await ctx.tab().probe?.release(resolved.frame, resolved.objectId);
     checkCancelled(ctx);

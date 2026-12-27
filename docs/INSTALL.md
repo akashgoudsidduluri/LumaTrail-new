@@ -29,3 +29,14 @@ Serve only the two kit fixtures, never the project directory:
 cd fixtures/lumatrail && python3 -m http.server 8765 --bind 127.0.0.1
 # visit http://127.0.0.1:8765/fixture.html and /controls.html in the clean profile
 ```
+
+## Upgrading to 0.30.2
+Chats, watches, notices and memory facts are separated per account
+(immutable account id, never email). Data from earlier email-keyed
+partitions is held aside, not shown to any account: sign in as that
+same account, then claim or discard it in Settings → Memory / Settings
+→ Data → Watches, where exact counts are previewed first. Only that
+account's own partition can be claimed; other accounts' held data
+stays held until they sign in. A sync server too old to return an
+account id is refused at sign-in — update the server first. Active
+runs stop when the signed-in account changes.
