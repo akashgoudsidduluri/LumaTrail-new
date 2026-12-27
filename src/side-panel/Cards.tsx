@@ -432,6 +432,15 @@ function ConsentCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
   );
 }
 
+/** Human name for the workspace a memory fact will land in (.30.1): never the raw `sync:<server>|<email>` key. */
+function memoryWorkspaceLabel(raw: unknown): string {
+  const workspace = plain(raw);
+  if (!workspace || workspace === 'local-only' || workspace.startsWith('local-only'))
+    return 'this device only (not signed in)';
+  const sync = /^sync:[^|]*\|(.+)$/.exec(workspace);
+  return sync ? `${sync[1]}’s memory` : workspace;
+}
+
 function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
   return (
@@ -441,7 +450,8 @@ function MemoryProposalCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a
       <Line muted>
         {t('card.memory.meta', { scope: plain(d.scope), source: plain(d.source), expires: plain(d.expiresAt) })}
       </Line>
-      {d.workspace ? <Line muted>Saved to: {plain(d.workspace)}</Line> : null}
+      {/* Bound at card open: approving after an account switch stores nothing. */}
+      <Line muted>Will save to: {memoryWorkspaceLabel(d.workspace)}</Line>
       <Line muted>{t('card.memory.body')}</Line>
       <Buttons>
         <button type="button" className={primary} onClick={() => answer('approve')}>

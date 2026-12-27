@@ -8,14 +8,14 @@ import { whatsNewStorage } from '@src/store/whats-new';
 import { useStorage } from '@src/ui/hooks';
 import { t } from '@src/ui/i18n';
 import { allGranted, requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
-import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
+import { WHATS_NEW, whatsNewRelease } from '@src/ui/whats-new';
 
 const NO_CHATS: OldChat[] = [];
 
 /** The release whose card shows now, or null. */
 export function useWhatsNew(): string | null {
   const state = useStorage(whatsNewStorage, null);
-  const release = releaseOf(chrome.runtime.getManifest().version);
+  const release = whatsNewRelease(chrome.runtime.getManifest().version);
   return state && !state.dismissed && state.version === release && WHATS_NEW[release] ? release : null;
 }
 

@@ -18,6 +18,7 @@ import {
   validateSyncServerUrl,
 } from '@src/lumatrail/sync-config';
 import type { AuthMethodsLike } from '@src/lumatrail/sync-config';
+import { principalSwitch, SYNC_CONFIG_KEY } from '@src/store/principal';
 
 const DISMISSED_KEY = 'lumatrail-account-card-dismissed';
 
@@ -51,9 +52,11 @@ async function fetchStatus(): Promise<SyncStatus | null> {
  *  header flips immediately after sign-in/out anywhere. */
 export function useAccountStatus(): [SyncStatus, () => Promise<void>] {
   const [status, setStatus] = useState<SyncStatus>({ ok: false });
+  const seq = useRef(0);
   const refresh = useCallback(async () => {
+    const mine = ++seq.current;
     const r = await fetchStatus();
-    if (r) setStatus(r);
+    if (r && mine === seq.current) setStatus(r);
   }, []);
   useEffect(() => {
     void refresh();
@@ -62,9 +65,19 @@ export function useAccountStatus(): [SyncStatus, () => Promise<void>] {
     };
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', onVisible);
+    const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      const change = changes[SYNC_CONFIG_KEY];
+      if (area === 'local' && change && principalSwitch(change.oldValue, change.newValue)) {
+        seq.current++; // an in-flight A status must not land after B
+        setStatus({ ok: false });
+        void refresh();
+      }
+    };
+    chrome.storage?.onChanged?.addListener(onStorage);
     return () => {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisible);
+      chrome.storage?.onChanged?.removeListener(onStorage);
     };
   }, [refresh]);
   return [status, refresh];
@@ -98,10 +111,12 @@ export function AccountCard({
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const seeded = useRef(false);
+  const statusSeq = useRef(0);
 
   const refreshStatus = useCallback(async () => {
+    const mine = ++statusSeq.current;
     const r = await fetchStatus();
-    if (!r) return;
+    if (!r || mine !== statusSeq.current) return;
     setStatus(r);
     if (!seeded.current) {
       seeded.current = true;
@@ -290,11 +305,9 @@ export function AccountCard({
       className="mx-3 mb-2 rounded-2xl border border-nb-border/60 bg-nb-surface p-3 text-left shadow-sm">
       <h2 className="text-sm font-medium text-nb-fg">Local-only is the default — sync is optional</h2>
       <p className="mt-1 text-xs text-nb-muted">
-        LumaTrail works fully in local mode with no account, and local-only is the clear default. Sign in only for
-        end-to-end-encrypted sync — the server stores encrypted blobs plus account metadata (email, sessions, audit).
-        The default server is private staging: registration is restricted (allowlist), verified ownership is required
-        before uploads, and Google/magic-link sign-in may be unavailable there — check sign-in methods under Advanced
-        before relying on sync. Self-hosting setup is under Advanced (docs/SYNC.md).
+        No account needed: everything works locally on this device. Sign in only if you want end-to-end-encrypted sync
+        between devices. The default server is private staging with restricted registration — server and self-hosting
+        details are under Advanced below.
       </p>
       <div className="mt-2 flex flex-col gap-2">
         <button
@@ -303,29 +316,32 @@ export function AccountCard({
           onClick={skip}>
           Continue without account
         </button>
-        <button
-          type="button"
-          disabled={busy || !gate.enabled}
-          aria-disabled={busy || !gate.enabled}
-          className={`rounded-full px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent ${gate.enabled ? 'bg-nb-accent text-white' : 'cursor-not-allowed bg-nb-border/50 text-nb-muted opacity-60'}`}
-          onClick={() => {
-            // FIRST synchronous call in the click handler: Chrome only
-            // accepts the permission request while the click lasts.
-            const perm = requestOptionalPermissions(['identity']);
-            void (async () => {
-              if (!(await perm)) {
-                setNote('Identity permission was not granted; Google sign-in needs it.');
-                return;
-              }
-              await act('Google sign-in', 'google-login', {
-                serverUrl: urlCheck.ok ? urlCheck.url : serverUrl,
-                clientId,
-              });
-            })();
-          }}>
-          {gate.enabled ? 'Sign in with Google' : 'Sign in with Google — coming soon (OAuth not configured)'}
-        </button>
-        {!gate.enabled ? <p className="text-xs text-nb-muted">{gate.reason}</p> : null}
+        {gate.enabled ? (
+          <>
+            <button
+              type="button"
+              disabled={busy || !gate.enabled}
+              aria-disabled={busy || !gate.enabled}
+              className={`rounded-full px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent ${gate.enabled ? 'bg-nb-accent text-white' : 'cursor-not-allowed bg-nb-border/50 text-nb-muted opacity-60'}`}
+              onClick={() => {
+                // FIRST synchronous call in the click handler: Chrome only
+                // accepts the permission request while the click lasts.
+                const perm = requestOptionalPermissions(['identity']);
+                void (async () => {
+                  if (!(await perm)) {
+                    setNote('Identity permission was not granted; Google sign-in needs it.');
+                    return;
+                  }
+                  await act('Google sign-in', 'google-login', {
+                    serverUrl: urlCheck.ok ? urlCheck.url : serverUrl,
+                    clientId,
+                  });
+                })();
+              }}>
+              Sign in with Google
+            </button>
+          </>
+        ) : null}
         <input
           aria-label="Account email"
           disabled={busy || !urlCheck.ok}

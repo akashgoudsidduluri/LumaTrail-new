@@ -532,5 +532,8 @@
   "card.consent.accountUnknown": "account not verified — unlock the vault and reconnect if this persists",
   "whatsNew.v030.memory": "Memory facts are separated per account; earlier facts are held aside until you import them.",
   "whatsNew.v030.receipts": "A canceled watch can no longer be reported as created; finished steps carry receipts.",
-  "whatsNew.v030.consent": "Connector consent now names the connected account it covers."
+  "whatsNew.v030.consent": "Connector consent now names the connected account it covers.",
+  "whatsNew.v0302.accounts": "Chats, watches and memory are separated per account; signing in as someone else shows none of yours.",
+  "whatsNew.v0302.legacy": "Older account data held aside can be claimed or discarded in Settings, with counts shown first.",
+  "whatsNew.v0302.truth": "A task is only reported done when a matching receipt or page confirmation proves it."
 }

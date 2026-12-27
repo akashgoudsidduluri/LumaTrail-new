@@ -309,6 +309,9 @@ function parseHistory(data: Record<string, unknown>): HistoryData {
       bad('conversation record failed schema validation');
     return {
       id: raw.id,
+      // Owning principal (.30.2) travels with the record; absent/invalid
+      // means legacy and the applying side quarantines it.
+      ...(typeof raw.owner === 'string' && raw.owner.length <= 600 ? { owner: raw.owner } : {}),
       title: raw.title,
       ...(raw.titleByUser === true ? { titleByUser: true } : {}),
       createdAt: raw.createdAt,

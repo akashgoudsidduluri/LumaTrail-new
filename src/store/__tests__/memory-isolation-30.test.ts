@@ -16,7 +16,7 @@ import {
   addMemoryFact,
 } from '../long-term-memory';
 import { bumpIdentityEpoch } from '../generation';
-import { collectCategory, applyCategory, memoryWorkspaceForOwner } from '../sync';
+import { collectCategory, applyCategory, memoryWorkspaceForOwner, setSyncConfig } from '../sync';
 // .30 P0-1 (Codex .28): account B must never list/export account A's facts.
 
 const store = new Map<string, unknown>();
@@ -42,8 +42,8 @@ beforeEach(() => {
   });
 });
 
-const A = 'sync:https://sync.example|a@example.test';
-const B = 'sync:https://sync.example|b@example.test';
+const A = 'sync:https://sync.example|acct:acct-a-12345678';
+const B = 'sync:https://sync.example|acct:acct-b-12345678';
 const fact = (text: string, id: string) =>
   newMemoryFact({ text, source: 'user-entered', scope: 'global', ttlMs: 86400000 }, { id });
 
@@ -118,15 +118,33 @@ describe('legacy quarantine + lifecycle (.30 P0-1)', () => {
   });
 
   it('sync collect/apply bind to the owner workspace', async () => {
-    const wsA = memoryWorkspaceForOwner('https://sync.example', 'a@example.test');
-    const wsB = memoryWorkspaceForOwner('https://sync.example', 'b@example.test');
+    const wsA = memoryWorkspaceForOwner('https://sync.example', 'a@example.test', 'acct-a-12345678');
+    const wsB = memoryWorkspaceForOwner('https://sync.example', 'b@example.test', 'acct-b-12345678');
     expect(wsA).toBe(A);
     await memoryAdd(await memorySnapshot(wsA), wsA, fact('sync A fact', 's1'));
+    const signIn = (email: string) =>
+      setSyncConfig({
+        serverUrl: 'https://sync.example',
+        email,
+        token: 'token-0123456789abcdef',
+        tokenServerUrl: 'https://sync.example',
+        tokenEmail: email,
+        principalId: email.startsWith('a@') ? 'acct-a-12345678' : 'acct-b-12345678',
+        tokenPrincipalId: email.startsWith('a@') ? 'acct-a-12345678' : 'acct-b-12345678',
+      });
+    await signIn('b@example.test');
     const collectedB = await collectCategory('memory', wsB);
     expect(collectedB?.plaintext).not.toContain('sync A fact');
+    // Stale workspace (captured under A, now B) fails closed (.30.1).
+    await expect(collectCategory('memory', wsA)).rejects.toThrow(/changed since/);
+    await expect(applyCategory('memory', JSON.stringify([fact('stale A fact', 's3')]), wsA)).rejects.toThrow(
+      /changed since/,
+    );
+    await signIn('a@example.test');
     const collectedA = await collectCategory('memory', wsA);
     expect(collectedA?.plaintext).toContain('sync A fact');
     // Restore into B writes only B's store.
+    await signIn('b@example.test');
     await applyCategory('memory', JSON.stringify([fact('restored for B', 's2')]), wsB);
     expect((await memorySnapshot(wsB)).facts.map(f => f.text)).toEqual(['restored for B']);
     expect((await memorySnapshot(wsA)).facts.map(f => f.text)).toEqual(['sync A fact']);

@@ -81,6 +81,8 @@ function updateRow(entries: DisplayEntry[], messageId: string, row: ToolRow): Di
 
 export function reduce(state: PanelState, event: PanelEvent): PanelState {
   switch (event.type) {
+    case 'principal_changed':
+      return { ...INITIAL, loaded: true };
     case 'bound':
       return event.conversationId === state.conversationId
         ? state

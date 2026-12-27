@@ -106,6 +106,11 @@ export function createRelay(opts = {}) {
   const pushStatus = pushStatusFromConfig(opts.push);
   const subscriptions = []; // push subscriptions, only when push is configured
   const pairCreated = Date.now();
+  // Restart epoch (.30.2 eval): state is in-memory, so a restart
+  // invalidates tokens and resets seq. Clients compare epoch and
+  // re-pair/reset instead of polling forever with a dead token or a
+  // `since` ahead of the new seq and silently missing every event.
+  const epoch = crypto.randomBytes(8).toString('hex');
   let phoneHash = null,
     extHash = null,
     tokenExp = 0,
@@ -180,7 +185,15 @@ export function createRelay(opts = {}) {
     const u = new URL(req.url, 'http://x');
     try {
       if (req.method === 'GET' && u.pathname === '/healthz')
-        return send(res, 200, { ok: true, mode, tls: !!tls, behindTlsProxy, push: pushStatus, paired: !!phoneHash });
+        return send(res, 200, {
+          ok: true,
+          mode,
+          tls: !!tls,
+          behindTlsProxy,
+          push: pushStatus,
+          paired: !!phoneHash,
+          epoch,
+        });
       if (req.method === 'GET' && u.pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html', 'x-content-type-options': 'nosniff' });
         return res.end(PAGE);
@@ -209,7 +222,7 @@ export function createRelay(opts = {}) {
         extHash = sha(extToken);
         tokenExp = Date.now() + TOKEN_TTL;
         log('paired');
-        return send(res, 200, { phoneToken, extToken, expiresAt: tokenExp });
+        return send(res, 200, { phoneToken, extToken, expiresAt: tokenExp, epoch });
       }
       if (req.method === 'POST' && u.pathname === '/api/revoke') {
         if (!authed(req, phoneHash) && !authed(req, extHash)) return send(res, 401, { error: 'unauthorized' });
@@ -266,7 +279,7 @@ export function createRelay(opts = {}) {
         // Ack-based delivery (.25 J): poll does NOT drain. Commands stay
         // queued until the extension acks them, so a worker restart or
         // dropped response redelivers instead of losing the command.
-        return send(res, 200, { commands: queue.slice(0, 20) });
+        return send(res, 200, { commands: queue.slice(0, 20), epoch });
       }
       if (req.method === 'POST' && u.pathname === '/api/ext/ack') {
         if (!authed(req, extHash)) return send(res, 401, { error: 'unauthorized' });
@@ -303,7 +316,7 @@ export function createRelay(opts = {}) {
           await wait('phone', 20000);
           out = events.filter(e => e.seq > since);
         }
-        return send(res, 200, { events: out, seq });
+        return send(res, 200, { events: out, seq, epoch });
       }
       if (req.method === 'GET' && u.pathname === '/api/audit') {
         if (!authed(req, extHash)) return send(res, 401, { error: 'unauthorized' });
@@ -322,6 +335,7 @@ export function createRelay(opts = {}) {
     queue,
     events,
     mode,
+    epoch,
     tls: !!tls,
     pushStatus,
     notifyPush,
@@ -343,7 +357,7 @@ async function pair(){const r=await fetch('/api/pair',{method:'POST',headers:{'c
 async function send(){const text=$('text').value;$('text').value='';log('You: '+text);await fetch('/api/chat',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify({type:'chat',id:crypto.randomUUID(),text})})}
 async function stop(){await fetch('/api/chat',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:JSON.stringify({type:'stop',id:crypto.randomUUID()})});log('Stop sent')}
 async function revoke(){await fetch('/api/revoke',{method:'POST',headers:{authorization:'Bearer '+tok}});localStorage.removeItem('lt-relay-token');location.reload()}
-async function poll(){while(tok){try{const r=await fetch('/api/events?since='+since,{headers:{authorization:'Bearer '+tok}});const j=await r.json();for(const e of j.events||[]){since=e.seq;log(e.type+': '+(e.text||e.detail||e.status||''))}}catch(e){await new Promise(r=>setTimeout(r,2000))}}}
+let ep=null;async function poll(){while(tok){try{const r=await fetch('/api/events?since='+since,{headers:{authorization:'Bearer '+tok}});if(r.status===401){localStorage.removeItem('lt-relay-token');tok=null;log('Relay restarted or token revoked — pair again.');document.getElementById('pair').hidden=false;document.getElementById('chat').hidden=true;return}const j=await r.json();if(ep&&j.epoch&&j.epoch!==ep){since=0;log('Relay restarted — events reset.')}ep=j.epoch||ep;for(const e of j.events||[]){since=e.seq;log(e.type+': '+(e.text||e.detail||e.status||''))}}catch(e){await new Promise(r=>setTimeout(r,2000))}}}
 </script>`;
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

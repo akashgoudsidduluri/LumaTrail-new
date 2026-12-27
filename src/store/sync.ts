@@ -10,6 +10,16 @@
 // account after a failed switch. Legacy configs with a token but no
 // binding are treated as unbound and the token is dropped (sign in
 // again) rather than trusted.
+//
+// .30.2 (Codex .30.1 P0): history is principal-scoped. Each
+// conversation record carries its immutable owning principal
+// (server+account id, or the device-local principal id — never email):
+// collect only ever includes the current principal's conversations,
+// legacy unowned conversations are quarantined for explicit claim
+// (never assigned to the first collector), apply holds back another
+// principal's records and quarantines legacy ones, and memory/history
+// collect+apply refuse a stale principal (captured under A, executed
+// after a switch to B) instead of crossing accounts.
 import {
   decodeBase64Strict,
   parseCategoryPlaintext,
@@ -26,6 +36,14 @@ import { listMemoryFacts, LOCAL_ONLY_WORKSPACE, writeMemoryFacts } from './long-
 import { settingsStorage, mergeSettings } from './settings';
 import { readVaultRecord, writeVaultRecord } from './vault';
 import { bumpIdentityEpoch } from './generation';
+import {
+  isLocalPrincipal,
+  isPrincipal,
+  ownerVisibleTo,
+  QUARANTINE_OWNER,
+  syncPrincipal,
+  validPrincipalId,
+} from './principal';
 
 export interface SyncConfig {
   serverUrl: string;
@@ -35,6 +53,10 @@ export interface SyncConfig {
   tokenServerUrl: string;
   /** Account email the token was issued for; '' when signed out. */
   tokenEmail: string;
+  /** Immutable server account id (.30.2); '' until issued/backfilled. */
+  principalId: string;
+  /** Account id the token was issued for; '' when signed out. */
+  tokenPrincipalId: string;
   deviceId: string;
   googleClientId: string;
   categories: Record<SyncCategory, boolean>;
@@ -53,15 +75,87 @@ export interface SyncConfig {
 export const syncOwnerKey = (serverUrl: string, email: string): string =>
   serverUrl && email ? `${serverUrl}|${email}` : '';
 
-/** Memory workspace (.30 P0-1) for a sync owner: facts partition by server+principal. */
-export const memoryWorkspaceForOwner = (serverUrl: string, email: string): string => {
-  const owner = syncOwnerKey(serverUrl, email);
-  return owner ? `sync:${owner}` : LOCAL_ONLY_WORKSPACE;
-};
+/**
+ * Workspace/principal for a sync account (.30.2): server + immutable
+ * account id, never email. The third argument is the account id; the
+ * email only proves the binding. Without an account id the workspace
+ * is the pending-principal partition, which reaches no legacy data.
+ */
+export const memoryWorkspaceForOwner = (serverUrl: string, _email: string, accountId = ''): string =>
+  serverUrl && validPrincipalId(accountId)
+    ? syncPrincipal(serverUrl, accountId)
+    : serverUrl
+      ? `sync:${serverUrl}|pending-principal`
+      : LOCAL_ONLY_WORKSPACE;
 
-/** Memory workspace for a config: the token-bound account, else local-only. */
-export function memoryWorkspaceFor(config: Pick<SyncConfig, 'token' | 'tokenServerUrl' | 'tokenEmail'>): string {
-  return config.token ? memoryWorkspaceForOwner(config.tokenServerUrl, config.tokenEmail) : LOCAL_ONLY_WORKSPACE;
+/** Memory workspace for a config: the token-bound principal, else local-only. */
+export function memoryWorkspaceFor(
+  config: Pick<SyncConfig, 'token' | 'tokenServerUrl' | 'tokenEmail' | 'principalId' | 'tokenPrincipalId'>,
+): string {
+  if (!config.token) return LOCAL_ONLY_WORKSPACE;
+  const accountId =
+    validPrincipalId(config.tokenPrincipalId) && config.principalId === config.tokenPrincipalId
+      ? config.tokenPrincipalId
+      : '';
+  return memoryWorkspaceForOwner(config.tokenServerUrl, config.tokenEmail, accountId);
+}
+
+/**
+ * Fail closed on a stale workspace (.30.1 P1-3): memory/history work
+ * captured under account A must not collect or apply after a switch to
+ * B (or sign-out), even if an upstream epoch check was missed.
+ */
+async function assertWorkspaceCurrent(workspace: string, what: string): Promise<void> {
+  const current = memoryWorkspaceFor(await getSyncConfig());
+  const same = workspace === current || (isLocalPrincipal(workspace) && isLocalPrincipal(current));
+  if (!same)
+    throw new Error(
+      `${what}: the account/workspace changed since this operation started — aborted; nothing was collected or applied under the new account. Retry under the current account.`,
+    );
+}
+
+/**
+ * Drop conversations owned by another workspace (and their entries /
+ * blobs) from incoming history: applying B's backup must not overwrite
+ * or merge into A's on-device conversation with the same ID.
+ */
+function scopeIncomingHistory(
+  data: HistoryData,
+  owners: Record<string, string>,
+  workspace: string,
+): { data: HistoryData; heldBack: number; includedIds: string[] } {
+  const includedIds: string[] = [];
+  let heldBack = 0;
+  const conversations = data.conversations.filter(c => {
+    const id = typeof c.id === 'string' ? c.id : '';
+    // The record's own owner (.30.2) and any on-device record with the
+    // same id both bind: another principal's conversation is held back
+    // whoever presents the backup. Legacy/unowned records are included
+    // only as quarantine (stamped by the caller), never as the
+    // applying principal's own history.
+    const recordOwner = typeof c.owner === 'string' ? c.owner : undefined;
+    const localOwner = id ? owners[id] : undefined;
+    const foreign = (o: string | undefined) =>
+      !!o && isPrincipal(o) && !ownerVisibleTo(o, workspace) && !(isLocalPrincipal(o) && isLocalPrincipal(workspace));
+    if (foreign(recordOwner) || foreign(localOwner)) {
+      heldBack += 1;
+      return false;
+    }
+    if (id) includedIds.push(id);
+    return true;
+  });
+  if (!heldBack) return { data, heldBack, includedIds };
+  const included = new Set(includedIds);
+  return {
+    data: {
+      ...data,
+      conversations,
+      entries: data.entries.filter(e => included.has(e.conversationId as string)),
+      blobs: data.blobs.filter(b => included.has(b.conversationId as string)),
+    },
+    heldBack,
+    includedIds,
+  };
 }
 export const SYNC_CONFIG_KEY = 'lt.sync.v1';
 const DEFAULTS: SyncConfig = {
@@ -70,6 +164,8 @@ const DEFAULTS: SyncConfig = {
   token: '',
   tokenServerUrl: '',
   tokenEmail: '',
+  principalId: '',
+  tokenPrincipalId: '',
   deviceId: '',
   googleClientId: '',
   categories: { vault: true, memory: true, settings: true, history: false },
@@ -121,6 +217,8 @@ function sanitize(raw: unknown): SyncConfig {
     token: str(r.token, 512),
     tokenServerUrl: canonicalServerUrl(r.tokenServerUrl),
     tokenEmail: normalizeSyncEmail(str(r.tokenEmail, 254)),
+    principalId: validPrincipalId(r.principalId) ? r.principalId : '',
+    tokenPrincipalId: validPrincipalId(r.tokenPrincipalId) ? r.tokenPrincipalId : '',
     deviceId: str(r.deviceId, 128),
     googleClientId: str(r.googleClientId, 256),
     categories: sanitizeCategories(r.categories),
@@ -133,11 +231,17 @@ function sanitize(raw: unknown): SyncConfig {
     c.token = '';
     c.tokenServerUrl = '';
     c.tokenEmail = '';
+    c.principalId = '';
+    c.tokenPrincipalId = '';
   }
   if (!c.token) {
     c.tokenServerUrl = '';
     c.tokenEmail = '';
+    c.principalId = '';
+    c.tokenPrincipalId = '';
   }
+  // A principal id that does not match the token's is not an identity.
+  if (c.principalId !== c.tokenPrincipalId) c.principalId = c.tokenPrincipalId;
   return c;
 }
 
@@ -181,6 +285,8 @@ export async function setSyncConfig(patch: Partial<SyncConfig>): Promise<SyncCon
     next.token !== current.token ||
     next.tokenServerUrl !== current.tokenServerUrl ||
     next.tokenEmail !== current.tokenEmail ||
+    next.principalId !== current.principalId ||
+    next.tokenPrincipalId !== current.tokenPrincipalId ||
     JSON.stringify(next.categories) !== JSON.stringify(current.categories);
   if (identityChanged) bumpIdentityEpoch();
   await chrome.storage.local.set({ [SYNC_CONFIG_KEY]: next });
@@ -245,6 +351,7 @@ export async function collectCategory(
       return { plaintext: JSON.stringify(record), summary: `${record.entryNames.length} vault entr(ies)` };
     }
     case 'memory': {
+      await assertWorkspaceCurrent(workspace, 'Memory sync');
       const facts = await listMemoryFacts(workspace);
       return { plaintext: JSON.stringify(facts), summary: `${facts.length} memory fact(s)` };
     }
@@ -264,16 +371,34 @@ export async function collectCategory(
       };
     }
     case 'history': {
+      await assertWorkspaceCurrent(workspace, 'History sync');
       const database = await db();
       // One read transaction: a consistent snapshot, not three reads
       // that can straddle a concurrent write (.25 E).
       const readTx = database.transaction(['conversations', 'entries', 'blobs'], 'readonly');
-      const [conversations, entries, blobs] = await Promise.all([
+      const [allConversations, allEntries, allBlobs] = await Promise.all([
         readTx.objectStore('conversations').getAll(),
         readTx.objectStore('entries').getAll(),
         readTx.objectStore('blobs').getAll(),
       ]);
       await readTx.done;
+      // Principal selection (.30.2): only conversations owned by this
+      // principal collect. Another principal's are held back; legacy
+      // unowned conversations are quarantined and are NEVER claimed by
+      // the first account to collect — the user claims them explicitly
+      // in Settings → Memory. No sidecar registry: the record's owner
+      // field is authoritative and has no 10,000-row truncation.
+      const conversations: typeof allConversations = [];
+      let heldBack = 0;
+      let quarantined = 0;
+      for (const conversation of allConversations) {
+        if (ownerVisibleTo(conversation.owner, workspace)) conversations.push(conversation);
+        else if (isPrincipal(conversation.owner)) heldBack += 1;
+        else quarantined += 1;
+      }
+      const includedIds = new Set(conversations.map(c => c.id));
+      const entries = allEntries.filter(e => includedIds.has(e.conversationId));
+      const blobs = allBlobs.filter(b => includedIds.has(b.conversationId));
       const data: HistoryData = {
         kind: 'lumatrail-history',
         v: 2,
@@ -300,7 +425,12 @@ export async function collectCategory(
         );
       return {
         plaintext,
-        summary: `${conversations.length} conversation(s), ${entries.length} entries, ${blobs.length} attachment(s)`,
+        summary:
+          `${conversations.length} conversation(s), ${entries.length} entries, ${blobs.length} attachment(s)` +
+          (quarantined
+            ? `; ${quarantined} legacy conversation(s) quarantined (claim them explicitly in Settings → Memory)`
+            : '') +
+          (heldBack ? `; ${heldBack} conversation(s) held back (another principal)` : ''),
       };
     }
     default:
@@ -327,6 +457,7 @@ export async function applyCategory(
       await writeVaultRecord(parsed.data);
       return `${parsed.data.entryNames.length} vault entr(ies)`;
     case 'memory':
+      await assertWorkspaceCurrent(workspace, 'Memory sync');
       await writeMemoryFacts(parsed.data, workspace);
       return `${parsed.data.length} memory fact(s)`;
     case 'settings': {
@@ -335,10 +466,14 @@ export async function applyCategory(
       return 'settings';
     }
     case 'history': {
+      await assertWorkspaceCurrent(workspace, 'History sync');
       const { legacyKeys } = parsed.data;
       if (legacyKeys !== undefined)
         return `0 conversation(s) restored — this is a pre-.24 history backup (${legacyKeys} legacy key(s), no conversations in it); re-export from the device that has the chats`;
       const database = await db();
+      const localOwners: Record<string, string> = {};
+      for (const c of await database.getAll('conversations')) if (c.owner) localOwners[c.id] = c.owner;
+      const scoped = scopeIncomingHistory(parsed.data, localOwners, workspace);
       const tx = database.transaction(['conversations', 'entries', 'blobs'], 'readwrite');
       const [localConversations, localEntries, localBlobs] = await Promise.all([
         tx.objectStore('conversations').getAll(),
@@ -359,7 +494,7 @@ export async function applyCategory(
             size: b.size,
           })),
         },
-        parsed.data,
+        scoped.data,
       );
       for (const c of plan.writeConversations) await tx.objectStore('conversations').put(c as unknown as Conversation);
       for (const e of plan.writeEntries) await tx.objectStore('entries').put(e as unknown as Entry);
@@ -378,7 +513,37 @@ export async function applyCategory(
         await tx.objectStore('blobs').put(blob);
       }
       await tx.done;
-      return `history: ${plan.summary}`;
+      // Stamp imported conversations by ownership (.30.2), inside the
+      // same records the merge wrote: a record owned by this principal
+      // keeps its owner; a local record restored by the local principal
+      // (explicit file restore on a new device) becomes this device's;
+      // a legacy/unowned record is quarantined for explicit claim —
+      // never silently assigned to the applying account.
+      let quarantined = 0;
+      {
+        const stampTx = database.transaction('conversations', 'readwrite');
+        const incomingById = new Map(scoped.data.conversations.map(c => [c.id as string, c]));
+        for (const id of scoped.includedIds) {
+          const stored = await stampTx.store.get(id);
+          if (!stored) continue;
+          const recordOwner = incomingById.get(id)?.owner as string | undefined;
+          let owner: string;
+          if (isPrincipal(recordOwner) && ownerVisibleTo(recordOwner, workspace)) owner = recordOwner!;
+          else if (isLocalPrincipal(recordOwner) && isLocalPrincipal(workspace)) owner = workspace;
+          else if (isPrincipal(stored.owner) && ownerVisibleTo(stored.owner, workspace)) owner = stored.owner!;
+          else {
+            owner = QUARANTINE_OWNER;
+            quarantined += 1;
+          }
+          if (stored.owner !== owner) await stampTx.store.put({ ...stored, owner });
+        }
+        await stampTx.done;
+      }
+      return (
+        `history: ${plan.summary}` +
+        (quarantined ? `; ${quarantined} legacy conversation(s) quarantined for explicit claim` : '') +
+        (scoped.heldBack ? `; ${scoped.heldBack} conversation(s) held back (another principal)` : '')
+      );
     }
   }
 }
@@ -391,10 +556,17 @@ export function validateCategoryPlaintext(category: SyncCategory, plaintext: str
 /** Preview a history import without writing (.25 E): the same merge
  *  plan the apply would execute, so the UI can show added/unchanged/
  *  conflict counts before the user confirms. */
-export async function previewHistoryImport(plaintext: string): Promise<string> {
+export async function previewHistoryImport(plaintext: string, workspace?: string): Promise<string> {
   const parsed = parseCategoryPlaintext('history', plaintext);
   if (parsed.category !== 'history') throw new Error('not history');
   if (parsed.data.legacyKeys !== undefined) return '0 conversation(s) — pre-.24 backup, nothing to import';
+  // Default to the current workspace so the preview matches the apply
+  // the caller will run (other-workspace conversations held back).
+  const ws = workspace ?? memoryWorkspaceFor(await getSyncConfig());
+  if (workspace !== undefined) await assertWorkspaceCurrent(ws, 'History sync');
+  const localOwners: Record<string, string> = {};
+  for (const c of await (await db()).getAll('conversations')) if (c.owner) localOwners[c.id] = c.owner;
+  const scoped = scopeIncomingHistory(parsed.data, localOwners, ws);
   const database = await db();
   const tx = database.transaction(['conversations', 'entries', 'blobs'], 'readonly');
   const [conversations, entries, blobs] = await Promise.all([
@@ -403,18 +575,20 @@ export async function previewHistoryImport(plaintext: string): Promise<string> {
     tx.objectStore('blobs').getAll(),
   ]);
   await tx.done;
-  return planHistoryMerge(
-    {
-      conversations: conversations as unknown as Array<Record<string, unknown>>,
-      entries: entries as unknown as Array<Record<string, unknown>>,
-      blobs: blobs.map(b => ({
-        id: b.id,
-        conversationId: b.conversationId,
-        name: b.name,
-        mimeType: b.mimeType,
-        size: b.size,
-      })),
-    },
-    parsed.data,
-  ).summary;
+  return (
+    planHistoryMerge(
+      {
+        conversations: conversations as unknown as Array<Record<string, unknown>>,
+        entries: entries as unknown as Array<Record<string, unknown>>,
+        blobs: blobs.map(b => ({
+          id: b.id,
+          conversationId: b.conversationId,
+          name: b.name,
+          mimeType: b.mimeType,
+          size: b.size,
+        })),
+      },
+      scoped.data,
+    ).summary + (scoped.heldBack ? `; ${scoped.heldBack} conversation(s) held back (another workspace)` : '')
+  );
 }

@@ -22,6 +22,20 @@ export const GITHUB_DEVICE_CODE = 'https://github.com/login/device/code';
 export const GITHUB_ACCESS_TOKEN = 'https://github.com/login/oauth/access_token';
 export const GITHUB_API = 'https://api.github.com';
 
+/** Every connector request is deadline-bound (.30.2 eval): a hung
+ *  Google/GitHub endpoint must not hang the run/tool forever. */
+export const CONNECTOR_TIMEOUT_MS = 20_000;
+export function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs: number = CONNECTOR_TIMEOUT_MS,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  return fetchFn(input, { ...init, signal, redirect: init.redirect ?? 'error' });
+}
+
 /** Byte caps for streamed connector response bodies. */
 export const CONNECTOR_JSON_MAX_BYTES = 256 * 1024;
 export const DRIVE_READ_MAX_BYTES = 64 * 1024;

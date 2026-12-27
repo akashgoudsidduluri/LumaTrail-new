@@ -5,12 +5,16 @@
 // record (with its click destination) is the source of truth.
 import { withStorageLock } from './storage-lock';
 import { assertWipeEpoch, currentWipeEpoch } from './generation';
+import { currentPrincipal, ownerVisibleTo } from './principal';
 
 export type NotificationKind = 'task-finished' | 'approval-needed' | 'watch' | 'sign-in';
 
 export interface AppNotification {
   /** Persistent deterministic id; re-raising the same id dedupes. */
   id: string;
+  /** Owning principal (.30.2); absent on legacy records, which are
+   *  quarantined (shown to no principal) rather than inherited. */
+  owner?: string;
   kind: NotificationKind;
   title: string;
   message: string;
@@ -40,6 +44,7 @@ export function sanitizeNotifications(raw: unknown): AppNotification[] {
     seen.add(n.id);
     out.push({
       id: n.id,
+      owner: typeof n.owner === 'string' && n.owner.length <= 600 ? n.owner : undefined,
       kind: n.kind as NotificationKind,
       title: n.title.slice(0, 160),
       message: n.message.slice(0, 500),
@@ -54,9 +59,26 @@ export function sanitizeNotifications(raw: unknown): AppNotification[] {
   return out.slice(-NOTIFICATION_CAP);
 }
 
-export async function listNotifications(): Promise<AppNotification[]> {
+async function listAllNotifications(): Promise<AppNotification[]> {
   const stored = (await chrome.storage.local.get(NOTIFICATIONS_KEY))[NOTIFICATIONS_KEY];
   return sanitizeNotifications(stored);
+}
+
+/** The current principal's inbox only (.30.2): another account's alerts
+ *  and legacy unowned alerts are never shown to this principal. */
+export async function listNotifications(principal?: string): Promise<AppNotification[]> {
+  const owner = principal ?? (await currentPrincipal());
+  return (await listAllNotifications()).filter(n => ownerVisibleTo(n.owner, owner));
+}
+
+/** Remove one principal's inbox records (account deletion, .30.2). */
+export async function purgePrincipalNotifications(principal: string): Promise<number> {
+  return withStorageLock('notifications', async () => {
+    const items = await listAllNotifications();
+    const kept = items.filter(n => n.owner !== principal);
+    if (kept.length !== items.length) await writeNotifications(kept);
+    return items.length - kept.length;
+  });
 }
 
 async function writeNotifications(items: readonly AppNotification[]): Promise<void> {
@@ -97,11 +119,13 @@ export function withNotificationsLock<T>(fn: () => Promise<T>): Promise<T> {
 async function addNotificationLocked(
   input: Omit<AppNotification, 'at' | 'read'> & { at?: number },
 ): Promise<{ notification: AppNotification; deduped: boolean }> {
-  const items = await listNotifications();
-  const existing = items.find(n => n.id === input.id);
+  const items = await listAllNotifications();
+  const owner = input.owner ?? (await currentPrincipal());
+  const existing = items.find(n => n.id === input.id && n.owner === owner);
   if (existing && !existing.read) return { notification: existing, deduped: true };
   const notification: AppNotification = {
     ...input,
+    owner,
     title: input.title.slice(0, 160),
     message: input.message.slice(0, 500),
     at: input.at ?? Date.now(),
@@ -110,7 +134,8 @@ async function addNotificationLocked(
   // Collapse obsolete approvals (.28 B): a newer approval for the same
   // conversation supersedes older unread ones; a finished task clears them.
   const kept = items.filter(n => {
-    if (n.id === input.id) return false;
+    if (n.id === input.id && n.owner === owner) return false;
+    if (n.owner !== owner) return true;
     if (
       n.kind === 'approval-needed' &&
       !n.read &&
@@ -135,17 +160,31 @@ export async function markNotificationsRead(ids?: readonly string[], epoch?: num
 }
 
 async function markNotificationsReadLocked(ids?: readonly string[]): Promise<AppNotification[]> {
-  const current = await listNotifications();
-  const items = current.map(n => (!ids || ids.includes(n.id) ? { ...n, read: true } : n));
+  const owner = await currentPrincipal();
+  const current = await listAllNotifications();
+  const items = current.map(n =>
+    ownerVisibleTo(n.owner, owner) && (!ids || ids.includes(n.id)) ? { ...n, read: true } : n,
+  );
   // No-op writes are skipped so a stale view cannot recreate the inbox
   // key after delete-everything.
   if (items.some((n, i) => n.read !== current[i].read)) await writeNotifications(items);
-  return items;
+  return items.filter(n => ownerVisibleTo(n.owner, owner));
 }
 
 export async function clearNotifications(epoch?: number): Promise<void> {
   await withStorageLock('notifications', async () => {
     if (epoch !== undefined && epoch !== currentWipeEpoch()) return;
+    // Clear only the current principal's alerts (.30.2).
+    const owner = await currentPrincipal();
+    const kept = (await listAllNotifications()).filter(n => !ownerVisibleTo(n.owner, owner));
+    if (kept.length) await writeNotifications(kept);
+    else await chrome.storage.local.remove(NOTIFICATIONS_KEY);
+  });
+}
+
+/** Delete-everything: the whole inbox, every principal. */
+export async function clearAllNotifications(): Promise<void> {
+  await withStorageLock('notifications', async () => {
     await chrome.storage.local.remove(NOTIFICATIONS_KEY);
   });
 }
@@ -159,8 +198,10 @@ export async function removeNotificationsByIdPrefix(prefix: string, epoch?: numb
 }
 
 async function removeNotificationsByIdPrefixLocked(prefix: string): Promise<string[]> {
-  const items = await listNotifications();
-  const removed = items.filter(n => n.id.startsWith(prefix)).map(n => n.id);
-  if (removed.length) await writeNotifications(items.filter(n => !n.id.startsWith(prefix)));
+  const owner = await currentPrincipal();
+  const items = await listAllNotifications();
+  const mine = (n: AppNotification) => ownerVisibleTo(n.owner, owner) && n.id.startsWith(prefix);
+  const removed = items.filter(mine).map(n => n.id);
+  if (removed.length) await writeNotifications(items.filter(n => !mine(n)));
   return removed;
 }

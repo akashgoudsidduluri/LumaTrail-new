@@ -16,6 +16,7 @@ import {
   WATCH_MAX_COUNT,
   watchStateAt,
 } from '@src/lumatrail/watch';
+import type { LegacyWatchPlan } from '@src/store/watches';
 import type {
   WatchCondition,
   WatchEvaluation,
@@ -26,14 +27,26 @@ import type {
 } from '@src/lumatrail/watch';
 import {
   addWatchNotices,
+  claimLegacyWatches,
   clearWatchNotices,
   deleteWatchNotices,
+  discardLegacyWatches,
+  legacyWatchPreview,
   eraseAllWatches,
+  currentWatchWorkspace,
   listWatches,
   writeWatches,
 } from '@src/store/watches';
 import { removeNotificationsByIdPrefix } from '@src/store/notifications';
-import { assertWipeEpoch, currentWipeEpoch, wipeEpochCurrent, withDataLock } from '@src/store/generation';
+import {
+  assertIdentityEpoch,
+  assertWipeEpoch,
+  currentIdentityEpoch,
+  currentWipeEpoch,
+  identityEpochCurrent,
+  wipeEpochCurrent,
+  withDataLock,
+} from '@src/store/generation';
 import { clearNotification, notifyWatchNotice } from './notify';
 
 export const WATCH_ALARM_PREFIX = 'lt-watch-';
@@ -41,6 +54,31 @@ const FETCH_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 5;
 /** Manual "Check now" (Settings/chat) floor; alarms/first/resume checks are exempt. */
 export const WATCH_MANUAL_CHECK_MIN_MS = 60_000;
+
+/** Owner+generation binding for watch work (.30.2): captured when an
+ *  approval card opens / a check is queued, rechecked inside the
+ *  serialized commit and before alarm, fetch and notification. An
+ *  account switch in between means zero effects in either account. */
+export interface WatchBinding {
+  principal: string;
+  identityEpoch: number;
+  wipeEpoch: number;
+}
+export async function captureWatchBinding(): Promise<WatchBinding> {
+  return {
+    principal: await currentWatchWorkspace(),
+    identityEpoch: currentIdentityEpoch(),
+    wipeEpoch: currentWipeEpoch(),
+  };
+}
+export async function assertWatchBinding(binding: WatchBinding, what = 'Watch change'): Promise<void> {
+  assertWipeEpoch(binding.wipeEpoch, what);
+  assertIdentityEpoch(binding.identityEpoch, what);
+  if ((await currentWatchWorkspace()) !== binding.principal)
+    throw new Error(
+      `${what}: the account changed since this was approved — aborted; nothing was created or changed in either account. Review it again under the current account.`,
+    );
+}
 
 export function watchAlarmName(id: string): string {
   return `${WATCH_ALARM_PREFIX}${id}`;
@@ -63,24 +101,28 @@ export function serializedWatchMutation<T>(
   fn: (
     watches: WatchRecipe[],
   ) => Promise<{ watches?: WatchRecipe[]; result: T }> | { watches?: WatchRecipe[]; result: T },
+  binding?: WatchBinding,
 ): Promise<T> {
-  const epoch = currentWipeEpoch();
+  const epoch = binding?.wipeEpoch ?? currentWipeEpoch();
   return enqueue(async () => {
-    // Queued before a wipe, executing after it: refuse instead of
-    // resurrecting recipes the wipe deleted (.25 B).
-    assertWipeEpoch(epoch, 'Watch change');
-    const { watches, result } = await fn(await listWatches());
-    if (watches) await persistWatches(epoch, watches);
-    await syncWatchAlarmsLocked(Date.now(), epoch);
+    // Queued before a wipe/switch, executing after it: refuse instead
+    // of resurrecting recipes or landing them in the new account.
+    const bound = binding ?? (await captureWatchBinding());
+    await assertWatchBinding(bound);
+    const { watches, result } = await fn(await listWatches(bound.principal));
+    await assertWatchBinding(bound);
+    if (watches) await persistWatches(epoch, watches, bound.principal);
+    await assertWatchBinding(bound);
+    await syncWatchAlarmsLocked(Date.now(), epoch, bound.principal);
     return result;
   });
 }
 
 /** Persist recipes only if no wipe intervened; serialized vs the erase clear. */
-async function persistWatches(epoch: number, watches: readonly WatchRecipe[]): Promise<void> {
+async function persistWatches(epoch: number, watches: readonly WatchRecipe[], principal?: string): Promise<void> {
   await withDataLock(async () => {
     assertWipeEpoch(epoch, 'Watch change');
-    await writeWatches(watches);
+    await writeWatches(watches, principal);
   });
 }
 
@@ -101,9 +143,13 @@ function noticeFor(watch: WatchRecipe, kind: WatchNoticeKind, detail: string, at
     uncertain: `LumaTrail watch uncertain: ${watch.name}`,
     expired: `LumaTrail watch expired: ${watch.name}`,
     exhausted: `LumaTrail watch finished: ${watch.name}`,
+    'product-changed': `LumaTrail watch paused — product changed: ${watch.name}`,
   };
   return {
-    id: `notice-${watch.id}-${at}-${kind}`,
+    // runs in the id (.30.2): two checks in the same millisecond are
+    // distinct alerts; dedupe-by-id must only collapse the exact same
+    // notice re-persisted after a crash, never a second blocked check.
+    id: `notice-${watch.id}-${watch.runs}-${at}-${kind}`,
     watchId: watch.id,
     watchName: watch.name,
     kind,
@@ -121,25 +167,35 @@ export async function notifyWatch(
   watch: WatchRecipe,
   notice: WatchNotice,
   epoch?: number,
+  principal?: string,
 ): Promise<{ ok: boolean; reason?: string }> {
   try {
-    return await notifyWatchNotice(watch, notice, epoch);
+    return await notifyWatchNotice(watch, notice, epoch, principal);
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
 
-async function raiseAlerts(epoch: number, watch: WatchRecipe, notices: WatchNotice[]): Promise<void> {
+async function raiseAlerts(
+  epoch: number,
+  watch: WatchRecipe,
+  notices: WatchNotice[],
+  principal?: string,
+): Promise<void> {
   if (!notices.length) return;
-  // Generation check before every persist/notify (.25 B): a check that
-  // completes after delete-everything creates zero notices/inbox/desktop.
+  // Generation+owner check before every persist/notify (.30.2): a check
+  // that completes after a wipe or account switch creates zero
+  // notices/inbox/desktop alerts in either account.
+  const owner = principal ?? (await currentWatchWorkspace());
+  if ((await currentWatchWorkspace()) !== owner) return;
   await withDataLock(async () => {
     assertWipeEpoch(epoch, 'Watch alert');
-    await addWatchNotices(notices);
+    await addWatchNotices(notices, owner);
   });
   for (const notice of notices) {
     assertWipeEpoch(epoch, 'Watch alert');
-    await notifyWatch(watch, notice, epoch);
+    if ((await currentWatchWorkspace()) !== owner) return;
+    await notifyWatch(watch, notice, epoch, owner);
   }
 }
 
@@ -154,9 +210,15 @@ function alertDetail(kind: WatchNoticeKind, watch: WatchRecipe, evaluation?: Wat
 async function syncWatchAlarmsLocked(
   now: number = Date.now(),
   epoch: number = currentWipeEpoch(),
+  principal?: string,
 ): Promise<WatchRecipe[]> {
-  if (!wipeEpochCurrent(epoch)) return listWatches();
-  const watches = await listWatches();
+  const owner = principal ?? (await currentWatchWorkspace());
+  if (!wipeEpochCurrent(epoch)) return listWatches(owner);
+  // Alarms belong to the current principal only: syncing under B
+  // clears A's alarms (they are recreated when A returns), so a stale
+  // alarm can never fetch or notify under the wrong account.
+  if ((await currentWatchWorkspace()) !== owner) return listWatches(owner);
+  const watches = await listWatches(owner);
   let changed = false;
   const terminalAlerts: Array<{ watch: WatchRecipe; notice: WatchNotice }> = [];
   for (const watch of watches) {
@@ -174,7 +236,12 @@ async function syncWatchAlarmsLocked(
       changed = true;
     }
   }
-  if (changed) await persistWatches(epoch, watches);
+  // Alert before state (.30.2 eval): persisting expired/exhausted
+  // first meant a crash before raiseAlerts lost the alert forever.
+  // Notices persist first (deduped by id); a crash then re-alerts
+  // at-least-once instead of never.
+  for (const { watch, notice } of terminalAlerts) await raiseAlerts(epoch, watch, [notice], owner);
+  if (changed) await persistWatches(epoch, watches, owner);
   const keep = new Set<string>();
   for (const watch of watches) {
     if (watch.state === 'active') {
@@ -198,10 +265,9 @@ async function syncWatchAlarmsLocked(
       }
     }
   }
-  if (changed) await persistWatches(epoch, watches);
-  if (!wipeEpochCurrent(epoch)) return watches;
+  if (changed) await persistWatches(epoch, watches, owner);
+  if (!wipeEpochCurrent(epoch) || (await currentWatchWorkspace()) !== owner) return watches;
   await clearWatchAlarms(keep);
-  for (const { watch, notice } of terminalAlerts) await raiseAlerts(epoch, watch, [notice]);
   return watches;
 }
 
@@ -220,13 +286,14 @@ export function deleteWatchAndNotices(id: string): Promise<{ deleted: boolean; n
   const epoch = currentWipeEpoch();
   return enqueue(async () => {
     if (!wipeEpochCurrent(epoch)) return { deleted: false, noticesRemoved: 0 };
-    const watches = await listWatches();
+    const owner = await currentWatchWorkspace();
+    const watches = await listWatches(owner);
     const kept = watches.filter(w => w.id !== id);
     const deleted = kept.length !== watches.length;
-    if (deleted) await persistWatches(epoch, kept);
-    await syncWatchAlarmsLocked(Date.now(), epoch);
+    if (deleted) await persistWatches(epoch, kept, owner);
+    await syncWatchAlarmsLocked(Date.now(), epoch, owner);
     assertWipeEpoch(epoch, 'Watch delete');
-    const legacy = await deleteWatchNotices(id);
+    const legacy = await deleteWatchNotices(id, owner);
     assertWipeEpoch(epoch, 'Watch delete');
     const unified = await removeNotificationsByIdPrefix(`notice-${id}-`);
     for (const noticeId of new Set([...legacy, ...unified])) clearNotification(noticeId);
@@ -381,14 +448,32 @@ export interface WatchCheckResult {
   rateLimited?: boolean;
   retryAfterMs?: number;
   noticesRemoved?: number;
+  legacy?: LegacyWatchPlan;
+  claimed?: number;
+  noticesClaimed?: number;
+  duplicatesSkipped?: number;
+  overflow?: number;
+  discardedPartitions?: number;
+  discardedWatches?: number;
+  discardedNotices?: number;
 }
 
-async function runWatchCheckLocked(id: string, now: number, manual: boolean, epoch: number): Promise<WatchCheckResult> {
-  // Queued before a wipe: do not even fetch, let alone persist/notify.
+async function runWatchCheckLocked(
+  id: string,
+  now: number,
+  manual: boolean,
+  epoch: number,
+  binding?: WatchBinding,
+): Promise<WatchCheckResult> {
+  // Queued before a wipe/switch: do not even fetch, let alone
+  // persist/notify (.30.2 owner+generation binding).
   if (!wipeEpochCurrent(epoch)) return {};
-  const watch = (await listWatches()).find(w => w.id === id);
+  const bound = binding ?? (await captureWatchBinding());
+  const owner = bound.principal;
+  if (!identityEpochCurrent(bound.identityEpoch) || (await currentWatchWorkspace()) !== owner) return {};
+  const watch = (await listWatches(owner)).find(w => w.id === id);
   if (!watch) {
-    await syncWatchAlarmsLocked(now, epoch);
+    await syncWatchAlarmsLocked(now, epoch, owner);
     return {};
   }
   if (manual && watch.lastCheckedAt !== undefined && now - watch.lastCheckedAt < WATCH_MANUAL_CHECK_MIN_MS)
@@ -399,8 +484,9 @@ async function runWatchCheckLocked(id: string, now: number, manual: boolean, epo
   // no notice, no inbox, no desktop notification, no alarm (.25 B).
   const fingerprint = JSON.stringify(watch);
   const stillCurrent = async (): Promise<WatchRecipe | undefined> => {
-    if (!wipeEpochCurrent(epoch)) return undefined;
-    const current = (await listWatches()).find(w => w.id === id);
+    if (!wipeEpochCurrent(epoch) || !identityEpochCurrent(bound.identityEpoch)) return undefined;
+    if ((await currentWatchWorkspace()) !== owner) return undefined;
+    const current = (await listWatches(owner)).find(w => w.id === id);
     return current && JSON.stringify(current) === fingerprint ? current : undefined;
   };
   const state = watchStateAt(watch, now);
@@ -410,30 +496,36 @@ async function runWatchCheckLocked(id: string, now: number, manual: boolean, epo
       const prev = { ...watch };
       watch.state = state;
       watch.nextRunAt = undefined;
+      if ((state === 'expired' || state === 'exhausted') && prev.state !== state)
+        await raiseAlerts(epoch, watch, [noticeFor(watch, state, alertDetail(state, watch), now)], owner);
       await persistWatches(
         epoch,
-        (await listWatches()).map(w => (w.id === id ? watch : w)),
+        (await listWatches(owner)).map(w => (w.id === id ? watch : w)),
+        owner,
       );
-      if ((state === 'expired' || state === 'exhausted') && prev.state !== state)
-        await raiseAlerts(epoch, watch, [noticeFor(watch, state, alertDetail(state, watch), now)]);
     }
-    await syncWatchAlarmsLocked(now, epoch);
+    await syncWatchAlarmsLocked(now, epoch, owner);
     return { watch };
   }
+  // Recheck owner+generation immediately before the fetch itself.
+  if (!(await stillCurrent())) return {};
   const evaluation = await fetchAndEvaluate(watch, now);
   if (!(await stillCurrent())) return {};
   const updated = applyWatchRun(watch, evaluation, now);
-  await persistWatches(
-    epoch,
-    (await listWatches()).map(w => (w.id === id ? updated : w)),
-  );
   const kinds = watchAlerts(watch, updated, evaluation);
+  // Notices first, then the wasTrue/state persist (crash-safe alert).
   await raiseAlerts(
     epoch,
     updated,
     kinds.map(kind => noticeFor(updated, kind, alertDetail(kind, updated, evaluation), now)),
+    owner,
   );
-  await syncWatchAlarmsLocked(now, epoch);
+  await persistWatches(
+    epoch,
+    (await listWatches(owner)).map(w => (w.id === id ? updated : w)),
+    owner,
+  );
+  await syncWatchAlarmsLocked(now, epoch, owner);
   return { watch: updated };
 }
 
@@ -441,7 +533,11 @@ function runWatchCheckResult(id: string, now: number, manual: boolean): Promise<
   const existing = inFlight.get(id);
   if (existing) return existing;
   const epoch = currentWipeEpoch();
-  const run = enqueue(() => runWatchCheckLocked(id, now, manual, epoch)).finally(() => inFlight.delete(id));
+  const identityEpoch = currentIdentityEpoch();
+  const bindingPromise = captureWatchBinding();
+  const run = enqueue(async () =>
+    runWatchCheckLocked(id, now, manual, epoch, { ...(await bindingPromise), identityEpoch }),
+  ).finally(() => inFlight.delete(id));
   inFlight.set(id, run);
   return run;
 }
@@ -469,6 +565,7 @@ export function checkWatchManually(id: string, now: number = Date.now()): Promis
 export interface WatchRequestMessage {
   op?: string;
   id?: string;
+  legacyFingerprint?: string;
   input?: WatchInput;
 }
 export interface WatchRequestResult {
@@ -479,6 +576,14 @@ export interface WatchRequestResult {
   rateLimited?: boolean;
   retryAfterMs?: number;
   noticesRemoved?: number;
+  legacy?: LegacyWatchPlan;
+  claimed?: number;
+  noticesClaimed?: number;
+  duplicatesSkipped?: number;
+  overflow?: number;
+  discardedPartitions?: number;
+  discardedWatches?: number;
+  discardedNotices?: number;
 }
 
 export async function handleWatchRequest(message: WatchRequestMessage): Promise<WatchRequestResult> {
@@ -528,6 +633,13 @@ export async function handleWatchRequest(message: WatchRequestMessage): Promise<
       const resumed = await serializedWatchMutation(current => {
         const target = current.find(w => w.id === message.id);
         if (target && target.state === 'paused') {
+          // Resuming a product-changed watch is the explicit decision
+          // to accept the new product: reset the variant baseline.
+          if (target.pauseReason === 'product-changed') {
+            target.variantFingerprint = undefined;
+            target.baselineProduct = undefined;
+            target.wasTrue = undefined;
+          }
           target.state = 'active';
           target.pauseReason = undefined;
           target.consecutiveFailures = 0;
@@ -557,6 +669,39 @@ export async function handleWatchRequest(message: WatchRequestMessage): Promise<
       });
       return { ok: true };
     }
+    // .30.2 leftover: quarantined email-keyed partitions. Preview is a
+    // pure count; claim/discard run in the serialized queue bound to
+    // the principal captured at click time — a switch before execution
+    // aborts instead of assigning to the new account.
+    case 'legacy-preview':
+      return { ok: true, legacy: await legacyWatchPreview() };
+    case 'claim-legacy': {
+      const binding = await captureWatchBinding();
+      const result = await enqueue(async () => {
+        await assertWatchBinding(binding, 'Watch claim');
+        const claimed = await claimLegacyWatches(binding.principal, message.legacyFingerprint);
+        await assertWatchBinding(binding, 'Watch claim');
+        await syncWatchAlarmsLocked(Date.now(), binding.wipeEpoch, binding.principal);
+        return claimed;
+      });
+      return {
+        ok: true,
+        claimed: result.claimed,
+        noticesClaimed: result.noticesClaimed,
+        duplicatesSkipped: result.duplicatesSkipped,
+        overflow: result.overflow,
+        legacy: await legacyWatchPreview(),
+        watches: await listWatches(),
+      };
+    }
+    case 'discard-legacy': {
+      const binding = await captureWatchBinding();
+      const result = await enqueue(async () => {
+        await assertWatchBinding(binding, 'Watch discard');
+        return discardLegacyWatches(message.legacyFingerprint);
+      });
+      return { ok: true, ...result, legacy: await legacyWatchPreview() };
+    }
     default:
       return { ok: false, error: `Unknown watch op "${message.op ?? ''}".` };
   }
@@ -574,6 +719,13 @@ export function listenForWatchAlarms(): void {
   });
   // Notification clicks are owned by the unified notify service
   // (persisted destination per event); no second listener here.
+  // Sign-in/out/account switch (.30.2 eval): alarms belong to the
+  // current principal, so recreate/clear them on identity change —
+  // startup-only sync left B with A's alarms (or none) until a watch op.
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== 'local' || !changes['lt.sync.v1']) return;
+    void syncWatchAlarms().catch(error => console.error('[watches] identity alarm sync failed', error));
+  });
   // Startup: reconcile alarms (restart may have cleared them), then catch
   // up overdue watches immediately instead of waiting for a fresh interval.
   void syncWatchAlarms()

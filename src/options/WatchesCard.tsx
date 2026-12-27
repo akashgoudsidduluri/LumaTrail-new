@@ -18,11 +18,32 @@ import type { WatchConditionKind, WatchExtract, WatchInput, WatchNotice, WatchRe
 import { listWatchNotices, listWatches } from '@src/store/watches';
 import { WATCH_REQUEST } from '@src/ui/protocol';
 
+interface LegacyWatchPlan {
+  fingerprint?: string;
+  heldPartitions?: number;
+  partitions: number;
+  watches: number;
+  notices: number;
+  duplicates: number;
+  current: number;
+  cap: number;
+  willClaim: number;
+  overflow: number;
+  noticesWillClaim: number;
+}
 interface WatchWorkerResult {
   ok: boolean;
   error?: string;
   rateLimited?: boolean;
   retryAfterMs?: number;
+  legacy?: LegacyWatchPlan;
+  claimed?: number;
+  noticesClaimed?: number;
+  duplicatesSkipped?: number;
+  overflow?: number;
+  discardedPartitions?: number;
+  discardedWatches?: number;
+  discardedNotices?: number;
 }
 
 /**
@@ -31,8 +52,18 @@ interface WatchWorkerResult {
  * resurrect a deleted watch, or silently evict one at the count cap.
  */
 async function askWorker(
-  op: 'sync' | 'check' | 'create' | 'pause' | 'resume' | 'delete' | 'clear-notices',
-  extra: { id?: string; input?: WatchInput } = {},
+  op:
+    | 'sync'
+    | 'check'
+    | 'create'
+    | 'pause'
+    | 'resume'
+    | 'delete'
+    | 'clear-notices'
+    | 'legacy-preview'
+    | 'claim-legacy'
+    | 'discard-legacy',
+  extra: { id?: string; input?: WatchInput; legacyFingerprint?: string } = {},
 ): Promise<WatchWorkerResult> {
   const result = (await chrome.runtime.sendMessage({ type: WATCH_REQUEST, op, ...extra }).catch(() => undefined)) as
     WatchWorkerResult | undefined;
@@ -76,6 +107,9 @@ export function WatchesCard() {
   const [maxRuns, setMaxRuns] = useState('100');
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [legacy, setLegacy] = useState<LegacyWatchPlan | null>(null);
+  const [legacyNotice, setLegacyNotice] = useState('');
+  const [confirmDiscardLegacy, setConfirmDiscardLegacy] = useState(false);
 
   const reload = useCallback(() => {
     void listWatches()
@@ -83,6 +117,12 @@ export function WatchesCard() {
       .catch(() => undefined);
     void listWatchNotices()
       .then(setNotices)
+      .catch(() => undefined);
+    // Counts preview only: quarantined email-keyed partitions, nothing moves.
+    void askWorker('legacy-preview')
+      .then(result => {
+        if (result.ok && result.legacy) setLegacy(result.legacy);
+      })
       .catch(() => undefined);
   }, []);
   useEffect(reload, [reload]);
@@ -156,6 +196,39 @@ export function WatchesCard() {
     const result = await askWorker('delete', { id: watch.id });
     setConfirmDeleteId(null);
     setError(result.ok ? null : (result.error ?? 'Could not delete the watch.'));
+    reload();
+  };
+
+  const claimLegacy = async () => {
+    const result = await askWorker('claim-legacy', { legacyFingerprint: legacy?.fingerprint });
+    if (!result.ok) {
+      setError(result.error ?? 'Claim failed — nothing was moved.');
+    } else {
+      const parts = [
+        `Claimed ${result.claimed ?? 0} earlier watch(es) and ${result.noticesClaimed ?? 0} alert(s) for the current account/local space.`,
+      ];
+      if (result.duplicatesSkipped) parts.push(`${result.duplicatesSkipped} duplicate(s) skipped.`);
+      if (result.overflow)
+        parts.push(
+          `${result.overflow} watch(es) did not fit and stay held aside — delete watches here, then claim again. No existing watch was removed.`,
+        );
+      setLegacyNotice(parts.join(' '));
+      if (result.legacy) setLegacy(result.legacy);
+    }
+    reload();
+  };
+
+  const discardLegacy = async () => {
+    setConfirmDiscardLegacy(false);
+    const result = await askWorker('discard-legacy', { legacyFingerprint: legacy?.fingerprint });
+    if (!result.ok) {
+      setError(result.error ?? 'Discard failed — nothing was removed.');
+    } else {
+      setLegacyNotice(
+        `Discarded ${result.discardedWatches ?? 0} held-aside watch(es) and ${result.discardedNotices ?? 0} alert(s) from ${result.discardedPartitions ?? 0} earlier partition(s).`,
+      );
+      if (result.legacy) setLegacy(result.legacy);
+    }
     reload();
   };
 
@@ -290,6 +363,49 @@ export function WatchesCard() {
               : ''}
         </span>
       </div>
+      {legacyNotice ? <Notice tone="ok">{legacyNotice}</Notice> : null}
+      {legacy && legacy.partitions > 0 ? (
+        <div className="rounded border border-amber-300 p-2 text-sm dark:border-amber-800">
+          <p>
+            {legacy.watches} watch(es) and {legacy.notices} alert(s) in {legacy.partitions} earlier email-keyed
+            partition(s) are quarantined: no account can see or run them, and they are never assigned automatically.
+            Claim them for the current account/local space only if they are yours, or discard them.
+          </p>
+          <p className="text-xs opacity-80" role="status">
+            This workspace holds {legacy.current} of {legacy.cap} watches. Claiming now moves {legacy.willClaim}{' '}
+            watch(es) and {legacy.noticesWillClaim} alert(s)
+            {legacy.duplicates ? `, skips ${legacy.duplicates} duplicate(s)` : ''}
+            {legacy.overflow
+              ? `, and leaves ${legacy.overflow} watch(es) held aside because they do not fit — delete watches here, then claim again. No existing watch is ever removed to make room.`
+              : '. No existing watch is ever removed to make room.'}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button disabled={legacy.willClaim === 0 && legacy.duplicates === 0} onClick={() => void claimLegacy()}>
+              Claim {legacy.willClaim} watch(es) for current account
+            </Button>
+            {confirmDiscardLegacy ? (
+              <>
+                <Button variant="danger" onClick={() => void discardLegacy()}>
+                  Confirm discard {legacy.watches} watch(es)
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmDiscardLegacy(false)}>
+                  Keep
+                </Button>
+              </>
+            ) : (
+              <Button variant="danger" onClick={() => setConfirmDiscardLegacy(true)}>
+                Discard quarantined
+              </Button>
+            )}
+          </div>
+          {legacy.willClaim === 0 && legacy.duplicates === 0 ? (
+            <p className="text-xs opacity-80">
+              This workspace is full, so nothing can move yet. Delete a watch first — the quarantined watches stay held
+              aside until then.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {notices.length ? (
         <div className="rounded border border-nb-border/60 p-2 text-sm">
           <div className="flex items-center gap-2">

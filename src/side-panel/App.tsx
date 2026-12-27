@@ -37,6 +37,7 @@ import { AccountCard, useAccountStatus } from './AccountCard';
 import { websiteUrl } from '@src/ui/links';
 import { BUILD_ID } from '@src/lumatrail/build-id';
 import { WatchNotices } from './WatchNotices';
+import { principalSwitch, SYNC_CONFIG_KEY } from '@src/store/principal';
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
@@ -128,9 +129,13 @@ export function App() {
   const [historyBannerDismissedFor, setHistoryBannerDismissedFor] = useState<string | null>(null);
   /** Files attached to the next message, already in the blob store. */
   const [files, setFiles] = useState<PendingFile[]>([]);
+  const filesRef = useRef<PendingFile[]>([]);
+  filesRef.current = files;
   const [attachError, setAttachError] = useState<string | null>(null);
   // Selections arrive from the context menu as quote chips for the next message.
   const [quotes, setQuotes] = useState<Array<{ text: string; url: string; title: string }>>([]);
+  const [principalEpoch, setPrincipalEpoch] = useState(0);
+  const lastPrincipalClear = useRef(0);
   const quotesTaken = useRef(0);
   useEffect(() => {
     const fresh = state.selections.slice(quotesTaken.current);
@@ -145,6 +150,51 @@ export function App() {
     // Never past the cap, even when a screenshot arrives after other files filled the message.
     if (fresh.length) setFiles(current => [...current, ...fresh].slice(0, MAX_FILES));
   }, [state.attached]);
+  /**
+   * Principal switch (.30.2 stale-panel fix): an already-open panel must
+   * not keep showing A's chat/alerts or holding A's drafts after B
+   * signs in. Worker event + storage change both call this; the short
+   * dedupe window stops the second signal erasing a draft B just typed.
+   * Remounting Composer/Cards/AccountCard/WatchNotices by epoch clears
+   * their internal text, menus and alert rows too.
+   */
+  const clearForPrincipalChange = useCallback(() => {
+    const now = Date.now();
+    if (now - lastPrincipalClear.current < 1000) return;
+    lastPrincipalClear.current = now;
+    dispatch({ type: 'principal_changed', seq: 0, conversationId: null });
+    setPrincipalEpoch(epoch => epoch + 1);
+    // Account card stays open if it was (sign-out/sign-in from this
+    // panel): the epoch remount clears A's drafts and it re-renders
+    // for B. Closing it would strand the user mid-flow.
+    setDraftMode(null);
+    setDraftPair(null);
+    setHistoryOpen(false);
+    setAutoNotice(false);
+    setHeld(null);
+    setPendingTabs([]);
+    setConfirmNewChat(false);
+    setDraft('');
+    setHistoryBannerDismissedFor(null);
+    for (const f of filesRef.current) if (f.preview) URL.revokeObjectURL(f.preview);
+    setFiles([]);
+    setAttachError(null);
+    setQuotes([]);
+    quotesTaken.current = 0;
+    taken.current = 0;
+    void refreshAccount();
+  }, [refreshAccount]);
+  const clearPrincipalRef = useRef(clearForPrincipalChange);
+  clearPrincipalRef.current = clearForPrincipalChange;
+  useEffect(() => {
+    const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local') return;
+      const change = changes[SYNC_CONFIG_KEY];
+      if (change && principalSwitch(change.oldValue, change.newValue)) clearPrincipalRef.current();
+    };
+    chrome.storage?.onChanged?.addListener(listener);
+    return () => chrome.storage?.onChanged?.removeListener(listener);
+  }, []);
   const clearFiles = () => {
     for (const f of files) if (f.preview) URL.revokeObjectURL(f.preview);
     setFiles([]);
@@ -205,7 +255,8 @@ export function App() {
         created.onEvent(event => {
           // An export arrives as Markdown for this panel, and is saved as a file.
           if (event.type === 'export') downloadText(event.filename, event.markdown);
-          dispatch(event);
+          if (event.type === 'principal_changed') clearPrincipalRef.current();
+          else dispatch(event);
         });
         created.subscribe();
         setClient(created);
@@ -462,7 +513,7 @@ export function App() {
           </button>
         </div>
       ) : null}
-      <WatchNotices />
+      <WatchNotices key={`watch-${principalEpoch}`} />
       {!empty ? (
         <Transcript
           entries={state.entries}
@@ -496,6 +547,7 @@ export function App() {
           </div>
           {state.loaded ? (
             <AccountCard
+              key={`account-${principalEpoch}`}
               connected={!!account.connected}
               forceOpen={accountOpen}
               onClose={() => setAccountOpen(false)}
@@ -523,6 +575,7 @@ export function App() {
         </div>
       )}
       <HistoryDrawer
+        key={`history-${principalEpoch}`}
         open={historyOpen}
         onOpenChange={setHistoryOpen}
         items={state.history}
@@ -550,6 +603,7 @@ export function App() {
       </div>
       {accountOpen && !empty ? (
         <AccountCard
+          key={`account-open-${principalEpoch}`}
           connected={!!account.connected}
           forceOpen
           onClose={() => setAccountOpen(false)}
@@ -557,6 +611,7 @@ export function App() {
         />
       ) : null}
       <Cards
+        key={`cards-${principalEpoch}`}
         prompts={state.prompts}
         answer={(promptId, answer) => client?.send({ type: 'answer', promptId, answer })}
       />
@@ -595,6 +650,7 @@ export function App() {
         }}
       />
       <Composer
+        key={`composer-${principalEpoch}`}
         active={active}
         mode={mode}
         model={model}

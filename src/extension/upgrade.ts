@@ -13,7 +13,7 @@ import type { ModelRef, ProviderConfig, ProviderKind, SiteRuleEntry, UpgradeReco
 import { addFirstShortcuts } from './first-run';
 import { WHATS_NEW_KEY } from '@src/store/whats-new';
 import type { WhatsNewState } from '@src/store/whats-new';
-import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
+import { WHATS_NEW, whatsNewRelease } from '@src/ui/whats-new';
 
 // ---- Providers ----
 
@@ -355,7 +355,7 @@ async function moveSettings(stored: Record<string, unknown>, favorites: number):
   };
   items[UPGRADE_KEY] = record;
   // The release's What's new card, with this update's rows, unless it was already opened (and maybe closed).
-  const release = releaseOf(chrome.runtime.getManifest().version);
+  const release = whatsNewRelease(chrome.runtime.getManifest().version);
   if (WHATS_NEW[release] && (now[WHATS_NEW_KEY] as WhatsNewState | undefined)?.version !== release) {
     items[WHATS_NEW_KEY] = { version: release, dismissed: false } satisfies WhatsNewState;
   }

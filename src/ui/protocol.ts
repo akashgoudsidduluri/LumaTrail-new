@@ -255,6 +255,8 @@ export type PanelEventBody =
   | { type: 'attached'; ref: AttachmentRef; preview?: string }
   /** The conversation this panel now shows: its tab's, a new one, or one opened from Recent tasks. */
   | { type: 'bound'; conversationId: string | null }
+  /** Principal changed: every open panel drops the prior principal's chat, prompts, history and drafts at once. */
+  | { type: 'principal_changed' }
   | { type: 'export'; conversationId: string; filename: string; markdown: string }
   | { type: 'error'; message: string };
 

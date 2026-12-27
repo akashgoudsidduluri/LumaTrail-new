@@ -2,6 +2,7 @@
 // Each write is awaited until its transaction completes, so an entry the caller was told about is on disk (the intent
 // record before a mutation relies on this).
 import { db } from './db';
+import { currentPrincipal, isPrincipal, ownerVisibleTo, QUARANTINE_OWNER } from './principal';
 import type { Conversation, Entry, EntryBody, PermissionMode, RunRecord, StoredBlob } from './types';
 
 export const TITLE_LENGTH = 60;
@@ -36,10 +37,16 @@ export async function createConversation(init: {
   mode: PermissionMode;
   title?: string;
   tabs?: number[];
+  /** Explicit owner (restore/import/tests); default: the current principal. */
+  owner?: string;
 }): Promise<Conversation> {
   const at = now();
   const conversation: Conversation = {
     id: newId(),
+    // Ownership is assigned at creation and never changes (.30.2): the
+    // principal signed in (or the local principal) at this moment owns
+    // the conversation for its whole life.
+    owner: init.owner ?? (await currentPrincipal()),
     title: init.title ?? '',
     createdAt: at,
     updatedAt: at,
@@ -52,36 +59,101 @@ export async function createConversation(init: {
   return conversation;
 }
 
-export async function getConversation(id: string): Promise<Conversation | undefined> {
+export async function getConversation(id: string, principal?: string): Promise<Conversation | undefined> {
+  const conversation = await (await db()).get('conversations', id);
+  if (!conversation) return undefined;
+  // Another principal's conversation does not exist for this caller:
+  // direct open by id is filtered exactly like list/search (.30.2).
+  return ownerVisibleTo(conversation.owner, principal ?? (await currentPrincipal())) ? conversation : undefined;
+}
+
+/** Unfiltered read for ownership administration (purge/claim/collect). */
+export async function getConversationAnyOwner(id: string): Promise<Conversation | undefined> {
   return (await db()).get('conversations', id);
 }
 
 /** Newest first. A query matches the title, case-insensitively. */
-export async function listConversations(query?: string): Promise<Conversation[]> {
+export async function listConversations(query?: string, principal?: string): Promise<Conversation[]> {
+  const owner = principal ?? (await currentPrincipal());
   const all = await (await db()).getAllFromIndex('conversations', 'updatedAt');
   const q = query?.trim().toLowerCase();
-  return all.reverse().filter(c => !q || c.title.toLowerCase().includes(q));
+  return all.reverse().filter(c => ownerVisibleTo(c.owner, owner) && (!q || c.title.toLowerCase().includes(q)));
 }
+
+/** Every conversation regardless of owner (collect/purge/claim only). */
+export async function listAllConversations(): Promise<Conversation[]> {
+  return (await db()).getAll('conversations');
+}
+
+/**
+ * Legacy conversations with no principal owner (pre-.30.2 records, or
+ * imports stamped quarantined): visible to nobody, counted here so the
+ * user can explicitly claim or discard them. Never auto-assigned to
+ * the first account that signs in or collects history (.30.2).
+ */
+export async function quarantinedConversations(): Promise<Conversation[]> {
+  const all = await listAllConversations();
+  return all.filter(c => !isPrincipal(c.owner));
+}
+
+/** Explicit user claim: quarantined conversations become `principal`'s. */
+export async function claimQuarantinedConversations(principal?: string): Promise<number> {
+  const owner = principal ?? (await currentPrincipal());
+  if (!isPrincipal(owner)) return 0;
+  const database = await db();
+  const tx = database.transaction('conversations', 'readwrite');
+  let claimed = 0;
+  for (const c of await tx.store.getAll()) {
+    if (!isPrincipal(c.owner)) {
+      await tx.store.put({ ...current(c), owner });
+      claimed++;
+    }
+  }
+  await tx.done;
+  return claimed;
+}
+
+/** Explicit user discard of quarantined conversations and their data. */
+export async function discardQuarantinedConversations(): Promise<number> {
+  const quarantined = await quarantinedConversations();
+  for (const c of quarantined) await deleteConversationAnyOwner(c.id);
+  return quarantined.length;
+}
+
+export { QUARANTINE_OWNER };
 
 export async function updateConversation(
   id: string,
   patch: Partial<Omit<Conversation, 'id' | 'createdAt'>>,
 ): Promise<Conversation | undefined> {
+  const principal = await currentPrincipal();
   const database = await db();
   const tx = database.transaction('conversations', 'readwrite');
   const stored = await tx.store.get(id);
-  if (!stored) {
+  if (!stored || !ownerVisibleTo(stored.owner, principal)) {
     await tx.done;
     return undefined;
   }
-  const next = { ...current(stored), ...patch, updatedAt: patch.updatedAt ?? now() };
+  // Owner is immutable: a patch can never move a conversation between
+  // principals (.30.2).
+  const rest = { ...patch };
+  delete rest.owner;
+  const next = { ...current(stored), ...rest, owner: stored.owner, updatedAt: patch.updatedAt ?? now() };
   await tx.store.put(next);
   await tx.done;
   return next;
 }
 
-/** Deletes a conversation with its entries, attachments and run record. */
+/** Deletes a conversation with its entries, attachments and run record.
+ *  Only its owning principal may delete it through this path. */
 export async function deleteConversation(id: string): Promise<void> {
+  const conversation = await getConversationAnyOwner(id);
+  if (!conversation || !ownerVisibleTo(conversation.owner, await currentPrincipal())) return;
+  await deleteConversationAnyOwner(id);
+}
+
+/** Unfiltered delete for purge/claim administration. */
+export async function deleteConversationAnyOwner(id: string): Promise<void> {
   const database = await db();
   const tx = database.transaction(['conversations', 'entries', 'blobs', 'runs'], 'readwrite');
   await tx.objectStore('conversations').delete(id);
@@ -102,11 +174,12 @@ export async function appendEntry<T extends EntryBody>(
   body: T,
   options: { parentId?: string | null; keepLeaf?: boolean; id?: string } = {},
 ): Promise<Entry & T> {
+  const principal = await currentPrincipal();
   const database = await db();
   const tx = database.transaction(['conversations', 'entries'], 'readwrite');
   const conversations = tx.objectStore('conversations');
   const conversation = await conversations.get(conversationId);
-  if (!conversation) {
+  if (!conversation || !ownerVisibleTo(conversation.owner, principal)) {
     await tx.done;
     throw new Error(`Conversation ${conversationId} does not exist`);
   }
@@ -125,10 +198,13 @@ export async function appendEntry<T extends EntryBody>(
 
 /** Replaces an entry in place (used for entries that are updated as they complete, never for messages sent). */
 export async function putEntry(entry: Entry): Promise<void> {
+  const conversation = await getConversation(entry.conversationId);
+  if (!conversation) throw new Error(`Conversation ${entry.conversationId} does not exist`);
   await (await db()).put('entries', entry);
 }
 
 export async function getEntries(conversationId: string): Promise<Entry[]> {
+  if (!(await getConversation(conversationId))) return [];
   return (await db()).getAllFromIndex('entries', 'conversationId', conversationId);
 }
 
@@ -157,15 +233,20 @@ export async function setLeaf(conversationId: string, leafId: string | null): Pr
 }
 
 export async function getRun(conversationId: string): Promise<RunRecord | undefined> {
+  if (!(await getConversation(conversationId))) return undefined;
   return (await db()).get('runs', conversationId);
 }
 
 export async function putRun(run: RunRecord): Promise<void> {
-  await (await db()).put('runs', { ...run, updatedAt: now() });
+  const conversation = await getConversationAnyOwner(run.conversationId);
+  await (await db()).put('runs', { ...run, owner: run.owner ?? conversation?.owner, updatedAt: now() });
 }
 
 export async function listRuns(): Promise<RunRecord[]> {
-  return (await db()).getAll('runs');
+  const owner = await currentPrincipal();
+  const [runs, conversations] = await Promise.all([(await db()).getAll('runs'), listAllConversations()]);
+  const visible = new Set(conversations.filter(c => ownerVisibleTo(c.owner, owner)).map(c => c.id));
+  return runs.filter(r => visible.has(r.conversationId));
 }
 
 export async function putBlob(blob: StoredBlob): Promise<void> {
@@ -177,7 +258,19 @@ export async function getBlob(id: string): Promise<StoredBlob | undefined> {
 }
 
 export async function listBlobs(conversationId: string): Promise<StoredBlob[]> {
+  if (!(await getConversation(conversationId))) return [];
   return (await db()).getAllFromIndex('blobs', 'conversationId', conversationId);
+}
+
+/**
+ * Purge every record of one principal (.30.2 account deletion): its
+ * conversations with entries/attachments/run records. Other
+ * principals and quarantined legacy records are untouched.
+ */
+export async function purgePrincipalConversations(principal: string): Promise<number> {
+  const mine = (await listAllConversations()).filter(c => c.owner === principal);
+  for (const c of mine) await deleteConversationAnyOwner(c.id);
+  return mine.length;
 }
 
 export async function deleteEverything(): Promise<void> {

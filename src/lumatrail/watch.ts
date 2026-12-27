@@ -15,6 +15,8 @@ import {
   extractFirstPrice,
   extractList,
   extractNumber,
+  identityMatchesBaseline,
+  productIdentity,
   extractPrice,
   extractValue,
   findAll,
@@ -62,7 +64,8 @@ export type WatchConditionKind = (typeof WATCH_CONDITION_KINDS)[number];
 export type WatchState = 'active' | 'paused' | 'expired' | 'exhausted';
 export type WatchRunStatus = 'ok' | 'triggered' | 'blocked' | 'error' | 'uncertain';
 export type WatchExtract = 'price' | 'number' | 'text' | 'list' | 'value' | 'http-status';
-export type WatchNoticeKind = 'triggered' | 'blocked' | 'error' | 'uncertain' | 'expired' | 'exhausted';
+export type WatchNoticeKind =
+  'triggered' | 'blocked' | 'error' | 'uncertain' | 'expired' | 'exhausted' | 'product-changed';
 
 export interface WatchSource {
   kind: 'page';
@@ -104,7 +107,7 @@ export interface WatchRecipe {
   maxRuns: number;
   runs: number;
   state: WatchState;
-  pauseReason?: 'user' | 'blocked';
+  pauseReason?: 'user' | 'blocked' | 'product-changed';
   onTrigger: 'notify';
   windowHours?: number;
   nextRunAt?: number;
@@ -121,6 +124,10 @@ export interface WatchRecipe {
   baselineHash?: string;
   baselineList?: string[];
   baselineCurrency?: string;
+  /** Variant fingerprint from the first trustworthy sample (.30.2). */
+  variantFingerprint?: string;
+  /** Product name at baseline, for the product-changed notice. */
+  baselineProduct?: string;
   /** Proof keys for absence conditions: presence was actually observed once. */
   absenceProof?: string[];
   history: WatchHistoryEntry[];
@@ -523,6 +530,12 @@ export interface WatchEvaluation {
   baselineHash?: string;
   baselineList?: string[];
   baselineCurrency?: string;
+  /** Variant fingerprint from the first trustworthy sample (.30.2). */
+  variantFingerprint?: string;
+  /** Product name at baseline, for the product-changed notice. */
+  baselineProduct?: string;
+  /** Whole product changed at a stable URL: suspend, never alert. */
+  productChanged?: boolean;
   /** Proof keys for absence conditions: presence was actually observed once. */
   absenceProof?: string[];
 }
@@ -929,6 +942,34 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
     };
   }
 
+  // Variant baseline (.30.2): a price watch binds to the product seen
+  // at its first trustworthy sample. If the whole product at this URL
+  // changed (heading and offer agreeing about a different item), price
+  // alerts suspend with a product-changed notice instead of alerting
+  // for the original item at the new item's price.
+  const hasPrice = (c: WatchCondition): boolean => c.kind === 'price-below' || (c.conditions ?? []).some(hasPrice);
+  // A selector narrows the price node; it must not bypass variant
+  // identity (.30.2 eval): the page heading still names the product,
+  // and a selector retargeted at another variant's price is exactly
+  // the swap the fingerprint exists to catch.
+  const identity = hasPrice(watch.condition) ? productIdentity(root) : null;
+  if (
+    identity &&
+    watch.variantFingerprint &&
+    identity.name &&
+    !identityMatchesBaseline(watch.variantFingerprint, identity)
+  ) {
+    return {
+      status: 'uncertain',
+      triggered: false,
+      productChanged: true,
+      detail:
+        `Product changed: this page now shows “${identity.name.slice(0, 80)}”` +
+        `${watch.baselineProduct ? `, but the watch is for “${watch.baselineProduct.slice(0, 80)}”` : ''}. ` +
+        'Price alerts are suspended and the watch is paused — resume it only if the new product is the one you want, or delete and recreate it.',
+      value: identity.name.slice(0, 120),
+    };
+  }
   const outcome = evaluateLevel(watch.condition, ctx, watch.extract, watch.selector);
   if (outcome.kind === 'uncertain')
     return {
@@ -947,12 +988,16 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
     value: outcome.value,
     wasTrue: nowTrue,
     baselineCurrency: outcome.currency ?? watch.baselineCurrency,
+    // First trustworthy price sample establishes the variant baseline.
+    variantFingerprint: watch.variantFingerprint ?? (identity?.fingerprint || undefined),
+    baselineProduct: watch.baselineProduct ?? (identity?.name ? identity.name.slice(0, 160) : undefined),
     absenceProof: outcome.proof,
   };
 }
 
 export function watchAlerts(prev: WatchRecipe, next: WatchRecipe, evaluation: WatchEvaluation): WatchNoticeKind[] {
   const kinds: WatchNoticeKind[] = [];
+  if (evaluation.productChanged) kinds.push('product-changed');
   if (evaluation.triggered) kinds.push('triggered');
   if (evaluation.status === 'blocked') {
     if (prev.consecutiveBlocked === 0) kinds.push('blocked');
@@ -982,6 +1027,8 @@ export function applyWatchRun(watch: WatchRecipe, evaluation: WatchEvaluation, n
     baselineHash: evaluation.baselineHash ?? watch.baselineHash,
     baselineList: evaluation.baselineList ?? watch.baselineList,
     baselineCurrency: evaluation.baselineCurrency ?? watch.baselineCurrency,
+    variantFingerprint: evaluation.variantFingerprint ?? watch.variantFingerprint,
+    baselineProduct: evaluation.baselineProduct ?? watch.baselineProduct,
     absenceProof: evaluation.absenceProof?.length
       ? [...new Set([...(watch.absenceProof ?? []), ...evaluation.absenceProof])].slice(-16)
       : watch.absenceProof,
@@ -992,7 +1039,10 @@ export function applyWatchRun(watch: WatchRecipe, evaluation: WatchEvaluation, n
   };
   if (now >= next.expiresAt) next.state = 'expired';
   else if (next.runs >= next.maxRuns) next.state = 'exhausted';
-  else if (evaluation.status === 'blocked' && next.consecutiveBlocked >= WATCH_BLOCKED_PAUSE_AFTER) {
+  else if (evaluation.productChanged) {
+    next.state = 'paused';
+    next.pauseReason = 'product-changed';
+  } else if (evaluation.status === 'blocked' && next.consecutiveBlocked >= WATCH_BLOCKED_PAUSE_AFTER) {
     next.state = 'paused';
     next.pauseReason = 'blocked';
   } else {
@@ -1089,7 +1139,12 @@ export function sanitizeWatches(raw: unknown): WatchRecipe[] {
       maxRuns: valid.input.maxRuns,
       runs: Math.max(0, Math.floor(Number(w.runs) || 0)),
       state,
-      pauseReason: state === 'paused' ? (w.pauseReason === 'blocked' ? 'blocked' : 'user') : undefined,
+      pauseReason:
+        state === 'paused'
+          ? w.pauseReason === 'blocked' || w.pauseReason === 'product-changed'
+            ? w.pauseReason
+            : 'user'
+          : undefined,
       onTrigger: 'notify',
       windowHours: valid.input.windowHours,
       nextRunAt,
@@ -1107,6 +1162,8 @@ export function sanitizeWatches(raw: unknown): WatchRecipe[] {
         ? w.baselineList.filter((x): x is string => typeof x === 'string').slice(0, WATCH_BASELINE_LIST_CAP)
         : undefined,
       baselineCurrency: typeof w.baselineCurrency === 'string' ? w.baselineCurrency : undefined,
+      variantFingerprint: typeof w.variantFingerprint === 'string' ? w.variantFingerprint.slice(0, 500) : undefined,
+      baselineProduct: typeof w.baselineProduct === 'string' ? w.baselineProduct.slice(0, 160) : undefined,
       absenceProof: Array.isArray(w.absenceProof)
         ? w.absenceProof.filter((x): x is string => typeof x === 'string' && x.length <= 80).slice(0, 16)
         : undefined,
@@ -1125,7 +1182,15 @@ export function sanitizeWatches(raw: unknown): WatchRecipe[] {
 
 export function sanitizeWatchNotices(raw: unknown): WatchNotice[] {
   if (!Array.isArray(raw)) return [];
-  const kinds: readonly string[] = ['triggered', 'blocked', 'error', 'uncertain', 'expired', 'exhausted'];
+  const kinds: readonly string[] = [
+    'triggered',
+    'blocked',
+    'error',
+    'uncertain',
+    'expired',
+    'exhausted',
+    'product-changed',
+  ];
   return raw
     .filter(
       (n): n is WatchNotice =>

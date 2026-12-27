@@ -54,6 +54,10 @@ import {
   validateCategoryPlaintext,
 } from '@src/store/sync';
 import { removeMemoryWorkspaceFacts } from '@src/store/long-term-memory';
+import { purgePrincipalConversations } from '@src/store/conversations';
+import { eraseWatchWorkspace } from '@src/store/watches';
+import { purgePrincipalNotifications } from '@src/store/notifications';
+import { syncPrincipal, validPrincipalId } from '@src/store/principal';
 import {
   assertIdentityEpoch,
   assertWipeEpoch,
@@ -146,6 +150,8 @@ async function api(
 interface SyncIdentity {
   serverUrl: string;
   email: string;
+  /** Immutable account id (.30.2); '' for a pre-.30.2 session. */
+  principalId: string;
   /** Token to send: only when its stored binding matched this owner. */
   token: string;
   deviceId: string;
@@ -156,13 +162,56 @@ interface SyncIdentity {
 }
 
 async function captureIdentity(): Promise<SyncIdentity> {
-  const config = await getSyncConfig();
+  let config = await getSyncConfig();
+  // Backfill (.30.2): a pre-.30.2 session has a token but no principal
+  // id. Ask the server who this token belongs to and bind it; until
+  // then the workspace is the pending-principal partition, which
+  // reaches no legacy or other-account data.
+  if (
+    config.token &&
+    !config.principalId &&
+    config.tokenServerUrl === config.serverUrl &&
+    normalizeSyncEmail(config.tokenEmail) === config.email
+  ) {
+    const epochs = captureEpochs();
+    const asked = { serverUrl: config.serverUrl, email: config.email, token: config.token };
+    try {
+      const res = await api(config.serverUrl, '/v1/account', {}, { token: config.token });
+      const j = res.ok ? await readJson(res) : {};
+      if (validPrincipalId(j.principalId) && normalizeSyncEmail(String(j.email ?? '')) === config.email) {
+        const principalId = j.principalId;
+        // Race (.30.2 eval): the account may have switched/signed out
+        // while /v1/account was in flight. Persisting unconditionally
+        // bound the NEW account's token to the OLD principal, giving it
+        // the old partition. Re-read inside the data lock and write
+        // only if the exact session we asked about is still current.
+        config = await withDataLock(async () => {
+          assertWipeEpoch(epochs.wipeEpoch, 'Principal backfill');
+          assertIdentityEpoch(epochs.identityEpoch, 'Principal backfill');
+          const current = await getSyncConfig();
+          if (
+            current.serverUrl !== asked.serverUrl ||
+            current.email !== asked.email ||
+            current.token !== asked.token ||
+            current.principalId
+          )
+            return current;
+          return setSyncConfig({ principalId, tokenPrincipalId: principalId });
+        });
+      }
+    } catch {
+      // Offline/old server or identity changed mid-backfill: stay
+      // pending-principal / current identity, fail closed.
+      config = await getSyncConfig().catch(() => config);
+    }
+  }
   const bound =
     !!config.token &&
     tokenBindingMatches({ serverUrl: config.tokenServerUrl, email: config.tokenEmail }, config.serverUrl, config.email);
   return {
     serverUrl: config.serverUrl,
     email: config.email,
+    principalId: bound && config.principalId === config.tokenPrincipalId ? config.principalId : '',
     token: bound ? config.token : '',
     deviceId: config.deviceId,
     categories: { ...config.categories },
@@ -178,8 +227,10 @@ async function captureIdentity(): Promise<SyncIdentity> {
  * The token itself never leaves the worker; any sign-in, sign-out,
  * server change or category change yields a different revision.
  */
-async function revisionOf(id: Pick<SyncIdentity, 'serverUrl' | 'email' | 'token' | 'categories'>): Promise<string> {
-  const material = JSON.stringify([id.serverUrl, id.email, id.token, id.categories]);
+async function revisionOf(
+  id: Pick<SyncIdentity, 'serverUrl' | 'email' | 'principalId' | 'token' | 'categories'>,
+): Promise<string> {
+  const material = JSON.stringify([id.serverUrl, id.email, id.principalId, id.token, id.categories]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   return [...new Uint8Array(digest)]
     .slice(0, 16)
@@ -230,6 +281,7 @@ async function assertIdentity(id: SyncIdentity): Promise<void> {
   if (
     config.serverUrl !== id.serverUrl ||
     config.email !== id.email ||
+    (id.principalId && config.principalId !== id.principalId) ||
     (id.token && config.token !== id.token) ||
     JSON.stringify(config.categories) !== JSON.stringify(id.categories)
   )
@@ -306,6 +358,14 @@ async function persistSession(
   if (typeof token !== 'string' || token.length < 16 || token.length > 512)
     throw new Error('Sync server returned an invalid session token');
   const accountEmail = checkedEmail(typeof j.email === 'string' && j.email ? j.email : email);
+  // Fail closed (.30.2): without the immutable account id this session
+  // cannot own local data safely (email is reusable). Old servers must
+  // be updated; nothing is persisted for such a session.
+  if (!validPrincipalId(j.principalId))
+    throw new Error(
+      'This sync server is too old: it did not return an account id, so sign-in was refused rather than keying your data by email. Update the server and sign in again.',
+    );
+  const principalId = j.principalId;
   await withDataLock(async () => {
     assertWipeEpoch(epochs.wipeEpoch, 'Sign-in');
     assertIdentityEpoch(epochs.identityEpoch, 'Sign-in');
@@ -315,6 +375,8 @@ async function persistSession(
       token,
       tokenServerUrl: serverUrl,
       tokenEmail: accountEmail,
+      principalId,
+      tokenPrincipalId: principalId,
       ...(extra.googleClientId ? { googleClientId: extra.googleClientId } : {}),
     });
   });
@@ -350,7 +412,7 @@ export async function syncPush(passphrase: string, expectedRevision?: string): P
   for (const category of SYNC_CATEGORIES) {
     if (!id.categories[category]) continue;
     const version = (id.versions[category] ?? 0) + 1;
-    const collected = await collectCategory(category, memoryWorkspaceForOwner(id.serverUrl, id.email));
+    const collected = await collectCategory(category, memoryWorkspaceForOwner(id.serverUrl, id.email, id.principalId));
     if (!collected) {
       done.push(
         `${category} skipped (no vault exists yet — create one in Settings → Memory → Vault, or turn vault sync off)`,
@@ -412,6 +474,14 @@ export async function syncPull(passphrase: string, expectedRevision?: string): P
     // while it was in flight it is rejected before decrypt/apply/cursor.
     await assertIdentity(id);
     if (env.version <= (id.versions[category] ?? 0)) continue;
+    // Version poisoning (.30.2 eval): a stolen session / hostile server
+    // tombstone at version 2^31-1 would pin the cursor forever. A jump
+    // no honest device makes (one version per push) is refused and the
+    // cursor is not committed.
+    if (env.version > (id.versions[category] ?? 0) + 100_000)
+      throw new Error(
+        `${category}: server version ${env.version} is implausibly far ahead of this device (${id.versions[category] ?? 0}) — refused as poisoned; nothing applied. Delete the category on a trusted device or contact the server operator.`,
+      );
     if (env.tombstone) {
       await withDataLock(async () => {
         await assertIdentity(id);
@@ -428,7 +498,11 @@ export async function syncPull(passphrase: string, expectedRevision?: string): P
     // final identity check inside the lock is the linearization point.
     const summary = await withDataLock(async () => {
       await assertIdentity(id);
-      const applied = await applyCategory(category, plaintext, memoryWorkspaceForOwner(id.serverUrl, id.email)); // schema/allowlist inside
+      const applied = await applyCategory(
+        category,
+        plaintext,
+        memoryWorkspaceForOwner(id.serverUrl, id.email, id.principalId),
+      ); // schema/allowlist inside
       await commitSyncCursor(id.serverUrl, id.email, category, env.version);
       return applied;
     });
@@ -760,7 +834,7 @@ export async function syncLogout(expectedRevision?: string): Promise<void> {
       config.token === id.token &&
       syncOwnerKey(config.serverUrl, config.email) === syncOwnerKey(id.serverUrl, id.email)
     )
-      await setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '' });
+      await setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '', principalId: '', tokenPrincipalId: '' });
   });
 }
 
@@ -809,10 +883,30 @@ export async function syncDeleteAccount(expectedRevision?: string): Promise<void
     // account starts at version 1 and must not inherit a stale cursor.
     const cursors = { ...config.cursors };
     delete cursors[syncOwnerKey(id.serverUrl, id.email)];
+    if (id.principalId) delete cursors[syncPrincipal(id.serverUrl, id.principalId)];
     // .30 P0-1: the deleted account's local facts go with it; other
     // workspaces (local-only, other accounts) are untouched.
-    await removeMemoryWorkspaceFacts(memoryWorkspaceForOwner(id.serverUrl, id.email));
-    await setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '', email: '', versions: {}, cursors });
+    await removeMemoryWorkspaceFacts(memoryWorkspaceForOwner(id.serverUrl, id.email, id.principalId));
+    // Purge the deleted principal's local records (.30.2): conversations,
+    // watches/notices and inbox alerts go with the account, so a new
+    // account at the same email inherits none of them. Other principals
+    // and quarantined legacy records are untouched.
+    if (id.principalId) {
+      const principal = syncPrincipal(id.serverUrl, id.principalId);
+      await purgePrincipalConversations(principal).catch(() => 0);
+      await eraseWatchWorkspace(principal).catch(() => undefined);
+      await purgePrincipalNotifications(principal).catch(() => 0);
+    }
+    await setSyncConfig({
+      token: '',
+      tokenServerUrl: '',
+      tokenEmail: '',
+      principalId: '',
+      tokenPrincipalId: '',
+      email: '',
+      versions: {},
+      cursors,
+    });
   });
 }
 

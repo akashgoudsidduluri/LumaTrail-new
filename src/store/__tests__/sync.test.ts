@@ -101,6 +101,8 @@ describe('sync token binding (store)', () => {
 
 describe('applyCategory allowlists (store)', () => {
   it('history cannot overwrite sync config / vault keys', async () => {
+    // Local-only workspace: sign out first (.30.1 stale-workspace guard).
+    await store.setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '' });
     await expect(store.applyCategory('history', JSON.stringify({ 'lt.sync.v1': { token: 'pwned' } }))).rejects.toThrow(
       /history/,
     );
@@ -112,6 +114,7 @@ describe('applyCategory allowlists (store)', () => {
   });
 
   it('history round-trips real IndexedDB conversations, entries and attachments (.24 P0)', async () => {
+    await store.setSyncConfig({ token: '', tokenServerUrl: '', tokenEmail: '' });
     const { db, closeDb } = await import('../db');
     const database = await db();
     const at = new Date().toISOString();
@@ -121,6 +124,7 @@ describe('applyCategory allowlists (store)', () => {
       createdAt: at,
       updatedAt: at,
       leafId: 'e1',
+      owner: 'local-only',
       mode: 'ask',
       tabs: [42],
       status: 'done',

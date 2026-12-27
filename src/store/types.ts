@@ -161,6 +161,9 @@ export type RunStatus = 'idle' | 'running' | 'awaiting_user' | 'interrupted' | '
 
 export interface Conversation {
   id: string;
+  /** Immutable owning principal (.30.2): `local:<id>` or `sync:<server>|acct:<id>`.
+   *  Absent on pre-.30.2 records: legacy, quarantined until explicitly claimed. */
+  owner?: string;
   title: string;
   /** The user renamed it; the title no longer follows the first message. */
   titleByUser?: boolean;
@@ -228,6 +231,10 @@ export interface OutcomeReceiptRecord {
   /** The tool's own result line (extension words, bounded). */
   evidence: string;
   at: string;
+  /** Unique proof id (.30.2 eval): one receipt proves one obligation, once. */
+  id?: string;
+  /** Set when this receipt has proved an obligation; never reusable. */
+  consumed?: boolean;
 }
 
 export interface PendingPrompt {
@@ -259,6 +266,21 @@ export interface RunRecord {
   /** Unresolved requested operations + receipts (.30 P0-2); survive restart/resume. */
   unresolved?: UnresolvedOutcomeRecord[];
   receipts?: OutcomeReceiptRecord[];
+  /** Structured requested-effect obligations (.30.2); survive follow-ups, compaction, restart. */
+  obligations?: unknown[];
+  /** Obligation instance ids already proved+consumed (.30.2 eval); replay never re-demands them. */
+  settledObligations?: string[];
+  /** Page-mutation evidence bound to this run's obligations (.30.2). */
+  pageEvidence?: Array<{
+    tool: string;
+    target: string;
+    evidence: string;
+    id?: string;
+    at?: string;
+    consumed?: boolean;
+  }>;
+  /** Owning principal of the conversation this run belongs to (.30.2). */
+  owner?: string;
   /** The session's tabs, to rebuild the layer session. */
   tabs: number[];
   pendingPrompt?: PendingPrompt;

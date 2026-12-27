@@ -23,8 +23,10 @@ export function NoticeCard({
 }) {
   return (
     <section
-      role={alert ? 'alert' : undefined}
-      aria-label={title}
+      // Announced when it appears (.30.2 eval): status (polite) by
+      // default, alert only for a direct result of the user's action.
+      // No aria-label duplicating the heading for screen readers.
+      role={alert ? 'alert' : 'status'}
       className="flex flex-col gap-1.5 rounded-2xl border border-nb-border bg-nb-bg p-3.5 text-sm shadow-soft">
       <div className="flex items-start gap-2">
         <h2 className="min-w-0 flex-1 font-semibold text-nb-fg">{title}</h2>
@@ -38,7 +40,7 @@ export function NoticeCard({
           </button>
         ) : null}
       </div>
-      <p className="leading-relaxed text-nb-muted">{children}</p>
+      <div className="leading-relaxed text-nb-muted">{children}</div>
       {action ? (
         <div className="pt-1">
           <button

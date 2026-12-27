@@ -1,7 +1,7 @@
 // Testing one model, shared by Settings → Providers and the welcome page: the model's API first, then, for the whole
 // test, the probes of Test models. What was learnt is stored on the model's entry, unless the provider's address
 // changed meanwhile, since it describes the old server.
-import { detectContext, isCloudEndpoint, probeAsk, readModelInfo, testConnection } from '@src/llm';
+import { detectContext, probeAsk, readModelInfo, testConnection } from '@src/llm';
 import type { ConnectionResult, LearntFacts } from '@src/llm';
 import { providersStorage } from '@src/store/settings';
 import type { ModelEntry, ProviderConfig } from '@src/store/settings';
@@ -24,8 +24,10 @@ export function listProblem(error: unknown, local: boolean): { message: string; 
   return { originRefused: !!e.originRefused && local, message: e.status === 401 ? t('models.keyRefused') : e.message };
 }
 
-/** Adding a model runs the whole test on a cloud endpoint, and reads only the API on a local one. */
-export const wholeTestOnAdd = (provider: ProviderConfig) => isCloudEndpoint(provider.kind, provider.baseUrl);
+/** Adding a model always runs the whole test (.30.2), including the
+ *  tool-calling probe: a connection check alone cannot promise the
+ *  tools tasks need, local or cloud. */
+export const wholeTestOnAdd = (_provider: ProviderConfig) => true;
 
 export async function testModel(
   provider: ProviderConfig,

@@ -9,6 +9,26 @@ import { MEMORY_PROMPT_MAX_CHARS, MEMORY_SCOPES, memoryPromptBlock } from '@src/
 import type { MemoryFact, MemoryScope } from '@src/lumatrail/long-term-memory';
 import { MEMORY_REQUEST } from '@src/ui/protocol';
 
+interface LegacyImportPlan {
+  current: number;
+  cap: number;
+  quarantined: number;
+  duplicates: number;
+  importable: number;
+  willImport: number;
+  overflow: number;
+}
+interface LegacyPartitionPlan {
+  fingerprint?: string;
+  heldPartitions?: number;
+  partitions: number;
+  facts: number;
+  duplicates: number;
+  current: number;
+  cap: number;
+  willClaim: number;
+  overflow: number;
+}
 interface MemoryReply {
   ok?: boolean;
   error?: string;
@@ -16,7 +36,14 @@ interface MemoryReply {
   workspace?: string;
   facts?: MemoryFact[];
   legacyCount?: number;
+  legacyImport?: LegacyImportPlan;
+  legacyPartitions?: LegacyPartitionPlan;
+  claimed?: number;
+  discardedPartitions?: number;
+  discardedFacts?: number;
   imported?: number;
+  duplicatesSkipped?: number;
+  overflow?: number;
   markdown?: string;
 }
 const memoryCommand = (op: string, extra: Record<string, unknown> = {}): Promise<MemoryReply> =>
@@ -34,7 +61,11 @@ export function LongTermMemoryCard() {
   const [notice, setNotice] = useState('');
   const [binding, setBinding] = useState<{ generation: string; workspace: string } | null>(null);
   const [legacyCount, setLegacyCount] = useState(0);
+  const [legacyPlan, setLegacyPlan] = useState<LegacyImportPlan | null>(null);
+  const [partitionPlan, setPartitionPlan] = useState<LegacyPartitionPlan | null>(null);
+  const [confirmDiscardPartitions, setConfirmDiscardPartitions] = useState(false);
   const bindingRef = useRef<{ generation: string; workspace: string } | null>(null);
+  const loadSeq = useRef(0);
 
   // .28 A1: the worker owns facts. This view only holds a snapshot bound
   // to a generation+workspace; any invalidation clears editors/drafts.
@@ -54,19 +85,33 @@ export function LongTermMemoryCard() {
     }
     if (Array.isArray(reply.facts)) setFacts(reply.facts);
     if (typeof reply.legacyCount === 'number') setLegacyCount(reply.legacyCount);
+    if (reply.legacyImport) setLegacyPlan(reply.legacyImport);
+    if (reply.legacyPartitions) setPartitionPlan(reply.legacyPartitions);
   }, []);
   const invalidate = useCallback(
     async (message?: string) => {
+      const mine = ++loadSeq.current;
       setEditing(null);
       setEditText('');
       setDraft('');
       setFacts([]);
+      setLegacyCount(0);
+      setLegacyPlan(null);
+      setPartitionPlan(null);
+      setConfirmDiscardPartitions(false);
+      bindingRef.current = null;
+      setBinding(null);
       if (message) setNotice(message);
-      applySnapshot(await memoryCommand('list'));
+      const reply = await memoryCommand('list');
+      if (mine === loadSeq.current) applySnapshot(reply);
     },
     [applySnapshot],
   );
-  const refresh = useCallback(async () => applySnapshot(await memoryCommand('list')), [applySnapshot]);
+  const refresh = useCallback(async () => {
+    const mine = ++loadSeq.current;
+    const reply = await memoryCommand('list');
+    if (mine === loadSeq.current) applySnapshot(reply);
+  }, [applySnapshot]);
   // Exact prompt budget: what the model actually gets, and how many
   // stored facts the cap leaves out (newest facts win).
   const promptBlock = facts?.length ? memoryPromptBlock(facts) : null;
@@ -98,6 +143,57 @@ export function LongTermMemoryCard() {
     applySnapshot(reply);
     setNotice(okNotice);
     return true;
+  };
+
+  const importLegacy = async () => {
+    const reply = await memoryCommand('import-legacy', { ...binding });
+    if (!reply.ok) {
+      await invalidate(reply.error ?? 'Import failed — nothing was moved.');
+      return;
+    }
+    applySnapshot(reply);
+    const parts = [`Imported ${reply.imported ?? 0} earlier fact(s) into this workspace.`];
+    if (reply.duplicatesSkipped) parts.push(`${reply.duplicatesSkipped} duplicate(s) skipped.`);
+    if (reply.overflow)
+      parts.push(
+        `${reply.overflow} fact(s) did not fit and stay held aside — erase facts here, then import again to move them. No existing fact was removed.`,
+      );
+    setNotice(parts.join(' '));
+  };
+
+  const claimPartitions = async () => {
+    const reply = await memoryCommand('claim-legacy-partitions', {
+      ...binding,
+      legacyFingerprint: partitionPlan?.fingerprint,
+    });
+    if (!reply.ok) {
+      await invalidate(reply.error ?? 'Claim failed — nothing was moved.');
+      return;
+    }
+    applySnapshot(reply);
+    const parts = [`Claimed ${reply.claimed ?? 0} earlier fact(s) for the current account/local space.`];
+    if (reply.duplicatesSkipped) parts.push(`${reply.duplicatesSkipped} duplicate(s) skipped.`);
+    if (reply.overflow)
+      parts.push(
+        `${reply.overflow} fact(s) did not fit and stay held aside — erase facts here, then claim again. No existing fact was removed.`,
+      );
+    setNotice(parts.join(' '));
+  };
+
+  const discardPartitions = async () => {
+    setConfirmDiscardPartitions(false);
+    const reply = await memoryCommand('discard-legacy-partitions', {
+      ...binding,
+      legacyFingerprint: partitionPlan?.fingerprint,
+    });
+    if (!reply.ok) {
+      await invalidate(reply.error ?? 'Discard failed — nothing was removed.');
+      return;
+    }
+    applySnapshot(reply);
+    setNotice(
+      `Discarded ${reply.discardedFacts ?? 0} held-aside fact(s) from ${reply.discardedPartitions ?? 0} earlier partition(s).`,
+    );
   };
 
   const addOwn = async () => {
@@ -153,14 +249,76 @@ export function LongTermMemoryCard() {
             Import {legacyCount === 1 ? 'it' : 'them'} into the current workspace, or discard{' '}
             {legacyCount === 1 ? 'it' : 'them'}.
           </p>
+          {legacyPlan ? (
+            <p className="text-sm text-nb-muted" role="status">
+              This workspace holds {legacyPlan.current} of {legacyPlan.cap} facts. Importing now moves{' '}
+              {legacyPlan.willImport} of {legacyPlan.importable} held-aside fact(s)
+              {legacyPlan.duplicates ? `, skips ${legacyPlan.duplicates} duplicate(s)` : ''}
+              {legacyPlan.overflow
+                ? `, and leaves ${legacyPlan.overflow} held aside because they do not fit — erase facts here, then import again. No existing fact is ever removed to make room.`
+                : '. No existing fact is ever removed to make room.'}
+            </p>
+          ) : null}
           <div className="flex gap-2">
-            <Button onClick={() => void run('import-legacy', {}, 'Earlier facts imported into this workspace.')}>
-              Import into this workspace
+            <Button
+              disabled={legacyPlan !== null && legacyPlan.willImport === 0 && legacyPlan.duplicates === 0}
+              onClick={() => void importLegacy()}>
+              {legacyPlan ? `Import ${legacyPlan.willImport} into this workspace` : 'Import into this workspace'}
             </Button>
             <Button variant="danger" onClick={() => void run('discard-legacy', {}, 'Earlier facts discarded.')}>
               Discard
             </Button>
           </div>
+          {legacyPlan && legacyPlan.willImport === 0 && legacyPlan.duplicates === 0 ? (
+            <p className="text-sm text-nb-muted">
+              This workspace is full, so nothing can move yet. Erase a fact above first — the held-aside facts stay held
+              aside until then.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {partitionPlan && partitionPlan.partitions > 0 ? (
+        <div className="flex flex-col gap-2 rounded-lg border border-amber-300 px-3 py-2 dark:border-amber-800">
+          <p className="text-sm">
+            {partitionPlan.facts} fact(s) in {partitionPlan.partitions} earlier email-keyed partition(s) are
+            quarantined: no account can see, export or sync them, and they are never assigned automatically. Claim them
+            for the current account/local space only if they are yours, or discard them.
+          </p>
+          <p className="text-sm text-nb-muted" role="status">
+            This workspace holds {partitionPlan.current} of {partitionPlan.cap} facts. Claiming now moves{' '}
+            {partitionPlan.willClaim} fact(s)
+            {partitionPlan.duplicates ? `, skips ${partitionPlan.duplicates} duplicate(s)` : ''}
+            {partitionPlan.overflow
+              ? `, and leaves ${partitionPlan.overflow} held aside because they do not fit — erase facts here, then claim again. No existing fact is ever removed to make room.`
+              : '. No existing fact is ever removed to make room.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={partitionPlan.willClaim === 0 && partitionPlan.duplicates === 0}
+              onClick={() => void claimPartitions()}>
+              Claim {partitionPlan.willClaim} into this workspace
+            </Button>
+            {confirmDiscardPartitions ? (
+              <>
+                <Button variant="danger" onClick={() => void discardPartitions()}>
+                  Confirm discard {partitionPlan.facts} fact(s)
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmDiscardPartitions(false)}>
+                  Keep
+                </Button>
+              </>
+            ) : (
+              <Button variant="danger" onClick={() => setConfirmDiscardPartitions(true)}>
+                Discard quarantined
+              </Button>
+            )}
+          </div>
+          {partitionPlan.willClaim === 0 && partitionPlan.duplicates === 0 ? (
+            <p className="text-sm text-nb-muted">
+              This workspace is full, so nothing can move yet. Erase a fact first — the quarantined facts stay held
+              aside until then.
+            </p>
+          ) : null}
         </div>
       ) : null}
       {facts?.length ? (
@@ -253,8 +411,20 @@ export function LongTermMemoryCard() {
             </option>
           ))}
         </select>
-        <Button onClick={() => void addOwn()}>Add fact</Button>
+        <Button disabled={legacyPlan !== null && legacyPlan.current >= legacyPlan.cap} onClick={() => void addOwn()}>
+          Add fact
+        </Button>
       </div>
+      {legacyPlan && legacyPlan.current >= legacyPlan.cap ? (
+        <p className="text-sm text-nb-muted">
+          Memory is full ({legacyPlan.current} of {legacyPlan.cap} facts). Erase a fact before adding another — adding
+          never removes an existing fact to make room.
+        </p>
+      ) : legacyPlan ? (
+        <p className="text-sm text-nb-muted">
+          {legacyPlan.current} of {legacyPlan.cap} facts stored in this workspace.
+        </p>
+      ) : null}
       <div className="flex gap-2">
         <Button variant="ghost" onClick={() => void exportFacts()}>
           Export facts

@@ -532,5 +532,8 @@
   "card.consent.accountUnknown": "帳戶未驗證 — 請解鎖保險庫，如仍有問題請重新連接",
   "whatsNew.v030.memory": "記憶事實按帳戶分離；之前的事實會先保留，待你匯入。",
   "whatsNew.v030.receipts": "已取消的監控不會再被報告為已建立；完成的步驟帶有憑證。",
-  "whatsNew.v030.consent": "連接器同意現在會標明所涵蓋的已連接帳戶。"
+  "whatsNew.v030.consent": "連接器同意現在會標明所涵蓋的已連接帳戶。",
+  "whatsNew.v0302.accounts": "聊天、監控和記憶按帳戶分離；以其他帳戶登入不會看到你的資料。",
+  "whatsNew.v0302.legacy": "被保留的舊帳戶資料可在設定中查看數量後認領或丟棄。",
+  "whatsNew.v0302.truth": "只有匹配的憑證或頁面確認能證明時，任務才會報告完成。"
 }

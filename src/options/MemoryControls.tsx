@@ -2,7 +2,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
-import { deleteConversation, deleteEverything, getEntries, listConversations } from '@src/store/conversations';
+import {
+  claimQuarantinedConversations,
+  deleteConversation,
+  deleteEverything,
+  discardQuarantinedConversations,
+  getEntries,
+  listConversations,
+  quarantinedConversations,
+} from '@src/store/conversations';
 import { DEFAULT_SETTINGS, settingsStorage } from '@src/store/settings';
 import { exportMemoryRedacted, summarizeConversation } from '@src/lumatrail/memory-controls';
 import type { ConversationMemory } from '@src/lumatrail/memory-controls';
@@ -14,12 +22,14 @@ export function MemoryControls() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [notice, setNotice] = useState('');
+  const [quarantined, setQuarantined] = useState(0);
 
   const refresh = useCallback(async () => {
     const conversations = await listConversations();
     const summarized: ConversationMemory[] = [];
     for (const c of conversations) summarized.push(summarizeConversation(c, await getEntries(c.id)));
     setItems(summarized);
+    setQuarantined((await quarantinedConversations().catch(() => [])).length);
   }, []);
   useEffect(() => {
     void refresh();
@@ -120,6 +130,35 @@ export function MemoryControls() {
           ))}
         </ul>
       )}
+      {quarantined > 0 ? (
+        <div className="rounded-lg border border-amber-300 px-3 py-2 text-sm dark:border-amber-800">
+          <p>
+            {quarantined} legacy conversation(s) have no account owner and are quarantined: no account can see, export
+            or sync them. Claim them for the current account/local space only if they are yours, or discard them.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              onClick={() =>
+                void claimQuarantinedConversations().then(async n => {
+                  setNotice(`Claimed ${n} legacy conversation(s) for the current account/local space`);
+                  await refresh();
+                })
+              }>
+              Claim legacy conversations
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() =>
+                void discardQuarantinedConversations().then(async n => {
+                  setNotice(`Discarded ${n} quarantined legacy conversation(s)`);
+                  await refresh();
+                })
+              }>
+              Discard quarantined
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => void exportRedacted()}>Export memory (redacted)</Button>
         {confirmAll ? (

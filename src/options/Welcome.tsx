@@ -367,6 +367,12 @@ function ModelSetup({ local }: { local: boolean }) {
         result.toolCalling ? (
           <>
             <Notice tone="ok">{t('welcome.model.ready', { model: result.model })}</Notice>
+            {/* One useful first task, not just "ready" (.30 convenience):
+                the page summary is the safest immediate win. */}
+            <p className="text-sm text-nb-muted">
+              {t('welcome.examples')} {t('welcome.example.summary').toLowerCase()} — {t('welcome.finish').toLowerCase()}
+              .
+            </p>
             {local && (result.window ?? 0) < 16_384 ? (
               <Notice tone="warn">
                 {result.window

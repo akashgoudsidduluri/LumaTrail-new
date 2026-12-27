@@ -532,5 +532,8 @@
   "card.consent.accountUnknown": "账户未验证 — 请解锁保险库，如仍有问题请重新连接",
   "whatsNew.v030.memory": "记忆事实按账户分离；之前的事实会先保留，待你导入。",
   "whatsNew.v030.receipts": "已取消的监控不会再被报告为已创建；完成的步骤带有凭证。",
-  "whatsNew.v030.consent": "连接器同意现在会标明所涵盖的已连接账户。"
+  "whatsNew.v030.consent": "连接器同意现在会标明所涵盖的已连接账户。",
+  "whatsNew.v0302.accounts": "聊天、监控和记忆按账户分离；以其他账户登录不会看到你的数据。",
+  "whatsNew.v0302.legacy": "被保留的旧账户数据可在设置中查看数量后认领或丢弃。",
+  "whatsNew.v0302.truth": "只有匹配的凭证或页面确认能证明时，任务才会报告完成。"
 }

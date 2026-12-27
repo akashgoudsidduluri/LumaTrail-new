@@ -384,8 +384,12 @@ const nameTokens = (s: string): Set<string> =>
   new Set(
     s
       .toLowerCase()
+      // Capacity spacing is not identity (.30.2): "256 GB" == "256GB".
+      .replace(/(\d+(?:\.\d+)?)\s+(gb|tb|mb|mah|inch|inches|mm|cm|kg|ml|hz|mp)\b/g, '$1$2')
       .split(/[^\p{L}\p{N}]+/u)
-      .filter(t => t.length >= 3 && !/^\d+$/.test(t))
+      // Short tokens are noise unless they carry a digit: model numbers
+      // ("Phone 15", "X42") are variant identity, not noise (.30.1 P1-4).
+      .filter(t => t.length >= 3 || /\d/.test(t))
       .map(singular),
   );
 // Accessory words (.27): an offer for the case/cover/strap of a product
@@ -457,21 +461,82 @@ const capacityTokens = (s: string): Set<string> =>
       m => `${m[1]}${m[2] === 'inches' ? 'inch' : m[2]}`,
     ),
   );
+// Colour variant tokens (.30.1 P1-4): a red heading must never bind a
+// blue offer's price, and an offer that does not state the heading's
+// colour cannot verify it — abstain, exactly like capacity. Singularized
+// forms ("greys" -> "grey" via nameTokens).
+const COLOR_TOKENS = new Set([
+  'red',
+  'blue',
+  'green',
+  'black',
+  'white',
+  'silver',
+  'gold',
+  'golden',
+  'grey',
+  'gray',
+  'pink',
+  'purple',
+  'violet',
+  'orange',
+  'yellow',
+  'brown',
+  'beige',
+  'cream',
+  'navy',
+  'teal',
+  'maroon',
+  'magenta',
+  'cyan',
+  'ivory',
+  'charcoal',
+  'bronze',
+  'copper',
+  'rose',
+  'lavender',
+  'mint',
+  'olive',
+  'turquoise',
+  'burgundy',
+  'khaki',
+  'peach',
+  'coral',
+  'lilac',
+  'indigo',
+  'amber',
+  'graphite',
+  'midnight',
+  'starlight',
+]);
+// Model-code identity (.30.1 P1-4): any token carrying a digit is a model
+// or spec code ("X42" vs "X43", "Phone 15" vs "Phone 16", "1000XM5").
+// Name overlap alone let X43's price bind an X42 heading. The sets must
+// match exactly; a missing or extra code is unverified variant evidence.
+const modelTokens = (tokens: ReadonlySet<string>): Set<string> => new Set([...tokens].filter(t => /\d/.test(t)));
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
+  a.size === b.size && [...b].every(t => a.has(t));
 function nameMatchesHeading(headingTokens: ReadonlySet<string>, name: string, heading = ''): boolean {
   const tokens = nameTokens(name);
   if (!tokens.size || !headingTokens.size) return false;
-  const headingCapacity = capacityTokens(heading);
-  const offerCapacity = capacityTokens(name);
-  if (headingCapacity.size !== offerCapacity.size || [...offerCapacity].some(t => !headingCapacity.has(t)))
-    return false;
+  if (!sameSet(capacityTokens(heading), capacityTokens(name))) return false;
   // Variant identity (.28 B): Pro heading + Mini offer must abstain.
-  const headingVariant = new Set([...headingTokens].filter(t => VARIANT_TOKENS.has(t)));
-  const offerVariant = new Set([...tokens].filter(t => VARIANT_TOKENS.has(t)));
-  if (headingVariant.size !== offerVariant.size || [...offerVariant].some(t => !headingVariant.has(t))) return false;
-  const headingAccessory = accessoryTokens(headingTokens);
-  const offerAccessory = accessoryTokens(tokens);
-  if (headingAccessory.size !== offerAccessory.size || [...offerAccessory].some(t => !headingAccessory.has(t)))
+  if (
+    !sameSet(
+      new Set([...headingTokens].filter(t => VARIANT_TOKENS.has(t))),
+      new Set([...tokens].filter(t => VARIANT_TOKENS.has(t))),
+    )
+  )
     return false;
+  if (!sameSet(accessoryTokens(headingTokens), accessoryTokens(tokens))) return false;
+  if (
+    !sameSet(
+      new Set([...headingTokens].filter(t => COLOR_TOKENS.has(t))),
+      new Set([...tokens].filter(t => COLOR_TOKENS.has(t))),
+    )
+  )
+    return false;
+  if (!sameSet(modelTokens(headingTokens), modelTokens(tokens))) return false;
   const overlap = [...tokens].filter(t => headingTokens.has(t)).length;
   const shorter = Math.min(headingTokens.size, tokens.size);
   if (overlap < Math.ceil(shorter / 2)) return false;
@@ -740,4 +805,38 @@ export function extractList(root: HtmlNode, selector: string | undefined): { fou
     if (kids.length > 1) return { found: true, items: clean(kids.map(nodeText)) };
   }
   return { found: true, items: clean(nodes.map(nodeText)) };
+}
+
+/**
+ * Durable product/variant identity of a page (.30.2): the heading plus
+ * structured product names/SKUs, canonicalised to a token fingerprint.
+ * A watch stores the fingerprint from its first trustworthy sample;
+ * later samples must match it even when heading and offer agree with
+ * each other about a different product (whole-product swap at a stable
+ * URL must never alert for the original item).
+ */
+export function productIdentity(root: HtmlNode): { name: string; fingerprint: string } {
+  const heading = headingText(root);
+  const names: string[] = [];
+  for (const obj of jsonLdObjects(root)) {
+    for (const v of [jsonPath(obj, 'name'), jsonPath(obj, 'sku'), jsonPath(obj, 'mpn'), jsonPath(obj, 'gtin13')])
+      if (typeof v === 'string' && v.trim()) names.push(v.trim());
+  }
+  const name = heading || names[0] || '';
+  const tokens = nameTokens([heading, ...names].join(' '));
+  return { name, fingerprint: [...tokens].sort().join(' ') };
+}
+
+/** Whether a current identity still matches a stored baseline fingerprint. */
+export function identityMatchesBaseline(
+  baselineFingerprint: string,
+  current: { name: string; fingerprint: string },
+): boolean {
+  if (!baselineFingerprint || !current.fingerprint) return true;
+  const baseline = new Set(baselineFingerprint.split(' ').filter(Boolean));
+  if (!baseline.size) return true;
+  // Exact variant sets (model codes, capacity, colour, variant words,
+  // accessory words) plus substantial name overlap, reusing the same
+  // binding rules as structured-price verification.
+  return nameMatchesHeading(baseline, current.fingerprint, baselineFingerprint);
 }
