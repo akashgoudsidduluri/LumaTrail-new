@@ -1,5 +1,5 @@
 // The panel's state, built only from the worker's events.
-import type { Conversation, LivePair, QueuedMessage, RunStatus } from '@src/store/types';
+import type { Conversation, LivePair, QueuedMessage, RunOutcome, RunStatus } from '@src/store/types';
 import type {
   AttachmentRef,
   ConversationSummary,
@@ -19,6 +19,7 @@ export interface PanelState {
   entries: DisplayEntry[];
   streaming: { id: string; text: string } | null;
   status: RunStatus;
+  outcome?: RunOutcome;
   reason?: string;
   runId?: string;
   buildId?: string;
@@ -96,6 +97,7 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         live: event.live ?? null,
         entries: event.entries,
         status: event.status,
+        outcome: event.outcome,
         reason: event.reason,
         startedAt: event.startedAt,
         queue: event.queue,
@@ -129,6 +131,8 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
       return {
         ...state,
         status: event.status,
+        outcome:
+          event.outcome ?? (event.status === 'running' || event.status === 'awaiting_user' ? undefined : state.outcome),
         reason: event.reason,
         startedAt: event.startedAt ?? state.startedAt,
         runId: event.runId ?? state.runId,

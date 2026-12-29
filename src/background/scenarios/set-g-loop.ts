@@ -82,7 +82,7 @@ defineScenario({
       { session: { decideWrite: policy('auto', new Map()) }, loop: { host } },
     );
     return outcome(
-      'one hand-over (pay); the click result has the outcome and a fresh snapshot; done success',
+      'one hand-over (pay); click result has outcome + fresh snapshot; done answered (handover alone is not proof, .31 P0)',
       `${JSON.stringify(handovers)}; ${run.results.p
         ?.split('\n')
         .filter(l => l.startsWith('hand-over') || l.startsWith('snapshot'))
@@ -91,7 +91,7 @@ defineScenario({
         handovers[0] === 'pay' &&
         /hand-over: the user did the step \(pay\)/.test(run.results.p ?? '') &&
         /snapshot · tab/.test(run.results.p ?? '') &&
-        run.end.outcome === 'success',
+        run.end.outcome === 'answered',
     );
   },
 });
@@ -149,7 +149,7 @@ defineScenario({
         hits.includes('prompt:Ada') &&
         /hand-over: the user did the step \(prompt\): they answered/.test(run.results.k ?? '') &&
         !/pending dialog:/.test(run.results.k ?? '') &&
-        run.end.outcome === 'success',
+        run.end.outcome === 'answered',
     );
   },
 });
@@ -179,10 +179,12 @@ defineScenario({
       },
       { session: { decideWrite: policy('ask', new Map()) } },
     );
+    // Read-only work is an answer, never a verified action (.31
+    // stale expectation): zero cards, answered, answer retained.
     return outcome(
-      'no card; done success',
-      `cards ${cards.length}; ${run.end.outcome}`,
-      cards.length === 0 && run.end.outcome === 'success',
+      'no card; answered (read-only, no verified write)',
+      `cards ${cards.length}; ${run.end.outcome}; summary ${run.end.summary ?? ''}`,
+      cards.length === 0 && run.end.outcome === 'answered' && /Read it\./.test(run.end.summary ?? ''),
     );
   },
 });
@@ -297,7 +299,7 @@ defineScenario({
     return outcome(
       'the other run finishes while the card waits; Stop ends the first',
       `other ${other.end.outcome}; card open ${stillWaiting}; first ${first.end.status}`,
-      other.end.outcome === 'success' && stillWaiting && first.end.status === 'stopped',
+      other.end.outcome === 'answered' && stillWaiting && first.end.status === 'stopped',
     );
   },
 });

@@ -8,6 +8,7 @@ import type { OpenPrompt } from '@src/ui/protocol';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
+import { containsCredential } from '@src/lumatrail/redaction';
 
 /** Page or model text for a card: one line of plain text with invisible and control characters removed. */
 export function plain(text: unknown): string {
@@ -100,6 +101,24 @@ function WriteCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
         {plain(d.action)} {plain(d.target)}
       </Line>
       <Line>{t('card.onSite', { site: site || t('card.noSite') })}</Line>
+      {Array.isArray(d.files) && d.files.length ? (
+        <Line>
+          Files:{' '}
+          {(d.files as { name?: unknown; size?: unknown; type?: unknown }[])
+            .map(
+              f =>
+                `${plain(f.name)}${typeof f.size === 'number' ? ` (${f.size.toLocaleString()} B)` : ''}${f.type ? ` · ${plain(f.type)}` : ''}`,
+            )
+            .join(', ')}
+        </Line>
+      ) : null}
+      {Array.isArray(d.material) && d.material.length
+        ? (d.material as unknown[]).slice(0, 16).map((line, i) => (
+            <Line key={i} muted>
+              {plain(line)}
+            </Line>
+          ))
+        : null}
       {d.frameHost ? <Line muted>{t('card.frameHost', { host: plain(d.frameHost) })}</Line> : null}
       {d.destinationHost ? <Line muted>{t('card.destinationHost', { host: plain(d.destinationHost) })}</Line> : null}
       {d.intent ? <Line muted>{t('card.agentPurpose', { purpose: plain(d.intent) })}</Line> : null}
@@ -214,7 +233,7 @@ function TakeoverCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
 function InputCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown) => void }) {
   const d = prompt.data;
   const [value, setValue] = useState('');
-  /** An answer that looks like a card number is held once, with the composer's warning. */
+  /** An answer carrying a credential is held once, with the composer's warning (.30.8 P0-20). */
   const [held, setHeld] = useState<string | null>(null);
   const site = plain(d.site);
   return (
@@ -231,7 +250,7 @@ function InputCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
         className="flex gap-2"
         onSubmit={e => {
           e.preventDefault();
-          if (held !== value && containsCardNumber(value)) {
+          if (held !== value && (containsCardNumber(value) || containsCredential(value))) {
             setHeld(value);
             return;
           }
@@ -294,6 +313,12 @@ function SaveFileCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkn
         {plain(d.filename)} · {plain(d.mimeType)} · {Number(d.bytes).toLocaleString()} B
       </Line>
       {d.summary ? <Line muted>{plain(d.summary)}</Line> : null}
+      <Line muted>
+        Preview
+        {Number(d.previewTotal) > Number(d.previewShown)
+          ? ` — truncated: showing first ${Number(d.previewShown).toLocaleString()} of ${Number(d.previewTotal).toLocaleString()} characters`
+          : ''}
+      </Line>
       <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-nb-surface p-2 font-mono text-[11px]">
         {String(d.preview ?? '')}
       </pre>
@@ -474,6 +499,7 @@ function WatchConfirmCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: 
       {d.sourceLabel ? <Line muted>Source: {plain(d.sourceLabel)}</Line> : null}
       {d.triggerLabel ? <Line muted>Notify when: {plain(d.triggerLabel)}</Line> : null}
       {d.scheduleLabel ? <Line muted>Schedule: {plain(d.scheduleLabel)}</Line> : null}
+      {d.nextCheckLabel ? <Line muted>Next check: {plain(d.nextCheckLabel).replace(/^next check /, '')}</Line> : null}
       {d.actionLabel ? <Line muted>Action: {plain(d.actionLabel)}</Line> : null}
       <Line muted>{plain(d.scope)}</Line>
       {warnings.map(w => (

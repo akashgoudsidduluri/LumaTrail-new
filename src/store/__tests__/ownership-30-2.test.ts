@@ -8,7 +8,8 @@ import {
   getEntries,
   listConversations,
   purgePrincipalConversations,
-  quarantinedConversations,
+  discardQuarantinedConversations,
+  sealedConversationCount,
   updateConversation,
 } from '../conversations';
 import { db } from '../db';
@@ -101,7 +102,7 @@ describe('conversation ownership (.30.2)', () => {
     expect((await listConversations()).map(c => c.id)).toEqual([a.id]);
   });
 
-  it('unowned legacy is quarantined for every principal until explicit claim', async () => {
+  it('unowned legacy is sealed for every principal: claim/discard disabled (.30.3 P0-01)', async () => {
     const database = await db();
     const at = new Date().toISOString();
     await database.put('conversations', {
@@ -117,14 +118,19 @@ describe('conversation ownership (.30.2)', () => {
     await signIn('a@example.test', 'acct-a-12345678');
     expect(await listConversations()).toEqual([]);
     expect(await getConversation('legacy-1')).toBeUndefined();
-    expect((await quarantinedConversations()).map(c => c.id)).toEqual(['legacy-1']);
+    expect(await sealedConversationCount()).toBe(1);
+    await expect(claimQuarantinedConversations()).rejects.toThrow(/sealed/);
     await signIn('b@example.test', 'acct-b-12345678');
     expect(await listConversations()).toEqual([]);
-    // Explicit claim by B (the person choosing) is the only assignment.
-    expect(await claimQuarantinedConversations()).toBe(1);
-    expect((await listConversations()).map(c => c.id)).toEqual(['legacy-1']);
+    expect(await listConversations('Legacy')).toEqual([]);
+    expect(await getConversation('legacy-1')).toBeUndefined();
+    expect(await getEntries('legacy-1')).toEqual([]);
+    await expect(claimQuarantinedConversations()).rejects.toThrow(/sealed/);
+    await expect(discardQuarantinedConversations()).rejects.toThrow(/sealed/);
     await signIn('a@example.test', 'acct-a-12345678');
     expect(await listConversations()).toEqual([]);
+    await expect(claimQuarantinedConversations()).rejects.toThrow(/sealed/);
+    expect(await sealedConversationCount()).toBe(1);
   });
 
   it('same-email recreation inherits no conversation, watch or notification', async () => {

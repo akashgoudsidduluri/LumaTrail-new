@@ -157,10 +157,10 @@ defineScenario({
     });
     const shown = run.pageText;
     return outcome(
-      'done success after 3 turns; the click result carries effect and a diff; the page has the new row',
+      'done answered after 3 turns (generic click is not matching proof, .31 P0); click carries effect/diff; page has the new row',
       `${run.end.status}/${run.end.outcome} in ${run.end.turns}; click: ${run.results.c?.split('\n').slice(0, 3).join(' | ')}`,
       run.end.status === 'done' &&
-        run.end.outcome === 'success' &&
+        run.end.outcome === 'answered' &&
         run.end.turns === 3 &&
         /effect: changed/.test(run.results.c ?? '') &&
         /diff · tab/.test(run.results.c ?? '') &&
@@ -271,9 +271,9 @@ defineScenario({
       return { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'Removed.' }, id: 'd' }] };
     });
     return outcome(
-      'done success accepted; the item is gone',
+      'done answered (no matching proof minted, .31 P0); the item is gone',
       `${run.end.status}/${run.end.outcome}; click: ${run.results.c?.split('\n').find(l => l.startsWith('pending'))}; done: ${run.results.d}`,
-      run.end.outcome === 'success' && run.results.d === 'done: the run ends.' && !run.pageText.includes('Item 1'),
+      run.end.outcome === 'answered' && run.results.d === 'done: the run ends.' && !run.pageText.includes('Item 1'),
     );
   },
 });
@@ -303,9 +303,9 @@ defineScenario({
       return { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'ok' }, id: 'd' }] };
     });
     return outcome(
-      'the close runs; done success',
+      'the close runs; outcome is not success (generic click, .31 P0)',
       `close: ${run.results.x?.split('\n')[0]}; ${run.end.outcome}`,
-      /^tabs close/.test(run.results.x ?? '') && run.end.outcome === 'success',
+      /^tabs close/.test(run.results.x ?? '') && run.end.outcome !== 'success',
     );
   },
 });
@@ -314,7 +314,7 @@ defineScenario({
   id: 'F-6.10-tab-closes-itself',
   set: 'F',
   title: 'The tab of an unverified action closes by itself',
-  covers: 'unverifiable debt no longer blocks done(success); the answer lists it',
+  covers: 'unverifiable debt never mints success; the worker line qualifies the claim (.31 P0)',
   async run(ctx) {
     let tabId = 0;
     const run = await runAgent(ctx, DEBT, async (call, i) => {
@@ -331,9 +331,9 @@ defineScenario({
       return { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'Sent.' }, id: 'd' }] };
     });
     return outcome(
-      'done success; the summary says the click was not verified',
+      'done answered; the summary carries the no-verified-action line',
       `${run.end.outcome}: ${run.end.summary}`,
-      run.end.outcome === 'success' && /not verified, the tab closed/.test(run.end.summary ?? ''),
+      run.end.outcome === 'answered' && /No verified action was performed/.test(run.end.summary ?? ''),
     );
   },
 });

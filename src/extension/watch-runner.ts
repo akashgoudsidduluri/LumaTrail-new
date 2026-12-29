@@ -34,6 +34,7 @@ import {
   legacyWatchPreview,
   eraseAllWatches,
   currentWatchWorkspace,
+  ensureWatchWorkspace,
   listWatches,
   writeWatches,
 } from '@src/store/watches';
@@ -66,7 +67,9 @@ export interface WatchBinding {
 }
 export async function captureWatchBinding(): Promise<WatchBinding> {
   return {
-    principal: await currentWatchWorkspace(),
+    // Creation intent (.30.11): ensure an exact local partition so a
+    // new watch is never stored under the unminted local-only label.
+    principal: await ensureWatchWorkspace(),
     identityEpoch: currentIdentityEpoch(),
     wipeEpoch: currentWipeEpoch(),
   };
@@ -639,6 +642,9 @@ export async function handleWatchRequest(message: WatchRequestMessage): Promise<
             target.variantFingerprint = undefined;
             target.baselineProduct = undefined;
             target.wasTrue = undefined;
+            // Accept rebinds intended identity (.30.8 P0-23).
+            if (target.pendingProduct) target.intendedProduct = target.pendingProduct;
+            target.pendingProduct = undefined;
           }
           target.state = 'active';
           target.pauseReason = undefined;

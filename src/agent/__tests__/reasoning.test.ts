@@ -42,7 +42,10 @@ async function setup(
   } = {},
 ) {
   const c = await createConversation({ mode: 'auto' });
-  await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text: 'Do it' }] } });
+  await appendEntry(c.id, {
+    type: 'message',
+    message: { role: 'user', parts: [{ type: 'text', text: 'What is on this page?' }] },
+  });
   if (options.image) {
     const image = { type: 'image' as const, data: 'aGk=', mediaType: 'image/png', note: 'A screenshot.' };
     await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [image] } });

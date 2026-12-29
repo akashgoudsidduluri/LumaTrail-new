@@ -86,7 +86,7 @@ describe('segmented continuation in the loop (BUG-01)', () => {
     ];
     const { c, loop } = await setup(script, layer);
     const end = await loop.run();
-    expect(end).toMatchObject({ status: 'done', outcome: 'success', turns: 8, segments: 3 });
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered', turns: 8, segments: 3 });
     expect(loop.checkpoints).toHaveLength(2);
     expect(loop.checkpoints.map(cp => cp.decision)).toEqual(['continue', 'continue']);
     expect(loop.checkpoints[0]).toMatchObject({ segment: 1, maxSegments: 3, turns: 3 });
@@ -151,7 +151,10 @@ describe('segmented continuation in the loop (BUG-01)', () => {
       },
     });
     const end = await loop.run();
-    expect(end.outcome).toBe('success');
+    // A generic set dispatch is not matching proof of the task
+    // (.31 P0): steering reached the model/guards, outcome stays
+    // an answer, never a verified success.
+    expect(end.outcome).toBe('answered');
     expect(layer.calls.filter(x => x.tool === 'set')).toHaveLength(1);
     const branch = await activeBranch(c.id);
     expect(JSON.stringify(branch)).toContain('use pincode 500001');

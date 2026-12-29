@@ -12,8 +12,8 @@ This repository is the next version of LumaTrail, an AI web automation Chrome ex
 ## Scope
 
 - **Built and maintained:** the browser control layer, a simple Chrome extension for testing it by hand (the test panel), fixture pages, unit tests, and the automated checks.
-- **Built and maintained:** the extension. Its first release has a side panel per tab, one agent loop, model providers through the Vercel AI SDK, the permission modes, shortcuts, attachments (images and text), upload into pages, saved files, voice input through OpenAI's or Gemini's voice model, three UI languages (English, Simplified Chinese, Traditional Chinese), a glowing border on the pages the agent works on (with a switch in Settings), anonymous analytics (a daily count of users and usage counts, both on until the user turns them off) with no identifier, and a card that asks a user who uses it often to rate it in the store.
-- **Not in the first release:** for example skills the model loads, site notes, saved memory, the in-page Stop pill, PDF and Office parsing, the text tool-call parser, scheduled tasks. Do not add any of these unless asked.
+- **Built and maintained:** the extension. Its first release has a side panel per tab, one agent loop, model providers through the Vercel AI SDK, the permission modes, shortcuts, attachments (images and text), upload into pages, saved files, voice input through OpenAI's or Gemini's voice model, three UI languages (English, Simplified Chinese, Traditional Chinese), a glowing border on the pages the agent works on (with a switch in Settings), no analytics in any build (destination hard-disabled), no rating prompt, approved long-term memory, page watches, an experimental vault, and optional self-hosted sync/connectors (beta-held, live-unproven).
+- **Not in the first release:** for example skills the model loads, site notes, the in-page Stop pill, Office parsing, the text tool-call parser. Do not add any of these unless asked.
 - **Not in scope:** an MCP bridge, browsers other than Chrome and Edge, a planner and navigator design, several cooperating agents.
 
 ## Fixed design constraints
@@ -72,7 +72,7 @@ For the agent and the extension:
 - `fixtures/` - Static test pages for the layer's and the extension's scenario sets, the fixture server (with a fake OpenAI-compatible model) and `autorun.mjs`
 - `README.md`, `CONTRIBUTING.md`, `PRIVACY.md`, `SECURITY.md`, `LICENSE`, `.github/` - The project's pages for users and contributors, the issue templates, the CI workflow and the file guard (`.github/workflows/`), which fails a pull request that changes a file only the maintainer changes. `PRIVACY.md` says what data leaves the browser and where it goes; a change to that updates it
 - `AGENTS.md` - This file; `CLAUDE.md` is a link to it
-- `.env.example` - The PostHog key and host a production build reads; with both set it sends analytics, and development and autorun builds never send to PostHog
+- `.env.example` - legacy analytics keys; analytics is hard-disabled and no build sends anything
 
 The extension:
 
@@ -100,7 +100,7 @@ pnpm 10.34.7 is pinned in `package.json` (`packageManager`). If the global `pnpm
 - `pnpm install` - Install dependencies (also runs `wxt prepare`)
 - `pnpm dev` - WXT development mode; load `dist/` unpacked in Chrome
 - `pnpm build` - Build the Chrome MV3 extension into `dist/`
-- `pnpm zip` - Build, then pack `dist/` into `dist-zip/lumatrail-<version>.zip` (source maps left out) for a release or the Chrome Web Store
+- `pnpm zip` - Build agent+reader, package via `scripts/package.mjs` into `release/lumatrail-agent.zip` / `lumatrail-reader.zip` / `lumatrail-source.zip` + `SHA256SUMS` (test panel stripped, notices included), then `scripts/verify-release.mjs` on those exact bytes. Never ship a raw `wxt zip` of `dist/` (`dist-zip/RAW-DO-NOT-SHIP-*`)
 - `pnpm type-check` - TypeScript type checking
 - `pnpm lint` - ESLint, including the import rules: the layer's (`src/browser-control/`) and the extension's (Import rules, above)
 - `pnpm test` - Unit tests (Vitest); tests live in `__tests__/` folders under `src/`

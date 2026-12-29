@@ -18,7 +18,9 @@ import type { UpgradeRecord } from '@src/store';
 import { upgradeFromOldVersion } from '@src/extension/upgrade';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel } from './panel-chat';
+import { panel, preparePanel } from './panel-chat';
+import { WHATS_NEW, whatsNewRelease } from '@src/ui/whats-new';
+import en from '@src/ui/locales/en.json';
 
 const NB_KEYS = [
   'nb.providers',
@@ -29,7 +31,7 @@ const NB_KEYS = [
   WHATS_NEW_KEY,
   'lumatrail-account-card-dismissed',
 ];
-const CARD = "What's new in LumaTrail 0.30";
+const CARD = "What's new in LumaTrail";
 // The quick start's first fixed starter.
 const STARTER = 'Summarize this page';
 
@@ -65,8 +67,10 @@ defineCheck({
     try {
       await chrome.storage.local.remove(Object.keys(before));
       await chrome.storage.local.set(old);
-      // .29: the account-entry card would cover the What's-new card.
-      await chrome.storage.local.set({ 'lumatrail-account-card-dismissed': true });
+      // Fresh-profile robustness (.30.6): the account-entry card is NOT
+      // pre-dismissed in storage; preparePanel dismisses it through its
+      // real "Continue without account" button once the panel opens. The
+      // What's-new card is this journey's subject, so it stays.
       await upgradeFromOldVersion();
       const afterFirst = await chrome.storage.local.get(null);
       await upgradeFromOldVersion();
@@ -85,6 +89,7 @@ defineCheck({
       });
       opened.push(tab.id!, view.id!);
       await waitForLoad(view.id!);
+      await preparePanel(tab.id!, { dismissWhatsNew: false });
       // The Allow line shows while any of the optional permissions is missing.
       const allAllowed = await chrome.permissions.contains({
         permissions: ['tabGroups', 'notifications', 'downloads', 'downloads.open'],
@@ -127,7 +132,14 @@ defineCheck({
           )
         : undefined;
       await options('click', { label: 'Delete' });
-      await sleep(200);
+      const confirm = await until(
+        () => options('read'),
+        r => !!r.body?.includes('Delete them now'),
+      );
+      if (!confirm.body?.includes('Delete them now'))
+        throw new Error(
+          `blocked by Settings → Data: "Delete them now" never appeared. Body tail: ${confirm.body?.slice(-600)}`,
+        );
       await options('click', { label: 'Delete them now' });
       const gone = await until(
         async () => Object.keys(await chrome.storage.local.get(null)).filter(isOldChatKey),
@@ -146,11 +158,17 @@ defineCheck({
         record?.favorites === 3 &&
         record.blockedSites === 3 &&
         shortcuts.includes('daily-news-digest') &&
-        !!card?.body?.includes('Memory facts are separated per account') &&
-        !!card?.body?.includes('canceled watch can no longer be reported as created') &&
+        // The card shows the current release's highlights, derived from
+        // the same source the card renders (hard-coded lines went stale
+        // every patch release, .30.5), plus the legacy row.
+        WHATS_NEW[whatsNewRelease(chrome.runtime.getManifest().version)].every(key =>
+          card?.body?.includes((en as Record<string, string>)[key]),
+        ) &&
         !!card?.body?.includes('Legacy conversations are not supported') &&
-        // The sites are moved, but the card does not speak of them.
-        !card?.body?.includes('sites') &&
+        // The sites are moved, but the highlights do not speak of them.
+        !WHATS_NEW[whatsNewRelease(chrome.runtime.getManifest().version)].some(key =>
+          /\bsites\b/.test((en as Record<string, string>)[key]),
+        ) &&
         !!card?.body?.includes('Additional browser permissions') === !allAllowed &&
         !card?.body?.includes(STARTER) &&
         !closed?.body?.includes(CARD) &&

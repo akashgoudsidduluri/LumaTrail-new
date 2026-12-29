@@ -29,12 +29,14 @@
         gap: 8px;
       }
       button,
-      input {
+      input,
+      select {
         font: inherit;
         padding: 9px 14px;
         border-radius: 9px;
       }
-      input {
+      input,
+      select {
         flex: 1;
         min-width: 0;
       }
@@ -51,23 +53,38 @@
     <main>
       <h1>LumaTrail Reader</h1>
       <p class="muted">
-        Reads the visible text of the active tab and answers locally. Form fields are never read; pages with password or
-        payment fields are refused. Nothing leaves this device.
+        Reads the visible text of a page you choose below and answers locally — including an extractive summary, copy
+        and save, with no model connected. Form fields are never read; pages with password or payment fields are
+        refused. Nothing leaves this device. A model-written summary needs a connected model in LumaTrail settings.
       </p>
-      <p id="status" role="status">No page read yet. Press “Read this page”.</p>
+      <label for="source">Page to read</label>
+      <div class="row">
+        <select id="source" aria-label="Page to read"></select>
+      </div>
+      <p id="status" role="status">No page read yet. Choose a page, then press “Read this page”.</p>
       <div class="row">
         <button id="read" type="button">Read this page</button>
+        <button id="summarize" type="button">Summarize on this device</button>
         <button id="end" type="button">End session</button>
       </div>
-      <label for="question">Ask about this page</label>
+      <label for="question">Ask or find on this page</label>
       <div class="row">
-        <input id="question" type="text" placeholder="e.g. Which items are overdue?" autocomplete="off" />
+        <input
+          id="question"
+          type="text"
+          aria-label="Ask or find on this page"
+          placeholder="e.g. Which items are overdue? Or: summarize this page"
+          autocomplete="off" />
         <button id="ask" type="button">Ask</button>
       </div>
       <section id="answer-wrap" hidden>
         <h2>Answer</h2>
         <pre id="answer"></pre>
         <p id="citations" class="muted"></p>
+        <div class="row">
+          <button id="copy" type="button">Copy answer</button>
+          <button id="save" type="button">Save answer (.md)</button>
+        </div>
       </section>
     </main>
     <script type="module" src="./main.ts"></script>

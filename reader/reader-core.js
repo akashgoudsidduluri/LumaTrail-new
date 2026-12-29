@@ -1,8 +1,8 @@
 // LumaTrail Reader core (plain JS mirror of src/reader in the full agent).
 // Duplication is deliberate: this standalone extension must load unpacked
 // with no build step, so it cannot import the TypeScript core. Keep the
-// behaviour of extractPageSnapshot and answerQuestion in sync with
-// src/reader/extract.ts and src/reader/answer.ts; the unit tests there
+// behaviour of extractPageSnapshot, answerQuestion and summarizeSnapshot
+// in sync with src/reader/extract.ts, answer.ts and summary.ts; the unit tests there
 // cover the shared logic. No network APIs are used anywhere in this file.
 'use strict';
 
@@ -690,6 +690,142 @@ const LumaTrailReader = (() => {
     return answerByKeywords(snapshot, question);
   }
 
+  // On-device extractive summary (.30.6), mirror of src/reader/summary.ts:
+  // headings + highest-signal sentences copied from the snapshot, with
+  // citations. No model, no network; labelled extractive, and a
+  // model-written summary is said to need a connected model.
+  const SUMMARY_STOPWORDS = new Set(
+    (
+      'a an the is are was were be been being and or but if then else of in on at to for with by from as it its ' +
+      'this that these those i you he she we they them his her their our your my me him us not no do does did ' +
+      'have has had will would can could should may might than so such into over under more most other some any ' +
+      'each also just about after before between through during out up down off again further once here there ' +
+      'when where why how all both few own same too very'
+    ).split(' '),
+  );
+  const SUMMARY_BOILERPLATE =
+    /\b(cookie|subscribe|sign up|sign in|log in|advertisement|all rights reserved|privacy policy|terms of (?:use|service)|newsletter|follow us|share this|skip to)\b/i;
+  const LOCAL_SUMMARY_LABEL =
+    'On-device summary (extractive: headings and sentences copied from the page, computed locally — nothing was sent anywhere). ' +
+    'A model-written summary needs a connected model in LumaTrail settings.';
+
+  function isSummaryRequest(question) {
+    const text = String(question || '')
+      .trim()
+      .toLowerCase();
+    if (!text) return false;
+    return (
+      /\b(summarize|summarise|summary|tl;?dr)\b/.test(text) ||
+      /\b(key|main|important) (points|takeaways|ideas)\b/.test(text) ||
+      /\bwhat is (this|the) (page|article|document) about\b/.test(text) ||
+      /^(give me )?(an? )?(overview|gist)\b/.test(text)
+    );
+  }
+
+  function summaryTerms(text) {
+    return text
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(term => term.length > 2 && !SUMMARY_STOPWORDS.has(term));
+  }
+
+  function keySentences(snapshot, max) {
+    const limit = max || 5;
+    const frequency = new Map();
+    for (const block of snapshot.blocks) {
+      if (block.kind === 'button') continue;
+      for (const term of summaryTerms(block.text)) frequency.set(term, (frequency.get(term) || 0) + 1);
+    }
+    const candidates = [];
+    let order = 0;
+    for (const block of snapshot.blocks) {
+      if (block.kind === 'heading' || block.kind === 'button') continue;
+      const sentences = block.text
+        .split(/(?<=[.!?])\s+(?=[A-Z0-9"“'(])/)
+        .map(sentence => sentence.trim())
+        .filter(Boolean);
+      for (const sentence of sentences) {
+        order += 1;
+        if (sentence.length < 40 || sentence.length > 340) continue;
+        if (SUMMARY_BOILERPLATE.test(sentence)) continue;
+        const terms = summaryTerms(sentence);
+        if (terms.length < 5) continue;
+        const signal = terms.reduce((sum, term) => sum + Math.log1p(frequency.get(term) || 0), 0);
+        const score = signal / Math.sqrt(terms.length) + Math.max(0, 2 - order / 6);
+        candidates.push({ sentence, blockId: block.id, order, score });
+      }
+    }
+    const picked = [];
+    for (const candidate of [...candidates].sort((a, b) => b.score - a.score)) {
+      if (picked.length >= limit) break;
+      const words = new Set(summaryTerms(candidate.sentence));
+      const nearDuplicate = picked.some(other => {
+        const otherWords = new Set(summaryTerms(other.sentence));
+        const shared = [...words].filter(word => otherWords.has(word)).length;
+        return shared / Math.max(1, Math.min(words.size, otherWords.size)) > 0.7;
+      });
+      if (!nearDuplicate) picked.push(candidate);
+    }
+    return picked
+      .sort((a, b) => a.order - b.order)
+      .map(candidate => ({ sentence: candidate.sentence, citation: '[' + candidate.blockId + ']' }));
+  }
+
+  function summarizeSnapshot(snapshot) {
+    if (snapshot.sensitive) {
+      return {
+        text:
+          'I will not read this page: ' +
+          (snapshot.sensitiveReason || 'a sensitive field is present') +
+          '. Nothing from it was kept. End the session or move to another page.',
+        citations: [],
+        refused: true,
+        truncated: snapshot.truncated,
+      };
+    }
+    const lines = [LOCAL_SUMMARY_LABEL, ''];
+    if (snapshot.title) lines.push(snapshot.title);
+    const headings = snapshot.blocks.filter(block => block.kind === 'heading' && block.text.trim());
+    const citations = [];
+    if (headings.length) {
+      lines.push('', 'Headings:');
+      for (const heading of headings.slice(0, 12)) {
+        lines.push('- ' + heading.text.trim() + ' [' + heading.id + ']');
+        citations.push('[' + heading.id + ']');
+      }
+    }
+    const key = keySentences(snapshot);
+    if (key.length) {
+      lines.push('', 'Key lines:');
+      for (const line of key) {
+        lines.push('- ' + line.sentence + ' ' + line.citation);
+        if (!citations.includes(line.citation)) citations.push(line.citation);
+      }
+    }
+    if (snapshot.tables.length) {
+      lines.push('', 'Tables:');
+      for (const table of snapshot.tables.slice(0, 6)) {
+        const dataCount = table.headers.length ? table.rows.filter(row => row.rowNumber > 1).length : table.rows.length;
+        const label = table.caption || table.headers.filter(Boolean).join(', ') || 'table ' + table.id;
+        lines.push(
+          '- ' + label + ': ' + dataCount + ' data row' + (dataCount === 1 ? '' : 's') + ' [' + table.id + ']',
+        );
+        citations.push('[' + table.id + ']');
+      }
+    }
+    if (!headings.length && !key.length && !snapshot.tables.length) {
+      lines.push(
+        '',
+        'There is no readable text on this page to summarize locally. Try asking about specific words on the page, ' +
+          'or read a different page. A model-written summary needs a connected model in LumaTrail settings.',
+      );
+    }
+    if (snapshot.truncated) {
+      lines.push('', 'Note: this page was truncated to fit the reader limits, so the summary may be incomplete.');
+    }
+    return { text: lines.join('\n'), citations, refused: false, truncated: snapshot.truncated };
+  }
+
   function answerQuestion(snapshot, question) {
     const truncatedNote = snapshot.truncated
       ? '\nNote: this page was truncated to fit the reader limits, so the answer may be incomplete.'
@@ -706,6 +842,7 @@ const LumaTrailReader = (() => {
       };
     }
     const trimmed = String(question || '').trim();
+    if (isSummaryRequest(trimmed) && !splitCompoundQuestion(trimmed)) return summarizeSnapshot(snapshot);
     if (!trimmed) {
       return {
         text: 'Ask a question about the visible text on this page.' + truncatedNote,
@@ -756,5 +893,5 @@ const LumaTrailReader = (() => {
     };
   }
 
-  return { extractPageSnapshot, answerQuestion };
+  return { extractPageSnapshot, answerQuestion, isSummaryRequest, keySentences, summarizeSnapshot };
 })();

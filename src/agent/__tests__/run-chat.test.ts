@@ -37,7 +37,7 @@ describe('runChat (no tools)', () => {
       signal: new AbortController().signal,
       emit: e => events.push(e),
     });
-    expect(end).toMatchObject({ status: 'done', outcome: 'success', turns: 1 });
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered', turns: 1 });
     expect(scripted.calls[0].prompt.map(m => m.role)).toEqual(['system', 'user']);
     const branch = await activeBranch(c.id);
     expect(branch.map(e => (e.type === 'message' ? e.message.role : e.type))).toEqual(['user', 'assistant']);

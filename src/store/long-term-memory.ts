@@ -48,13 +48,14 @@ import {
   validateMemoryFact,
 } from '@src/lumatrail/long-term-memory';
 import type { MemoryFact } from '@src/lumatrail/long-term-memory';
-import { currentIdentityEpoch, currentWipeEpoch, withDataLock } from './generation';
+import { assertWipeEpoch, currentIdentityEpoch, currentWipeEpoch, withDataLock } from './generation';
+import { withStorageLock } from './storage-lock';
 import {
   currentPrincipal,
   isLegacyEmailWorkspace,
-  isPrincipal,
   legacyWorkspaceFromRawConfig,
   planFingerprint,
+  SEALED_LEGACY_MESSAGE,
 } from './principal';
 
 /** Pre-.30 unlabeled global list. Read only to quarantine it. */
@@ -67,10 +68,9 @@ export const LOCAL_ONLY_WORKSPACE = 'local-only';
 export function memoryKeyForWorkspace(workspace: string): string {
   // The local principal (local:<id>) and the legacy local-only label are
   // one device space (.30.2); sync workspaces are server+account id.
-  const ws =
-    !workspace || workspace === LOCAL_ONLY_WORKSPACE || workspace.startsWith('local:')
-      ? LOCAL_ONLY_WORKSPACE
-      : workspace;
+  // Exact local partition (.30.8 P0-18): local:<id> never collapses
+  // with another local id; only the legacy label maps to local-only.
+  const ws = !workspace ? LOCAL_ONLY_WORKSPACE : workspace;
   return `${WORKSPACE_PREFIX}${encodeURIComponent(ws)}`;
 }
 
@@ -141,7 +141,41 @@ async function quarantineLegacyLocked(): Promise<void> {
 async function readFacts(workspace: string, now: number): Promise<MemoryFact[]> {
   const key = memoryKeyForWorkspace(workspace);
   const stored = (await chrome.storage.local.get(key))[key];
+  if (stored === undefined && workspace.startsWith('local:')) {
+    // Claim-once migration from the shared local-only partition,
+    // serialized (.30.9): two local principals racing the claim must
+    // not both inherit — re-read both keys inside the claim lock.
+    return withStorageLock('legacy-claim', async () => {
+      const fresh = (await chrome.storage.local.get(key))[key];
+      if (fresh !== undefined) return activeMemoryFacts(fresh, now);
+      const legacyKey = memoryKeyForWorkspace(LOCAL_ONLY_WORKSPACE);
+      const legacy = (await chrome.storage.local.get(legacyKey))[legacyKey];
+      if (legacy !== undefined) {
+        await chrome.storage.local.set({ [key]: legacy });
+        await chrome.storage.local.remove(legacyKey);
+        return activeMemoryFacts(legacy, now);
+      }
+      return activeMemoryFacts(undefined, now);
+    });
+  }
   return activeMemoryFacts(stored, now);
+}
+
+/** Erase keys for a workspace (.30.9): an exact local principal's
+ *  erase also removes the legacy local-only partition, so erased
+ *  facts cannot resurrect through the claim-once migration. Caller
+ *  holds the data lock; the claim lock serializes against a claim. */
+async function removeWorkspaceAndLegacy(workspace: string): Promise<void> {
+  if (workspace.startsWith('local:')) {
+    await withStorageLock('legacy-claim', async () => {
+      await chrome.storage.local.remove([
+        memoryKeyForWorkspace(workspace),
+        memoryKeyForWorkspace(LOCAL_ONLY_WORKSPACE),
+      ]);
+    });
+  } else {
+    await chrome.storage.local.remove(memoryKeyForWorkspace(workspace));
+  }
 }
 
 async function writeFacts(workspace: string, facts: readonly MemoryFact[]): Promise<void> {
@@ -207,33 +241,21 @@ interface LegacyImportWork {
 }
 
 function planLegacyImport(facts: readonly MemoryFact[], rawQuarantine: unknown, now: number): LegacyImportWork {
-  const legacy = validQuarantined(rawQuarantine, now);
-  const seenIds = new Set(facts.map(f => f.id));
-  const seenTexts = new Set(facts.map(f => f.text));
-  const fresh: MemoryFact[] = [];
-  let duplicates = 0;
-  for (const fact of legacy) {
-    if (seenIds.has(fact.id) || seenTexts.has(fact.text)) {
-      duplicates += 1;
-      continue;
-    }
-    seenIds.add(fact.id);
-    seenTexts.add(fact.text);
-    fresh.push(fact);
-  }
-  const willImport = Math.min(Math.max(0, MEMORY_MAX_FACTS - facts.length), fresh.length);
+  // .30.3 P0: quarantined facts are sealed — the plan never offers an
+  // import, whatever the counts. Only the sealed count is reported.
+  const sealed = validQuarantined(rawQuarantine, now).length;
   return {
     plan: {
       current: facts.length,
       cap: MEMORY_MAX_FACTS,
-      quarantined: legacy.length,
-      duplicates,
-      importable: fresh.length,
-      willImport,
-      overflow: fresh.length - willImport,
+      quarantined: sealed,
+      duplicates: 0,
+      importable: 0,
+      willImport: 0,
+      overflow: sealed,
     },
-    toImport: fresh.slice(0, willImport),
-    overflowFacts: fresh.slice(willImport),
+    toImport: [],
+    overflowFacts: [],
   };
 }
 
@@ -269,7 +291,9 @@ export async function addMemoryFact(
   workspace: string = LOCAL_ONLY_WORKSPACE,
   binding?: MemoryViewBinding,
 ): Promise<MemoryFact[]> {
+  const capturedEpoch = currentWipeEpoch();
   return withDataLock(async () => {
+    assertWipeEpoch(capturedEpoch, 'Memory add');
     // Approval-card adds are bound to the workspace+generation captured
     // when the card opened: an account switch while it was open rejects
     // the write instead of landing the fact in the new account.
@@ -299,11 +323,12 @@ export async function eraseMemoryFact(id: string, workspace: string = LOCAL_ONLY
   });
 }
 
-/** Erase one workspace's facts only (other accounts/local-only untouched). */
+/** Erase one workspace's facts; an exact local erase also removes
+ *  the legacy partition so nothing resurrects (.30.9). */
 export async function eraseAllMemoryFacts(workspace: string = LOCAL_ONLY_WORKSPACE): Promise<void> {
   await withDataLock(async () => {
     await quarantineLegacyLocked();
-    await chrome.storage.local.remove(memoryKeyForWorkspace(workspace));
+    await removeWorkspaceAndLegacy(workspace);
   });
 }
 
@@ -431,7 +456,7 @@ export async function memoryEraseAll(binding: MemoryViewBinding, workspace: stri
   return withDataLock(async () => {
     assertBinding(binding, workspace);
     await quarantineLegacyLocked();
-    await chrome.storage.local.remove(memoryKeyForWorkspace(workspace));
+    await removeWorkspaceAndLegacy(workspace);
     return snapshotLocked(workspace, []);
   });
 }
@@ -441,18 +466,26 @@ export async function memoryExport(
   binding: MemoryViewBinding,
   workspace: string,
   buildId: string,
-): Promise<{ markdown: string; count: number }> {
+): Promise<{ markdown: string; count: number; generation: string; workspace: string }> {
   return withDataLock(async () => {
     assertBinding(binding, workspace);
     await quarantineLegacyLocked();
     const facts = await readFacts(workspace, Date.now());
-    return { markdown: exportMemoryFacts(facts, buildId), count: facts.length };
+    // Echo the binding (.30.11) so the options page can refuse a
+    // late reply that lands after an account switch.
+    return {
+      markdown: exportMemoryFacts(facts, buildId),
+      count: facts.length,
+      generation: memoryGeneration(),
+      workspace,
+    };
   });
 }
 
 /**
- * Explicit import of quarantined legacy facts into the current workspace
- * (.30): the only path by which unlabeled pre-.30 facts become visible.
+ * Legacy import DISABLED (.30.3 P0-01): unlabeled pre-.30 facts are sealed;
+ * no principal can import them. Kept as a throwing boundary so any stale
+ * UI/worker path fails closed instead of transferring ownership.
  * Cap-preflighted (.30.1 P0-2): only as many facts as fit are imported,
  * no current fact is ever evicted, duplicates (same ID or text) are
  * skipped, and the overflow stays in quarantine — erase facts and
@@ -461,8 +494,8 @@ export async function memoryExport(
  * leaves quarantine intact and a retry dedupes instead of duplicating.
  */
 export async function memoryImportLegacy(
-  binding: MemoryViewBinding,
-  workspace: string,
+  _binding: MemoryViewBinding,
+  _workspace: string,
 ): Promise<
   MemorySnapshot & {
     imported: number;
@@ -471,35 +504,12 @@ export async function memoryImportLegacy(
     legacyImportBefore: LegacyImportPlan;
   }
 > {
-  return withDataLock(async () => {
-    assertBinding(binding, workspace);
-    await quarantineLegacyLocked();
-    const stored = (await chrome.storage.local.get(MEMORY_QUARANTINE_KEY))[MEMORY_QUARANTINE_KEY];
-    const facts = await readFacts(workspace, Date.now());
-    const { plan, toImport, overflowFacts } = planLegacyImport(facts, stored, Date.now());
-    const kept = [...facts, ...toImport.map(f => ({ ...f, version: f.version ?? 1 }))];
-    if (toImport.length) await writeFacts(workspace, kept);
-    if (overflowFacts.length)
-      await chrome.storage.local.set({ [MEMORY_QUARANTINE_KEY]: overflowFacts.map(f => ({ ...f })) });
-    else await chrome.storage.local.remove(MEMORY_QUARANTINE_KEY);
-    return {
-      ...(await snapshotLocked(workspace, kept)),
-      imported: toImport.length,
-      duplicatesSkipped: plan.duplicates,
-      overflow: overflowFacts.length,
-      legacyImportBefore: plan,
-    };
-  });
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }
 
 /** Explicit discard of quarantined legacy facts. Never called implicitly. */
-export async function memoryDiscardLegacy(binding: MemoryViewBinding, workspace: string): Promise<MemorySnapshot> {
-  return withDataLock(async () => {
-    assertBinding(binding, workspace);
-    await quarantineLegacyLocked();
-    await chrome.storage.local.remove(MEMORY_QUARANTINE_KEY);
-    return snapshotLocked(workspace, await readFacts(workspace, Date.now()));
-  });
+export async function memoryDiscardLegacy(_binding: MemoryViewBinding, _workspace: string): Promise<MemorySnapshot> {
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }
 
 // --- Email-keyed partition claim/discard (.30.2 leftover) ------------------
@@ -572,13 +582,11 @@ function planLegacyPartitions(
   const seenTexts = new Set(current.map(f => f.text));
   let capacity = Math.max(0, MEMORY_MAX_FACTS - current.length);
   let duplicates = 0;
-  let total = 0;
   const toClaim: MemoryFact[] = [];
   const remainders: { key: string; facts: MemoryFact[] }[] = [];
   for (const partition of partitions) {
     const remainder: MemoryFact[] = [];
     for (const fact of partition.facts) {
-      total += 1;
       if (seenIds.has(fact.id) || seenTexts.has(fact.text)) {
         duplicates += 1;
         continue;
@@ -594,8 +602,9 @@ function planLegacyPartitions(
   }
   return {
     plan: {
-      partitions: partitions.length,
-      facts: total,
+      // .30.3 sealed: report only that sealed partitions exist.
+      partitions: heldPartitions,
+      facts: 0,
       duplicates,
       current: current.length,
       cap: MEMORY_MAX_FACTS,
@@ -621,13 +630,6 @@ export async function legacyPartitionPreview(
   return planLegacyPartitions(current, found.mine, found.held).plan;
 }
 
-function assertClaimable(workspace: string): void {
-  if (!isPrincipal(workspace))
-    throw new StaleMemoryViewError(
-      'This account has no confirmed identity yet, so quarantined facts cannot be claimed — nothing was moved. Finish signing in, then claim from Settings → Memory.',
-    );
-}
-
 /**
  * Explicit claim of quarantined email-keyed fact partitions into the
  * current principal's workspace (.30.2 leftover). Bound to the view
@@ -639,61 +641,18 @@ function assertClaimable(workspace: string): void {
  * intact and a retry dedupes instead of duplicating.
  */
 export async function memoryClaimLegacyPartitions(
-  binding: MemoryViewBinding,
-  workspace: string,
+  _binding: MemoryViewBinding,
+  _workspace: string,
 ): Promise<
   MemorySnapshot & { claimed: number; duplicatesSkipped: number; overflow: number; planBefore: LegacyPartitionPlan }
 > {
-  return withDataLock(async () => {
-    assertBinding(binding, workspace);
-    assertClaimable(workspace);
-    await quarantineLegacyLocked();
-    const facts = await readFacts(workspace, Date.now());
-    const found = await readLegacyPartitions(Date.now(), workspace);
-    const { plan, toClaim, remainders } = planLegacyPartitions(facts, found.mine, found.held);
-    if (binding.legacyFingerprint && binding.legacyFingerprint !== plan.fingerprint)
-      throw new StaleMemoryViewError(
-        'The held-aside facts changed since the preview — nothing was moved. Review the refreshed counts and claim again.',
-      );
-    const kept = [...facts, ...toClaim.map(f => ({ ...f, version: f.version ?? 1 }))];
-    if (toClaim.length) await writeFacts(workspace, kept);
-    for (const remainder of remainders) {
-      if (remainder.facts.length)
-        await chrome.storage.local.set({ [remainder.key]: remainder.facts.map(f => ({ ...f })) });
-      else await chrome.storage.local.remove(remainder.key);
-    }
-    return {
-      ...(await snapshotLocked(workspace, kept)),
-      claimed: toClaim.length,
-      duplicatesSkipped: plan.duplicates,
-      overflow: plan.overflow,
-      planBefore: plan,
-    };
-  });
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }
 
 /** Explicit discard of quarantined email-keyed fact partitions. Never implicit. */
 export async function memoryDiscardLegacyPartitions(
-  binding: MemoryViewBinding,
-  workspace: string,
+  _binding: MemoryViewBinding,
+  _workspace: string,
 ): Promise<MemorySnapshot & { discardedPartitions: number; discardedFacts: number }> {
-  return withDataLock(async () => {
-    assertBinding(binding, workspace);
-    await quarantineLegacyLocked();
-    const found = await readLegacyPartitions(Date.now(), workspace);
-    const partitions = found.mine;
-    if (binding.legacyFingerprint) {
-      const plan = planLegacyPartitions(await readFacts(workspace, Date.now()), partitions, found.held).plan;
-      if (binding.legacyFingerprint !== plan.fingerprint)
-        throw new StaleMemoryViewError(
-          'The held-aside facts changed since the preview — nothing was removed. Review the refreshed counts and discard again.',
-        );
-    }
-    for (const partition of partitions) await chrome.storage.local.remove(partition.key);
-    return {
-      ...(await snapshotLocked(workspace, await readFacts(workspace, Date.now()))),
-      discardedPartitions: partitions.length,
-      discardedFacts: partitions.reduce((n, part) => n + part.facts.length, 0),
-    };
-  });
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }

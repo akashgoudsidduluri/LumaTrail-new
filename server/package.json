@@ -1,6 +1,6 @@
 {
   "name": "lumatrail-sync-server",
-  "version": "0.30.2",
+  "version": "0.31.1",
   "private": true,
   "type": "module",
   "engines": {

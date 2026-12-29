@@ -35,6 +35,7 @@ export interface GateInput {
   category?: SensitiveCategory;
   /** Why a fixed category applies, shown on the card (default: the upload wording). */
   categoryReason?: string;
+  files?: { name: string; size?: number; type?: string }[];
 }
 
 export interface GateResult {
@@ -56,6 +57,9 @@ export interface GateResult {
 /** A classification with what it rests on: the category, its reason (names, amount) and, for a submission, where. */
 export interface Judgement extends Classification {
   basis: string;
+  /** Material form values judged with the action (.31 P1-06), as
+   *  "label: value" lines: what the approval is actually for. */
+  material?: string[];
 }
 
 let nextPrompt = 1;
@@ -101,7 +105,8 @@ export async function classifyOn(
   const name = input.name.trim();
   const result =
     input.shown !== undefined && name ? { ...judged, reason: judged.reason.split(name).join(input.shown) } : judged;
-  return { ...result, basis: basisOf(result, input.mode, facts) };
+  const material = facts.form?.material?.map(m => `${m.label}: ${m.value}`);
+  return { ...result, basis: basisOf(result, input.mode, facts), ...(material?.length ? { material } : {}) };
 }
 
 /**
@@ -112,7 +117,14 @@ export async function classifyOn(
 export function basisOf(result: Classification, mode: 'activate' | 'enter', facts: FormFacts): string {
   const submits = facts.form && (mode === 'enter' || facts.submitter);
   const where = submits ? ` → ${facts.form!.method.toUpperCase()} ${facts.form!.action}` : '';
-  return `${result.category ?? 'none'}: ${result.reason}${where}`;
+  // Material values are part of what was judged (.31 P1-06): an
+  // amount/recipient/variant change after the card opens is a
+  // different basis, so revalidation refuses instead of dispatching
+  // under the old approval.
+  const material = facts.form?.material?.length
+    ? ` [${facts.form.material.map(m => `${m.label}=${m.value}`).join('; ')}]`
+    : '';
+  return `${result.category ?? 'none'}: ${result.reason}${where}${material}`;
 }
 
 /**
@@ -172,7 +184,7 @@ export function afterInput(error: unknown, delivered: boolean, sent: string): un
 async function bindingFor(
   ctx: ToolContext,
   input: GateInput,
-  judged: { category: SensitiveCategory | undefined; reason: string; basis?: string },
+  judged: { category: SensitiveCategory | undefined; reason: string; basis?: string; material?: string[] },
   origin: string,
   destinationHost: string,
 ): Promise<ApprovalBinding | null> {
@@ -184,6 +196,7 @@ async function bindingFor(
     input.action,
     input.description,
     judged.basis ?? judged.reason,
+    (judged.material ?? []).join('\n'),
     input.intent ?? '',
     origin,
     destinationHost,
@@ -293,6 +306,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   let category: SensitiveCategory | undefined;
   let reason = 'not classified';
   let basis: string | undefined;
+  let material: string[] | undefined;
   if (input.category) {
     category = input.category;
     reason = input.categoryReason ?? 'an upload sends a file to the site';
@@ -301,6 +315,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     category = result.category ?? undefined;
     reason = result.reason;
     basis = result.basis;
+    material = result.material;
   }
   // Protected steps are the user's, decided before any policy is asked.
   if (session.handover && input.textInput && input.objectId) {
@@ -355,7 +370,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   const destinationHost = destination ? siteOf(destination.url) : '';
   const binding =
     category !== undefined || policy === 'always'
-      ? await bindingFor(ctx, input, { category, reason, basis }, origin, destinationHost)
+      ? await bindingFor(ctx, input, { category, reason, basis, material }, origin, destinationHost)
       : null;
   // Run scope: a write on an origin this run neither started on nor had a write approved on is prompted even when
   // a site rule or Auto would run it — out-of-scope navigation surfaces instead of proceeding silently.
@@ -427,6 +442,8 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
       ...(frameHost && frameHost !== site ? { frameHost } : {}),
       ...(destinationHost && destinationHost !== site ? { destinationHost } : {}),
       intent: input.intent,
+      ...(material?.length ? { material } : {}),
+      ...(input.files?.length ? { files: input.files } : {}),
       reason,
       canRemember,
     },
@@ -529,7 +546,12 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     presented = await bindingFor(
       ctx,
       input,
-      { category: rejudged.category ?? undefined, reason: rejudged.reason, basis: rejudged.basis },
+      {
+        category: rejudged.category ?? undefined,
+        reason: rejudged.reason,
+        basis: rejudged.basis,
+        material: rejudged.material,
+      },
       origin,
       destinationHost,
     );

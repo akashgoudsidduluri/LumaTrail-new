@@ -2,6 +2,276 @@
 
 Apache-2.0; see LICENSE and NOTICE.
 
+## 0.31.1 (2026-12-28, build 0.31.1)
+- Corrective build for the independent 0.31.0 review (HOLD, 6.0/10,
+  1 P0, 8 P1): a generic page click no longer mints success — only
+  matching receipt/evidence for the requested effect does; reversal
+  evidence vetoes earlier confirmation; watch receipts must match
+  operation and every structured field; ordinary conversation ends
+  as an answer with no stopped notice; approvals bind material form
+  values; packaging always goes through package+verify on exact
+  bytes (no test panel, notices included); no-vault memory export
+  returns the redacted text; first local memory fact saves; outcome
+  labels show Answer/Verified/Unconfirmed/Needs you/Stopped; new
+  provider keys default to session scope; Reader drafts clear on
+  same-tab navigation. Local only; public beta still held.
+
+## 0.31.0 final phase (2026-12-28, build 0.31.0)
+- Structural receipt-only truth, replacing phrase-chasing as the
+  success gate: `success` is minted only from proof created in the
+  run itself (fresh tool receipt, fresh page evidence, or a
+  dispatched page mutation). Model prose in any language can never
+  mint it. A run ending in words with no proof ends `answered` —
+  the reply stands as an answer, earns no finished-task alert, and
+  an action-shaped or unclassifiable request carries the worker's
+  own "No verified action was performed in this run" line in the
+  stored record, contradicting any claim inside the reply. Derived
+  obligations and detected unreceipted claims still end `partial`
+  with the deterministic correction, as before.
+- Audit of what was wrong/overdone is in the 0.31.0 report: the
+  append-only per-version ratchet (+15,307/−1,635 lines .30.2→.30.11),
+  a 5,069-line phrase-list truth engine, per-surface owner-binding
+  re-implementation, three Readers, dead analytics/rating machinery,
+  and docs contradicting the product.
+- Simplified: unreachable rating card + store + locales deleted
+  (never shown since the no-rating rule), AGENTS.md corrected to
+  match shipped reality (no analytics, no rating, memory/watches
+  exist, connectors beta-held).
+- Honest limits unchanged: public beta held; live real-model
+  benchmark, live Google OAuth, hosted production, phone relay,
+  overnight monitoring and OS notification delivery unproven.
+
+## .30.11 corrective build (2026-12-28, build .30.11)
+- Truth: French/Spanish offers bind like English ones
+  (Voulez-vous que je l'envoie…? / ¿Quieres que lo envíe…? / Je peux
+  l'envoyer ? / ¿Puedo enviarlo?) — an affirmed offer (oui/sí/vale/
+  d'accord, por favor/s'il vous plaît) needs a receipt before any
+  completion claim; recipient binds (à/pour/para Sam); FR/ES
+  deliverable offers stay conversation.
+- Export: every download is owner-bound at commit — memory facts,
+  redacted conversation memory, encrypted backup, old-chats export
+  and the panel conversation export event (now owner-stamped) all
+  revalidate the capturing principal as the last await before the
+  click, so a late A export landing after a switch to B downloads
+  nothing; reply types are validated before any Blob is built.
+- Delete: reads never mint or persist the local principal, and
+  minting is suppressed during the wipe window in every context —
+  refreshing after Delete everything no longer recreates
+  lt.localPrincipal.v1 or makes the wipe verify report incomplete.
+  Record creation (conversation, watch, memory fact, profile,
+  attachment, notification) ensures an exact local partition.
+
+## .30.10 corrective build (2026-12-28, build .30.10)
+- Truth: multilingual/Hinglish completion claims (Listo/Hecho/Ho gaya
+  and perfective forms) need a receipt in the full loop, coordinated
+  real-action segments after a deliverable head obligate, verb binding
+  for por-favor/hata/cancel-kar-sakte shapes, removal/release claims
+  (spot released, removed from roster) need proof, lesson
+  continuation stays conversation.
+- Reader: typed question and answer clear on account switch (even
+  with no snapshot), End, hide, source change and picker refresh to a
+  different page; ask/summarize/copy/save refuse a snapshot whose
+  page no longer matches the selection; standalone Reader rechecks
+  its live session before summarize/copy/save.
+- Evidence: ordered final state — a later declined/rejected/reversed
+  segment vetoes an apparent confirmation, an earlier decline before
+  a later success does not; "not yet signed in" never proves sign-in.
+
+## .30.9 corrective build (2026-12-28, build .30.9)
+- Truth: deliverable+real-clause, then-sequential, interrogative and
+  chat-prefix obligations; multi-object recipients/amounts/&/+
+  multiplicity; reveal-click/example/conditional/future/removed and
+  final-state evidence vetoes; exact recipient/content/owner binding,
+  3-letter distinctive tokens, segment splitting; offers
+  shall-I/ready/passive/Hinglish/ES/DE with multi-recipient binding;
+  expanded completion claims (received/charged/seats/checked-in/
+  closed/watching/FR-DE-ES-IT/all-done) with idiom-safe negation.
+- Isolation/secrets: signed-out backup resolves the exact local
+  partition (no local-only wildcard), owner-blind blobs closed in
+  collect/apply/attachment paths, claim-once legacy migration
+  serialized, erase includes legacy, desktop notifications
+  owner-checked, vault scrub encoded forms + locked fail-closed,
+  local principal cache race, consent revocation/wipe barrier,
+  entry/run/blob owner-bound writes, notification dedupe id+owner
+  and per-owner cap, watch-notice foreign guard, stale-write epoch
+  capture, local rotation clearing, per-principal profile/
+  customInstructions, relay stop-first + in-flight stop.
+- Redaction: quoted JSON/env credential assignments, modern key
+  formats (AKIA/AIza/xox/sk_live/glpat/hf/npm and more), PEM,
+  multiword passwords, PIN/passcode, spaced OTP, seed/TOTP, card
+  groupings, IBAN/SSN/Aadhaar validation, header/URL credentials.
+- Watch/reader/packaging: product identity for every condition
+  kind, intendedProduct bound on create/first-sample/update, pending
+  cleared on OK and rebound on both resume paths, short variant
+  tokens, exact offer/identity matching with benign heading
+  additions, EMI rejection at structured/meta/selector/number
+  levels and all text forms, reader generation/URL/expiry guards,
+  verify-release exact permissions/icons/duplicate entries/stale
+  build-id any .30.x/source secret scan/INSTALL version.
+
+## .30.8 corrective build (2026-12-28, build .30.8)
+- Truth (P0): evidence causality (added-diff only, non-mutating
+  actions never mint send/pay proof), dismissal remainder, vague-verb
+  mutating-receipt + object binding, sentence-initial recipient,
+  noun-headed/Hinglish/wondering obligations, expanded
+  affirmation/offer/refusal, per-object multi-object obligations,
+  scoped claim negation + generic completion claims in action
+  context, deliverable-frame controls, answer alerts only on
+  settled/mutating proof, evidence vetoes (refund/pending/scheduled/
+  guest/other-account/historical/currency), all-token settlement.
+- Isolation (P0/P1): supplied-but-invisible conversation fails
+  closed, principal bound at send/queue, owner-stamped blobs,
+  principal-scoped memory erase, panel clear deduped by identity,
+  vault lock + relay/consent/site-allow clear on switch, explicit
+  notification owner, local principal cache invalidation and exact
+  local partitions for watches/memory.
+- Secrets/watch/reader: expanded redaction labels/formats/URL
+  params/passphrase-to-clause-end, deep-redacted tool-call inputs,
+  ask answers held/redacted, exact watch variant identity for all
+  product conditions, EMI rejection, heading conflict at every
+  extraction level, resume-accept rebinds intended identity, reader
+  first-pick source + generation guard + result URL revalidation,
+  clarification stores the actual question, upload card names
+  files, save preview labels truncation.
+
+## .30.7 corrective build (2026-12-28, build .30.7)
+- Ownership (P0): every Settings surface is bound to the current
+  principal; a switch synchronously clears/remounts all of them
+  (expanded Memory conversation included) and stale async loads are
+  discarded by generation. Captured page content is no longer
+  labelled as user writing.
+- Truth (P0): success only from a typed receipt. Hindi polite modal,
+  CJK/Japanese/Korean requests, Romance pronoun-verb requests,
+  check-<name>-in, resume-<service>, use-all-my-points and
+  approval/go-ahead-with shapes are obligations; introductions,
+  possibility questions, quoted drafts and Spanish time questions
+  answer normally. Affirming an offered action needs proof; a
+  refusal is final. Successful answers never alert.
+- Evidence: reversed/expired/historical/other-person/unavailable
+  records never prove; attachment and colour/variant bind exactly;
+  "Not signed in" is never sign-in proof.
+- Reader: retains the intended page (panel source tab + picker with
+  origin, revalidated on read); no-model summary reachable from
+  Welcome and panel.
+- Journeys: consent/dispatch/Stop/Esc separated with provider-count
+  proof; Stop during consent ends Stopped. Test-alert icon fixed,
+  watch next-check label once, setup leads with the local route.
+
+## .30.6 corrective build (2026-12-28, build .30.6)
+- Truth: polite can-you requests with an action infinitive
+  (French/Spanish/Portuguese/Italian/German), bare infinitive +
+  possessive object, pronoun/approval follow-ups (resume it, do it
+  again, go ahead), use + spendable object and check-in/out noun
+  form are action obligations; discourse continuation, greetings,
+  thanks, reactions and topic fragments answer normally.
+- Alerts: answer-provided/chat/draft outcomes send no finished-task
+  alert; verified action and background outcomes still do.
+- Reader: on-device extractive summary with citations, copy and
+  save, with no model connected; model summary labelled as such.
+- Journeys: fresh-profile first-run surfaces (welcome, account
+  card, what's-new) driven through the real UI with semantic waits;
+  stale-panel marker message no longer misread as a task.
+
+## .30.5 corrective build (2026-12-28, build .30.5)
+- P0 task truth, structural: greeting prefixes, recurring-schedule
+  clauses, use-X-to-verb, check-in/out, resume/restart of a named
+  subscription and coordinated second verbs are action obligations;
+  an answer alone can no longer certify them. Ordinary questions,
+  declaratives and draft-without-sending answer normally again
+  (English/Hindi/Hinglish/French).
+- P1 same-event proof: a click target never proves an outcome;
+  generic proof needs a completed-state segment naming the object.
+  Send content, money direction, future-dated evidence, labelled
+  fees and signed-in state bind exactly; invitations prove nothing.
+- P1 refusal finality: a declined model permission or Stop ends the
+  goal; stale obligations cannot judge or replace the next answer.
+  Resume needs an explicit continue/resend and fresh consent.
+- P1 browser reliability: huge-DOM pages get bounded partial capture
+  with stated coverage and continuation; toggle retries re-observe
+  desired state, detached nodes fail closed, press outcomes are
+  classified no-dispatch / dispatched-unconfirmed / confirmed.
+- P1 release gate: upgrade, stale-panel, memory, consent, sign-in,
+  recovery and local-flow journeys assert semantic state and reach
+  their final steps.
+- P2/P3 first use: narrow welcome no longer overlaps; local Reader
+  first, advanced deployment collapsed; consent preview is the exact
+  redacted text sent; session lifetime/revocation and deletion scope
+  stated; watch mismatch names the differing field and cards show
+  the exact next check.
+- Honest limit: live real-model benchmark, live OAuth, hosted
+  production, phone relay, overnight monitoring and native OS
+  notifications remain unverified; public beta stays held.
+
+## .30.4 corrective build (2026-12-27, build .30.4)
+- P0 task truth, inverted: success requires an explicit response-only
+  task or a verified effect. Unfamiliar imperatives (RSVP, withdraw,
+  claim, renew, Hinglish/Hindi, stated needs) are obligations; a bare
+  acknowledgement in any phrasing is partial, never success.
+- P1 same-event proof: confirmation and every bound field (amount,
+  currency, recipient, reference, product) must describe one confirmed
+  event in one segment. Balances, suggestions, pending records,
+  informational pages and unrelated receipts prove nothing.
+- P1 durable cancel: run writes are atomic patches with a terminal
+  guard, so Cancel/Escape on a clarifying question cannot be
+  resurrected by a stale writer; the panel is told only after the
+  durable commit. Answers resume with minimal authorized task state.
+- P1 watches: dual schedules collapse their restatement into two
+  obligations. Updates say Update with old→new schedule, remaining
+  checks and next check, preserve the budget, run no check, and
+  reconcile exhausted/expired state. Exact retries say Already
+  monitoring and create no duplicate.
+- P1 sign-in: control returning is not authentication. Only a fresh
+  snapshot showing a signed-in state proves sign-in; a cancelled
+  hand-over ends in a deterministic partial; moved-origin without
+  proof is unconfirmed, never resumed-success.
+- P1 reliability: huge pages get a bounded partial capture (interactive
+  roles, partial coverage stated) instead of a full-tree timeout;
+  detached toggle retries re-resolve up to 5 times within budget,
+  never replay a press, and never click again when the desired
+  checked state already shows. Panel-compact starts in a new chat.
+- P1 build identity: version/build ID derived once (0.30.4) and
+  verified across manifests, About, exports, runs and packages.
+- Honest limit: the live 40-task real-provider benchmark, live OAuth,
+  hosted registration/restore, phone relay, overnight monitoring,
+  native OS notification delivery and real checkout remain
+  blocked/unproven. This is a private candidate, not a public beta;
+  no live claim is made from fixture evidence.
+
+## .30.3 corrective build (2026-12-27, build .30.3)
+- P0 ownership: ambiguous legacy claim/discard/import disabled at the
+  worker/storage boundary for everyone. Sealed records expose no
+  titles, snippets, export, sync or alarms; email is never an
+  ownership key, so same-email re-registration and signed-out/local
+  inherit zero. Honest sealed/recovery-required state in Settings;
+  only Delete everything removes sealed data.
+- P0 task truth: unknown imperative world-changing requests are
+  obligations; a bare "Done." with no verified action is partial,
+  never success (38-case effects corpus, 0 false success; draft and
+  informational controls still succeed). Exact evidence: money amount,
+  reference, recipient, negation/stale confirmations and product
+  variant must match; one proof proves one obligation once.
+- P1 watches: create 60 + create 120 keeps two independent schedules
+  (identical retry reuses one ID; only explicit update edits).
+  Intended variant binds at creation/first sample; blank or mismatched
+  identity suppresses the alert, pauses and preserves the baseline.
+- P1 clarification: awaiting_user persists a durable question; the
+  answer resumes the task once, Stop/Escape/cancel is terminal across
+  reload. Correct watch/payment-handoff receipts are no longer
+  reported unconfirmed.
+- P1 secrets: password/code/API-key/card text typed in chat is held
+  locally with a redacted preview and redacted at the worker and
+  model-message boundaries, including history resends.
+- P1 scenarios: toggle clicks carry an implicit checked postcondition
+  and expectations re-resolve replaced nodes; huge-page capture skips
+  the layout snapshot with explicit partial coverage; panel-compact
+  assertions are marker-isolated for batch runs.
+- Convenience: first-task starters (no promotion), welcome first task
+  before optional sync, sign-in status before credentials, watches
+  show next/overdue check, notification state and a test alert;
+  Connectors hook warning fixed.
+- Honest limit: the live 40-task real-provider benchmark remains
+  blocked/unproven; no live claim is made from fixture evidence.
+
 ## .30.2 evaluation fix loop (2026-12-27, build .30.2)
 - P0 principal backfill race: a late `/v1/account` answer for account A
   can no longer bind account B's token to A's principal (re-read +

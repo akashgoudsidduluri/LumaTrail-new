@@ -6,7 +6,13 @@ import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
 import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 import { FIXTURE_ORIGIN } from '../fixtures-config';
-import { clearWatchNotices, listWatchNotices, listWatches } from '@src/store/watches';
+import {
+  clearWatchNotices,
+  currentWatchWorkspace,
+  listWatchNotices,
+  listWatches,
+  watchKeyForWorkspace,
+} from '@src/store/watches';
 import { syncWatchAlarms, watchAlarmName } from '@src/extension/watch-runner';
 
 async function untilBody(tabId: number, needle: string, what: string): Promise<string> {
@@ -96,7 +102,10 @@ defineCheck({
       const rewindManualClock = async () => {
         const watches = await listWatches();
         await chrome.storage.local.set({
-          'lt.watches.v1': watches.map(w => ({ ...w, lastCheckedAt: Date.now() - 61_000 })),
+          [watchKeyForWorkspace(await currentWatchWorkspace())]: watches.map(w => ({
+            ...w,
+            lastCheckedAt: Date.now() - 61_000,
+          })),
         });
       };
 

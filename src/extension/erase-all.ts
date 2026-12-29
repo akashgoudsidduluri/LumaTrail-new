@@ -28,6 +28,7 @@
 // a sync server, at Google/GitHub, or in an exported backup are separate
 // and are named as such in Settings; deleting the sync account is its own
 // action there.
+import { suppressLocalPrincipalMint } from '@src/store/principal';
 import { db } from '@src/store/db';
 import { vaultSession } from '@src/store/vault';
 import { bumpWipeEpoch, withDataLock } from '@src/store/generation';
@@ -58,6 +59,10 @@ export async function eraseAllLocalData(hooks: EraseAllHooks = {}): Promise<void
   // Stop anything that could write state back while/after we clear.
   await attempt('stop relay', () => hooks.stopRelay?.());
   vaultSession.lock();
+  // .30.11: suppress local-principal minting before the clear, so a
+  // refresh in any context cannot recreate lt.localPrincipal.v1
+  // mid-wipe and fail the verify as "delete incomplete".
+  suppressLocalPrincipalMint();
   await attempt('forget journals', () => hooks.forgetJournals?.());
 
   // Lock order is data -> notifications everywhere (.27 P0): holding

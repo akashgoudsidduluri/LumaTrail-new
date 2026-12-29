@@ -8,7 +8,12 @@ const PROVIDER = { id: 'key-check', kind: 'anthropic', name: 'Anthropic', models
 
 const options = (op: string, extra: Record<string, unknown> = {}) =>
   chrome.runtime.sendMessage({ nbTest: 'options', op, ...extra }) as Promise<{ ok: boolean }>;
+// New saves default to session scope (.31 P2-02); profile-wide is explicit.
 const storedKey = async () =>
+  ((await chrome.storage.session.get('nb.keys.session'))['nb.keys.session'] as Record<string, string> | undefined)?.[
+    PROVIDER.id
+  ];
+const profileKey = async () =>
   ((await chrome.storage.local.get('nb.keys'))['nb.keys'] as Record<string, string> | undefined)?.[PROVIDER.id];
 
 defineCheck({
@@ -37,7 +42,8 @@ defineCheck({
       if ((await options('click', { label: 'Save key' })).ok) failures.push('a saved key could be edited');
       if (!(await options('click', { label: 'Clear key' })).ok) failures.push('no Clear key button');
       await sleep(200);
-      if ((await storedKey()) !== undefined) failures.push('Clear key did not remove the key');
+      if ((await storedKey()) !== undefined || (await profileKey()) !== undefined)
+        failures.push('Clear key did not remove the key');
 
       // A new key: hidden as typed, shown by the eye, dropped by the cross.
       await options('fill', { label: 'API key', text: 'dropped-key' });
@@ -59,7 +65,8 @@ defineCheck({
       if ((await storedKey()) !== undefined) failures.push('the key was stored while still a draft');
       if (!(await options('click', { label: 'Save key' })).ok) failures.push('no Save key button after typing a key');
       await sleep(200);
-      if ((await storedKey()) !== 'new-key') failures.push('Save key did not store the new key');
+      if ((await storedKey()) !== 'new-key') failures.push('Save key did not store the new key in session scope');
+      if ((await profileKey()) !== undefined) failures.push('default save leaked into profile-wide storage');
       if (!(await keyField())?.readOnly) failures.push('the key is still editable after saving');
 
       const storedName = async () =>
@@ -98,6 +105,7 @@ defineCheck({
     } finally {
       await chrome.tabs.remove(tab.id!);
       await chrome.storage.local.remove(['nb.providers', 'nb.keys']);
+      await chrome.storage.session.remove(['nb.keys.session']);
     }
   },
 });

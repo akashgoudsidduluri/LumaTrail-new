@@ -2,7 +2,13 @@
 // Gemini provider with a key, and the language spoken. The microphone's status is in Settings → Permissions. Voice
 // input uses a provider's model, so its card sits with them.
 import { voiceModelsFor } from '@src/llm';
-import { DEFAULT_SETTINGS, keysStorage, providersStorage, settingsStorage } from '@src/store/settings';
+import {
+  DEFAULT_SETTINGS,
+  keysStorage,
+  providersStorage,
+  sessionKeysStorage,
+  settingsStorage,
+} from '@src/store/settings';
 import type { ProviderConfig } from '@src/store/settings';
 import { Select } from '@src/ui/components';
 import { SettingsCard, SettingsRow } from './SettingsCard';
@@ -17,7 +23,7 @@ const EMPTY_KEYS: Record<string, string> = {};
 export function VoiceCard() {
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
   const providers = useStorage(providersStorage, EMPTY_PROVIDERS);
-  const keys = useStorage(keysStorage, EMPTY_KEYS);
+  const keys = { ...useStorage(keysStorage, EMPTY_KEYS), ...useStorage(sessionKeysStorage, EMPTY_KEYS) };
 
   const choices = providers
     .filter(p => keys[p.id]?.trim())

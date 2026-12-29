@@ -222,6 +222,7 @@ export async function dispatchClick(
   const count = options.count ?? 1;
   tab.actionSeq++;
   let dispatched: boolean | 'unknown' = false;
+  let pressAttempted = false;
   let guardsRead = false;
   try {
     await cdp.send(undefined, 'Input.dispatchMouseEvent', {
@@ -244,6 +245,7 @@ export async function dispatchClick(
           delivered: true,
         });
       }
+      pressAttempted = true;
       const press = await sendRaced(cdp, { ...base, type: 'mousePressed', clickCount }, dialog.opened);
       dispatched = true;
       const release = () =>
@@ -281,6 +283,18 @@ export async function dispatchClick(
     // A command that timed out cannot be cancelled: its outcome is unknown, and it is not sent again.
     if (error instanceof Error && error.name === 'CdpTimeoutError') {
       return { dispatched: 'unknown' };
+    }
+    // The click closed its own tab (or the debugger detached) after the
+    // press was sent (.30.5 P1-05): the input was dispatched and its
+    // effect is unconfirmed, not an internal failure with no receipt.
+    // Evidence settle reports 'the tab closed or the debugger detached'.
+    // Before any press, detachment stays an error: nothing was sent.
+    if (
+      pressAttempted &&
+      error instanceof LayerError &&
+      (error.code === 'DEBUGGER_DETACHED' || error.code === 'FRAME_DETACHED')
+    ) {
+      return { dispatched: true };
     }
     // A sequence stopped by a check leaves no guard behind to cancel a later press.
     if (!guardsRead && !tab.dialog) await readGuards(ctx, target, ancestors).catch(() => null);

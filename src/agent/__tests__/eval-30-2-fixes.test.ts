@@ -23,6 +23,7 @@ describe('receipts are single-use and time-bound (P0)', () => {
       action: 'create',
       url: 'https://ex.com/p',
       name: 'Phone',
+      conditionKind: 'price-below',
       threshold: 700,
       currency: 'INR',
     });
@@ -91,7 +92,7 @@ describe('page evidence: label/stale never proves (P0)', () => {
       pageEvidenceSupports(
         'pay',
         undefined,
-        [{ tool: 'click', target: 'Pay', evidence: 'Payment successful ₹500' }],
+        [{ tool: 'click', target: 'Pay', evidence: 'Payment successful ₹500 to Sam' }],
         ['500'],
       ),
     ).toBe(true);
@@ -144,14 +145,14 @@ describe('effect classes: pay/transfer/unsubscribe/password/email/Hindi (P0)', (
       unmetRequestedEffects(
         requestedEffects('Pay ₹500 to Sam'),
         [],
-        [{ tool: 'click', target: 'Pay', evidence: 'Payment successful ₹500' }],
+        [{ tool: 'click', target: 'Pay', evidence: 'Payment successful ₹500 to Sam' }],
       ),
     ).toEqual([]);
   });
 });
 
 describe('P1 pure fixes', () => {
-  it('legacy scope: only own email partition, confirmed principal only', () => {
+  it('legacy scope: email is never an ownership key (.30.3 sealed)', () => {
     const base = {
       serverUrl: 'https://s',
       email: 'a@b.c',
@@ -161,7 +162,7 @@ describe('P1 pure fixes', () => {
       principalId: 'acct-a-12345678',
       tokenPrincipalId: 'acct-a-12345678',
     };
-    expect(legacyWorkspaceFromRawConfig(base)).toBe('sync:https://s|a@b.c');
+    expect(legacyWorkspaceFromRawConfig(base)).toBeNull();
     expect(legacyWorkspaceFromRawConfig({ ...base, principalId: '', tokenPrincipalId: '' })).toBeNull();
     expect(legacyWorkspaceFromRawConfig({ ...base, token: '' })).toBeNull();
   });

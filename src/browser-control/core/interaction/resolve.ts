@@ -159,6 +159,20 @@ export async function resolveTarget(
     )
       throw error;
     let lastError: unknown = error;
+    // Fast path first: role-scoped identity query, retried a few times
+    // because a timer re-render can replace the node again between the
+    // query and verification. Each attempt is two CDP calls.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = await reresolveByIdentity(ctx, record).catch(() => null);
+      if (!candidate) break;
+      try {
+        return await resolveRecord(ctx, candidate, via);
+      } catch (retryError) {
+        if (!(retryError instanceof LayerError) || !['NODE_DETACHED', 'TARGET_CHANGED'].includes(retryError.code))
+          throw retryError;
+        lastError = retryError;
+      }
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
       const fresh = await observeTab(ctx).catch(() => null);
       if (!fresh) throw lastError;
@@ -191,6 +205,66 @@ export async function resolveTarget(
     }
     throw lastError;
   }
+}
+
+/**
+ * Fast identity re-resolve (.30.5 P1-05): one role-scoped AX query in the
+ * target's frame, matched on role + volatile-stripped name + nth, unique
+ * or nothing. A control re-rendered on a timer (cart checkbox replaced
+ * every 400 ms) is stale again by the time a full observation returns;
+ * this query answers in milliseconds, so the replacement is verified
+ * while it is still the live node. The record keeps the shown print and
+ * record context, so resolveRecord revalidates identity and row content
+ * exactly as for the original node. Null when the identity is not
+ * unambiguous — the caller falls back to a fresh observation, then
+ * fails closed. AX-sourced refs only: a layout ref's identity is its
+ * tag/text digest, which a role query cannot prove.
+ */
+async function reresolveByIdentity(ctx: ToolContext, record: RefRecord): Promise<RefRecord | null> {
+  if (record.source !== 'ax') return null;
+  const attachment = await ctx.attach();
+  const frames = await attachment.topology.frames();
+  const frame = frames.find(f => f.frameId === record.frameId);
+  if (!frame || frame.loaderId !== record.loaderId) return null;
+  const { root } = await attachment.cdp.send<{ root: { backendNodeId: number } }>(
+    frame.sessionId,
+    'DOM.getDocument',
+    { depth: 0 },
+    2_000,
+  );
+  const { nodes } = await attachment.cdp.send<{ nodes: AXNode[] }>(
+    frame.sessionId,
+    'Accessibility.queryAXTree',
+    { backendNodeId: root.backendNodeId, role: record.print.role },
+    2_000,
+  );
+  const wantName = stripVolatile(record.print.name);
+  const matches = nodes.filter(
+    n =>
+      !n.ignored &&
+      n.backendDOMNodeId &&
+      typeof n.role?.value === 'string' &&
+      n.role.value.toLowerCase() === record.print.role.toLowerCase() &&
+      stripVolatile(cleanText(typeof n.name?.value === 'string' ? n.name.value : '')) === wantName,
+  );
+  const pick =
+    record.print.nth !== null && matches.length > 1
+      ? matches[record.print.nth]
+      : matches.length === 1
+        ? matches[0]
+        : undefined;
+  if (!pick?.backendDOMNodeId || pick.backendDOMNodeId === record.backendNodeId) return null;
+  return ctx.controller.registry.assign(
+    {
+      tabId: record.tabId,
+      sessionId: frame.sessionId,
+      frameId: record.frameId,
+      loaderId: record.loaderId,
+      backendNodeId: pick.backendDOMNodeId,
+    },
+    'ax',
+    record.print,
+  );
 }
 
 /** Resolves and revalidates a known record (also used again after the user approved an action). */
@@ -372,12 +446,15 @@ async function revalidate(
   }
   const what = (r: string, n: string) => (n ? `${r} ${quote(n)}` : `an unnamed ${r}`);
   if ('hidden' in live) {
-    if (!strict) return;
-    // A node taken out of the document is reported the same way; say that instead.
+    // A node taken out of the document is reported the same way; say
+    // that instead, strict or not (.30.5): resolving a detached node
+    // as if live made every later check fail on a stale identity
+    // instead of re-resolving the current one.
     const state = await ctx.tab().probe!.call<{ connected: boolean }>(frame, objectId, 'state');
     if (!state.connected) {
       throw new LayerError('NODE_DETACHED', `${record.ref} is no longer in the page. Nothing was dispatched.`);
     }
+    if (!strict) return;
     throw new LayerError(
       'TARGET_CHANGED',
       `${record.ref} was ${what(record.print.role, shownName(record.print))} and is now left out of the accessibility tree (${live.hidden}), so it cannot be compared with what was shown. Nothing was dispatched.`,

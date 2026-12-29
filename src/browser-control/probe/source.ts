@@ -55,6 +55,11 @@ export interface FormFacts {
      *  submit button in tree order, wherever it sits), for any other control the first one that is not disabled.
      *  `name` is the probe's approximation; the gate adds Chrome's accessible name. */
     defaultButton: null | { name: string; disabled: boolean; accessibleName?: string };
+    /** Material form values at judgement time (.31 P1-06): recipient,
+     *  amount, selected variant and kin, so an approval binds to what
+     *  would actually be submitted, not only to the button label.
+     *  Secret fields (password/card/OTP) are omitted entirely. */
+    material?: Array<{ label: string; value: string }>;
   };
   /** A money amount in the element or its parent (huashu's rule: wider containers gave false positives). */
   money: string;
@@ -694,6 +699,50 @@ export function probeMain(): void {
           elements.some(e => e.tagName === 'INPUT' && (e as HTMLInputElement).type === 'search') ||
           // A single-field GET form is a search form, unless its one field is a textarea (a message, not a query).
           (method === 'get' && fieldEls.length === 1 && fieldEls[0].tagName !== 'TEXTAREA');
+        // Material snapshot (.31 P1-06): the values an approval is
+        // actually for. Bounded, secret fields omitted, checked
+        // boxes/radios and selected options included as the variant
+        // they select.
+        const material: Array<{ label: string; value: string }> = [];
+        for (const fieldEl of fieldEls) {
+          if (material.length >= 16) break;
+          // The field being set is not bound to its old value: a
+          // set+submit approval is for the intended new value, and
+          // re-judging before Enter must not read the agent's own
+          // set as a material change (.31 P1-06).
+          if (fieldEl === el) continue;
+          const input = fieldEl as HTMLInputElement;
+          const fieldType = (input.type ?? '').toLowerCase();
+          const autocomplete = (fieldEl.getAttribute('autocomplete') ?? '').toLowerCase();
+          const label =
+            fieldEl.getAttribute('aria-label') ||
+            input.labels?.[0]?.innerText ||
+            fieldEl.getAttribute('placeholder') ||
+            fieldEl.getAttribute('name') ||
+            fieldEl.id ||
+            fieldType ||
+            fieldEl.tagName.toLowerCase();
+          const secret =
+            fieldType === 'password' ||
+            /^(?:cc-|one-time-code|current-password|new-password)/.test(autocomplete) ||
+            /\b(?:password|passwd|card|cvv|cvc|otp|one[- ]time|pin|secret|token)\b/i.test(
+              `${label} ${fieldEl.getAttribute('name') ?? ''} ${fieldEl.id}`,
+            );
+          if (secret) continue;
+          let value = '';
+          if (fieldEl.tagName === 'SELECT') {
+            const select = fieldEl as unknown as HTMLSelectElement;
+            value = [...select.selectedOptions].map(o => o.text || o.value).join(', ');
+          } else if (fieldType === 'checkbox' || fieldType === 'radio') {
+            if (!input.checked) continue;
+            value = input.value && input.value !== 'on' ? input.value : 'selected';
+          } else {
+            value = String(input.value ?? '');
+          }
+          value = value.replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (!value) continue;
+          material.push({ label: label.replace(/\s+/g, ' ').trim().slice(0, 60), value });
+        }
         form = {
           method,
           action,
@@ -702,6 +751,7 @@ export function probeMain(): void {
           blockingFields: blocking.length,
           hasSubmitButton: submitters.length > 0,
           defaultButton: first ? { name: nameOf(first), disabled: first.matches(':disabled') } : null,
+          ...(material.length ? { material } : {}),
         };
       }
       // A money amount: a number with a currency sign before it or a currency code or word after it.
@@ -872,12 +922,16 @@ export function probeMain(): void {
       // same steps as the capture's digest (`digestOf` in layout.ts), so indentation cannot make the two differ.
       for (let n = walker.nextNode(); n && out.length <= max; n = walker.nextNode())
         out = (out + (n.nodeValue ?? '')).replace(/\s+/g, ' ').trimStart();
-      // Volatile timer/clock text stripped, matching capture's stripVolatile: identity survives countdowns.
+      // Volatile timer/clock text stripped, matching capture's stripVolatile
+      // (volatile.ts) exactly: countdown context and HH:MM:SS only. A bare
+      // "06:10" is a flight/appointment time — identity, never stripped
+      // (.30.3: probe/layout divergence made every flight row TARGET_CHANGED).
       return out
-        .replace(/\b(?:ends?|expires?|left|remaining|hurry)[^.]{0,30}?\b\d{1,3}(?::\d{2}){1,2}\b/gi, ' ')
-        .replace(/\b\d{1,3}:\d{2}(?::\d{2})?\b/g, ' ')
-        .replace(/\b\d+\s*(?:h|hr|hrs|hours?)\s*\d*\s*(?:m|min|mins|minutes?)?\s*(?:left|remaining)?\b/gi, ' ')
+        .replace(/\b(?:ends?|expires?|left|remaining|hurry|closes?|only)[^.]{0,30}?\b\d{1,3}(?::\d{2}){1,2}\b/gi, ' ')
+        .replace(/\b\d{1,3}:\d{2}:\d{2}\b/g, ' ')
+        .replace(/\b\d+\s*(?:h|hr|hrs|hours?)\s*\d*\s*(?:m|min|mins|minutes?)?\s*(?:left|remaining)\b/gi, ' ')
         .replace(/\b\d+\s*(?:m|min|mins|minutes?)\s*\d*\s*(?:s|sec|secs|seconds?)?\s*(?:left|remaining)\b/gi, ' ')
+        .replace(/\b(?:ends?|expires?|closes?)\s+in\s+\d+\s*(?:h|hr|hours?|m|min|minutes?|s|sec|seconds?)\b/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, max);

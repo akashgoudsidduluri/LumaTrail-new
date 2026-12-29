@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import type { ConversationSummary } from '@src/ui/protocol';
 import { currentLanguage, t } from '@src/ui/i18n';
 import { CloseIcon, DownloadIcon, PencilIcon, TrashIcon } from '@src/ui/icons';
+import { outcomeLabelKey } from './outcome-label';
 
 export function HistoryDrawer({
   open,
@@ -89,7 +90,8 @@ export function HistoryDrawer({
 /** A run's status beside the date, when it is one to notice: working in blue, needs you in amber, never red. */
 function statusClass(status: ConversationSummary['status']): string {
   if (status === 'running') return 'text-nb-link';
-  if (status === 'awaiting_user' || status === 'interrupted') return 'text-amber-700 dark:text-amber-300';
+  if (status === 'awaiting_user' || status === 'interrupted' || status === 'failed')
+    return 'text-amber-700 dark:text-amber-300';
   return '';
 }
 
@@ -101,14 +103,6 @@ function day(iso: string): string {
     day: 'numeric',
   });
 }
-
-const STATUSES = new Set<ConversationSummary['status']>([
-  'running',
-  'awaiting_user',
-  'interrupted',
-  'failed',
-  'capped',
-]);
 
 function HistoryRow({
   item,
@@ -131,7 +125,7 @@ function HistoryRow({
   const [confirming, setConfirming] = useState(false);
   const [remember, setRemember] = useState(false);
   const [title, setTitle] = useState(item.title);
-  const status = STATUSES.has(item.status) ? t(`status.${item.status}`) : null;
+  const status = item.status === 'idle' ? null : t(outcomeLabelKey(item.status, item.outcome));
 
   if (editing) {
     return (

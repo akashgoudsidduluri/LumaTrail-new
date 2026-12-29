@@ -28,6 +28,13 @@ export interface ActionReceipt {
   target?: string;
   mechanism: Mechanism;
   dispatched: boolean | 'unknown';
+  /**
+   * Outcome classification (.30.5): 'no-dispatch' — nothing was sent, a
+   * retry cannot double the effect; 'dispatched-unconfirmed' — input was
+   * sent but the desired state was not verified, look before repeating;
+   * 'confirmed' — the postcondition was read back as met.
+   */
+  outcome?: 'no-dispatch' | 'dispatched-unconfirmed' | 'confirmed';
   /** False when the dispatch-time guard saw no event in the target's frame. */
   reachedTarget?: boolean;
   effect: { verdict: 'changed' | 'unattributable' | 'none'; signals: string[] };

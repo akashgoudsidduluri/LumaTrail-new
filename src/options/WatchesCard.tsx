@@ -2,6 +2,7 @@
 // recipes. Consent scope shown before creation; state/next run/failures,
 // pause/resume/check/delete and run history live here. Compound (all/any)
 // watches are created in chat. No model, no writes, ever.
+import { SEALED_LEGACY_MESSAGE } from '@src/store/principal';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { requestOptionalPermissions } from '@src/ui/optional-permissions';
@@ -9,6 +10,7 @@ import { SettingsCard } from './SettingsCard';
 import {
   validateWatchInput,
   watchConditionLabel,
+  watchNextCheckLabel,
   watchConsentScope,
   WATCH_CONDITION_KINDS,
   WATCH_MAX_COUNT,
@@ -108,8 +110,6 @@ export function WatchesCard() {
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [legacy, setLegacy] = useState<LegacyWatchPlan | null>(null);
-  const [legacyNotice, setLegacyNotice] = useState('');
-  const [confirmDiscardLegacy, setConfirmDiscardLegacy] = useState(false);
 
   const reload = useCallback(() => {
     void listWatches()
@@ -199,46 +199,45 @@ export function WatchesCard() {
     reload();
   };
 
-  const claimLegacy = async () => {
-    const result = await askWorker('claim-legacy', { legacyFingerprint: legacy?.fingerprint });
-    if (!result.ok) {
-      setError(result.error ?? 'Claim failed — nothing was moved.');
-    } else {
-      const parts = [
-        `Claimed ${result.claimed ?? 0} earlier watch(es) and ${result.noticesClaimed ?? 0} alert(s) for the current account/local space.`,
-      ];
-      if (result.duplicatesSkipped) parts.push(`${result.duplicatesSkipped} duplicate(s) skipped.`);
-      if (result.overflow)
-        parts.push(
-          `${result.overflow} watch(es) did not fit and stay held aside — delete watches here, then claim again. No existing watch was removed.`,
-        );
-      setLegacyNotice(parts.join(' '));
-      if (result.legacy) setLegacy(result.legacy);
-    }
-    reload();
-  };
-
-  const discardLegacy = async () => {
-    setConfirmDiscardLegacy(false);
-    const result = await askWorker('discard-legacy', { legacyFingerprint: legacy?.fingerprint });
-    if (!result.ok) {
-      setError(result.error ?? 'Discard failed — nothing was removed.');
-    } else {
-      setLegacyNotice(
-        `Discarded ${result.discardedWatches ?? 0} held-aside watch(es) and ${result.discardedNotices ?? 0} alert(s) from ${result.discardedPartitions ?? 0} earlier partition(s).`,
-      );
-      if (result.legacy) setLegacy(result.legacy);
-    }
-    reload();
-  };
-
   const field = 'rounded border border-nb-border bg-transparent px-2 py-1 text-sm';
   const unread = notices.filter(n => !n.read).length;
   return (
     <SettingsCard
       title="Watches"
-      description="Bounded read-only monitoring you create (or ask in chat). Static fetch, no JavaScript/sign-in pages; runs while Chrome is open. On-device extraction, no model, never writes/submits/purchases."
+      description="Bounded read-only monitoring you create (or ask in chat). Static fetch, no JavaScript/sign-in pages; runs while Chrome is open. On-device extraction, no model, never writes/submits/purchases. Alerts land in the panel inbox always; desktop notifications need the notifications permission. Missed intervals while Chrome is closed are not replayed — the next check runs when Chrome/worker next wakes."
       className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs opacity-80">
+        <span>
+          Desktop notifications: {typeof Notification !== 'undefined' ? Notification.permission : 'unknown'} — inbox
+          alerts work either way.
+        </span>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            const perm = requestOptionalPermissions(['notifications']);
+            void (async () => {
+              const granted = await perm;
+              if (granted && chrome.notifications) {
+                const shown = await chrome.notifications
+                  .create('lumatrail-test-alert', {
+                    type: 'basic',
+                    iconUrl: chrome.runtime.getURL('/icon-128.png'),
+                    title: 'LumaTrail test alert',
+                    message: 'Desktop notifications work. Watch alerts also stay in the panel inbox.',
+                  })
+                  .then(() => true)
+                  .catch(() => false);
+                setError(
+                  shown
+                    ? null
+                    : 'The browser did not accept the test notification — alerts will stay in the panel inbox.',
+                );
+              } else setError('Notifications permission not granted — alerts will stay in the panel inbox only.');
+            })();
+          }}>
+          Test alert
+        </Button>
+      </div>
       <div className="flex flex-wrap gap-2">
         <input className={field} placeholder="Name" value={name} onChange={e => setName(e.target.value)} />
         <input
@@ -348,7 +347,15 @@ export function WatchesCard() {
           checks
         </label>
       </div>
-      {valid.ok ? <Notice>{watchConsentScope(valid.input)}</Notice> : null}
+      {valid.ok ? (
+        <Notice>
+          {watchConsentScope(valid.input)}{' '}
+          <strong>
+            Creating now: first check immediately, then{' '}
+            {watchNextCheckLabel(Date.now() + valid.input.intervalMinutes * 60_000)}.
+          </strong>
+        </Notice>
+      ) : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
       <div className="flex items-center gap-2">
         <Button onClick={create} disabled={atCap}>
@@ -363,47 +370,9 @@ export function WatchesCard() {
               : ''}
         </span>
       </div>
-      {legacyNotice ? <Notice tone="ok">{legacyNotice}</Notice> : null}
       {legacy && legacy.partitions > 0 ? (
         <div className="rounded border border-amber-300 p-2 text-sm dark:border-amber-800">
-          <p>
-            {legacy.watches} watch(es) and {legacy.notices} alert(s) in {legacy.partitions} earlier email-keyed
-            partition(s) are quarantined: no account can see or run them, and they are never assigned automatically.
-            Claim them for the current account/local space only if they are yours, or discard them.
-          </p>
-          <p className="text-xs opacity-80" role="status">
-            This workspace holds {legacy.current} of {legacy.cap} watches. Claiming now moves {legacy.willClaim}{' '}
-            watch(es) and {legacy.noticesWillClaim} alert(s)
-            {legacy.duplicates ? `, skips ${legacy.duplicates} duplicate(s)` : ''}
-            {legacy.overflow
-              ? `, and leaves ${legacy.overflow} watch(es) held aside because they do not fit — delete watches here, then claim again. No existing watch is ever removed to make room.`
-              : '. No existing watch is ever removed to make room.'}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button disabled={legacy.willClaim === 0 && legacy.duplicates === 0} onClick={() => void claimLegacy()}>
-              Claim {legacy.willClaim} watch(es) for current account
-            </Button>
-            {confirmDiscardLegacy ? (
-              <>
-                <Button variant="danger" onClick={() => void discardLegacy()}>
-                  Confirm discard {legacy.watches} watch(es)
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmDiscardLegacy(false)}>
-                  Keep
-                </Button>
-              </>
-            ) : (
-              <Button variant="danger" onClick={() => setConfirmDiscardLegacy(true)}>
-                Discard quarantined
-              </Button>
-            )}
-          </div>
-          {legacy.willClaim === 0 && legacy.duplicates === 0 ? (
-            <p className="text-xs opacity-80">
-              This workspace is full, so nothing can move yet. Delete a watch first — the quarantined watches stay held
-              aside until then.
-            </p>
-          ) : null}
+          <p>Sealed earlier watches/alerts are held on this device and never run. {SEALED_LEGACY_MESSAGE}</p>
         </div>
       ) : null}
       {notices.length ? (
@@ -441,8 +410,11 @@ export function WatchesCard() {
               {watch.pauseReason ? ` (${watch.pauseReason})` : ''} · {watchConditionLabel(watch.condition)} ·{' '}
               {watch.runs}/{watch.maxRuns} checks · every {watch.intervalMinutes} min · expires{' '}
               {new Date(watch.expiresAt).toLocaleDateString()}
+              {watch.state === 'paused' ? ' · no next check while paused' : ''}
               {watch.state === 'active' && watch.nextRunAt
-                ? ` · next ${new Date(watch.nextRunAt).toLocaleString()}`
+                ? watch.nextRunAt < Date.now()
+                  ? ` · next check overdue (was ${new Date(watch.nextRunAt).toLocaleString()}) — runs when Chrome/worker next wakes; missed intervals are not replayed`
+                  : ` · next check ${new Date(watch.nextRunAt).toLocaleString()}`
                 : ''}
               {watch.lastStatus ? ` · last ${watch.lastStatus}${watch.lastValue ? ` (${watch.lastValue})` : ''}` : ''}
               {watch.schedulingError ? ` · ${watch.schedulingError}` : ''}
@@ -455,7 +427,9 @@ export function WatchesCard() {
               </Button>
             ) : watch.state === 'paused' ? (
               <Button variant="ghost" onClick={() => void resume(watch)}>
-                Resume
+                {watch.pauseReason === 'product-changed' && watch.pendingProduct
+                  ? `Resume for “${watch.pendingProduct}”`
+                  : 'Resume'}
               </Button>
             ) : null}
             {watch.state === 'active' ? (

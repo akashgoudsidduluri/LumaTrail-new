@@ -19,7 +19,20 @@ export interface ConversationMemory {
 interface EntryLike {
   type?: string;
   appOwned?: unknown;
-  message?: { role?: string; parts?: Array<{ type?: string; text?: string }> };
+  message?: {
+    role?: string;
+    parts?: Array<{ type?: string; text?: string; attached?: unknown }>;
+  };
+}
+
+/** Captured page content is not user writing (.30.7 P2-02): strip
+ *  page-content blocks and app notes from a user message's text. */
+export function stripCapturedContent(text: string): string {
+  return text
+    .replace(/<<<page-content [^>]*>>>[\s\S]*?<<<end-page-content [^>]*>>>/g, ' ')
+    .replace(/^\[LumaTrail note:[^\]]*\]\s*$/gm, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 /** Extract user-written text from stored entries (app-owned notices excluded). */
@@ -27,11 +40,12 @@ export function userFactsFromEntries(entries: EntryLike[]): string[] {
   const facts: string[] = [];
   for (const e of entries) {
     if (e.type !== 'message' || e.appOwned || e.message?.role !== 'user') continue;
-    const text = (e.message.parts ?? [])
-      .filter(p => p.type === 'text' && typeof p.text === 'string')
-      .map(p => p.text)
-      .join('\n')
-      .trim();
+    const text = stripCapturedContent(
+      (e.message.parts ?? [])
+        .filter(p => p.type === 'text' && typeof p.text === 'string' && !p.attached)
+        .map(p => p.text as string)
+        .join('\n'),
+    );
     if (text) facts.push(text);
   }
   return facts;

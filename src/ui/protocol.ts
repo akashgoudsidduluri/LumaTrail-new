@@ -7,6 +7,7 @@ import type {
   ModelRef,
   PermissionMode,
   QueuedMessage,
+  RunOutcome,
   RunStatus,
   Usage,
 } from '@src/store/types';
@@ -174,6 +175,7 @@ export interface ConversationSummary {
   title: string;
   updatedAt: string;
   status: RunStatus;
+  outcome?: RunOutcome;
   /** Tabs the agent opened, which ending the conversation may close. */
   agentTabs: number;
   /**
@@ -214,7 +216,15 @@ export type AgentEvent =
 export type PanelEventBody =
   | AgentEvent
   /** `startedAt`: when the conversation's latest run began, for the activity block's elapsed time. */
-  | { type: 'run_status'; status: RunStatus; reason?: string; startedAt?: string; runId?: string; buildId?: string }
+  | {
+      type: 'run_status';
+      status: RunStatus;
+      outcome?: RunOutcome;
+      reason?: string;
+      startedAt?: string;
+      runId?: string;
+      buildId?: string;
+    }
   /** The conversation's record changed: title, mode. */
   | { type: 'conversation'; conversation: Conversation }
   /** The conversation's live model and effort changed. */
@@ -226,6 +236,7 @@ export type PanelEventBody =
       conversation: Conversation | null;
       entries: DisplayEntry[];
       status: RunStatus;
+      outcome?: RunOutcome;
       reason?: string;
       /** When the latest run began. */
       startedAt?: string;
@@ -256,8 +267,11 @@ export type PanelEventBody =
   /** The conversation this panel now shows: its tab's, a new one, or one opened from Recent tasks. */
   | { type: 'bound'; conversationId: string | null }
   /** Principal changed: every open panel drops the prior principal's chat, prompts, history and drafts at once. */
-  | { type: 'principal_changed' }
-  | { type: 'export'; conversationId: string; filename: string; markdown: string }
+  | { type: 'principal_changed'; epoch?: number }
+  // Owner-bound export (.30.11): the panel drops a late export whose
+  // owner is no longer the current principal instead of downloading
+  // account A's conversation under B.
+  | { type: 'export'; conversationId: string; filename: string; markdown: string; owner: string }
   | { type: 'error'; message: string };
 
 export type PanelEvent = PanelEventBody & { seq: number; conversationId: string | null };

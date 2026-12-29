@@ -175,6 +175,15 @@ async function dispatch(runManager: RunManager, base: string, token: string, raw
       reasoning: settings.reasoning,
     });
     if (connection.conversationId) activeConversation = connection.conversationId;
+    // Stop landed while handle() was launching (.30.9): the run it
+    // just started must be stopped, not left running ownerless.
+    if (gen !== generation && activeConversation) {
+      const conversationId = activeConversation;
+      await runManager
+        .handle({ tabId: null, conversationId, sink: () => undefined }, { type: 'stop', conversationId })
+        .catch(() => undefined);
+      return;
+    }
     if (gen === generation && activeCommandId === cmd.id && !started) {
       dispatchFailed = true;
       await postEvent(base, token, {
@@ -211,7 +220,8 @@ const seenCommandIds = new Set<string>();
 
 export function syncRelayClient(runManager: RunManager): void {
   const gen = ++generation;
-  seenCommandIds.clear(); // re-pair/re-sync: old relay's ids mean nothing
+  // Seen ids survive re-sync (.30.9, capped): a redelivered command
+  // after re-pair must not run twice.
   // Settings changed (possibly disabled/re-paired): nothing from the old
   // relay/base/token may keep forwarding.
   clearActive(false);
@@ -243,7 +253,11 @@ export function syncRelayClient(runManager: RunManager): void {
         const { text, truncated } = await readTextCapped(res, RELAY_POLL_MAX_BYTES);
         if (truncated) throw new Error('relay poll response too large');
         const data = JSON.parse(text || '{}') as { commands?: unknown };
-        const commands = Array.isArray(data.commands) ? data.commands.slice(0, RELAY_POLL_MAX_COMMANDS) : [];
+        const rawCommands = Array.isArray(data.commands) ? data.commands.slice(0, RELAY_POLL_MAX_COMMANDS) : [];
+        // Stop commands first (.30.9): a stop in the same poll batch
+        // must land before any chat in that batch launches a run.
+        const isStop = (cmd: unknown) => (cmd as { type?: unknown })?.type === 'stop';
+        const commands = [...rawCommands.filter(isStop), ...rawCommands.filter(cmd => !isStop(cmd))];
         const ackIds: string[] = [];
         for (const cmd of commands) {
           if (gen !== generation) return;
@@ -275,6 +289,11 @@ export function syncRelayClient(runManager: RunManager): void {
       }
     }
   })();
+}
+
+/** Test hook: forget seen command ids between unit tests. */
+export function resetRelaySeenForTests(): void {
+  seenCommandIds.clear();
 }
 
 export function stopRelayClient(): void {

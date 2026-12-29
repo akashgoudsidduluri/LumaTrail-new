@@ -129,16 +129,48 @@ export async function decryptVault(record: VaultRecord, passphrase: string): Pro
   }
 }
 
+/** Encoded forms of a vault value (.30.9): base64 (standard/urlsafe,
+ *  padded or not), hex, URL-encoded, JSON-escaped and spaced-out
+ *  spellings must not smuggle the value past the scrub. */
+export function vaultValueVariants(value: string): string[] {
+  const variants = new Set<string>([value]);
+  if (value.length < 4) return [...variants];
+  try {
+    const bytes = new TextEncoder().encode(value);
+    let binary = '';
+    for (const b of bytes) binary += String.fromCharCode(b);
+    const b64 = btoa(binary);
+    variants.add(b64);
+    variants.add(b64.replace(/=+$/, ''));
+    variants.add(b64.replace(/\+/g, '-').replace(/\//g, '_'));
+    variants.add(b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    variants.add([...bytes].map(b => b.toString(16).padStart(2, '0')).join(''));
+    variants.add([...bytes].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(''));
+  } catch {
+    /* encoding unavailable: exact form still scrubbed */
+  }
+  try {
+    variants.add(encodeURIComponent(value));
+  } catch {
+    /* ignore */
+  }
+  variants.add(JSON.stringify(value).slice(1, -1));
+  if (value.length >= 6) variants.add([...value].join(' '));
+  return [...variants].filter(v => v.length >= 4).sort((a, b) => b.length - a.length);
+}
+
 /** Replace every unlocked vault value in text. Values never go to a model. */
 export function scrubVaultValues(text: string, entries: VaultEntries): { text: string; scrubbed: number } {
   let out = text;
   let scrubbed = 0;
   for (const value of Object.values(entries)) {
     if (!value) continue;
-    const parts = out.split(value);
-    if (parts.length > 1) {
-      scrubbed += parts.length - 1;
-      out = parts.join('[redacted:vault]');
+    for (const variant of vaultValueVariants(value)) {
+      const parts = out.split(variant);
+      if (parts.length > 1) {
+        scrubbed += parts.length - 1;
+        out = parts.join('[redacted:vault]');
+      }
     }
   }
   return { text: out, scrubbed };

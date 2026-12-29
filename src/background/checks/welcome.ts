@@ -72,7 +72,7 @@ defineCheck({
       await page('click', { label: 'Next' });
       await bodyWith('Pick a model: run one on your computer');
       const offAtStart = (await page('read')).disabled ?? [];
-      const nextWaits = offAtStart.includes('Next') && !offAtStart.includes('Set it later');
+      const nextWaits = offAtStart.includes('Next') && !offAtStart.some(l => l.startsWith('Set it later'));
       // A key typed for one cloud provider clears on switching provider.
       await page('click', { label: 'Cloud' });
       await sleep(200);
@@ -93,7 +93,7 @@ defineCheck({
       await page('click', { label: 'Test and use this model' });
       const ready = await bodyWith('works and is now your default model');
       const offWhenReady = (await page('read')).disabled ?? [];
-      const laterOff = offWhenReady.includes('Set it later') && !offWhenReady.includes('Next');
+      const laterOff = offWhenReady.some(l => l.startsWith('Set it later')) && !offWhenReady.includes('Next');
       const modelImage = await chrome.tabs.captureVisibleTab(welcome.windowId, { format: 'png' });
       const stored = await chrome.storage.local.get(['nb.providers', 'nb.settings']);
       const providers = (stored['nb.providers'] ?? []) as ProviderConfig[];
@@ -117,7 +117,7 @@ defineCheck({
         settingsOpened,
         locked,
         readinessSaid:
-          readiness.includes('Choose a model to start') && readiness.includes('LumaTrail needs a model to chat.'),
+          readiness.includes('Start locally') && readiness.includes('local Reader') && readiness.includes('Chat and'),
         coachMark,
         nextWaits,
         keyClearedOnProviderSwitch,

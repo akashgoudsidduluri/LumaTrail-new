@@ -15,7 +15,7 @@
 // conversation record carries its immutable owning principal
 // (server+account id, or the device-local principal id — never email):
 // collect only ever includes the current principal's conversations,
-// legacy unowned conversations are quarantined for explicit claim
+// legacy unowned conversations are sealed (no claim path exists)
 // (never assigned to the first collector), apply holds back another
 // principal's records and quarantines legacy ones, and memory/history
 // collect+apply refuse a stale principal (captured under A, executed
@@ -29,6 +29,7 @@ import {
   SYNC_MAX_VERSION,
 } from '../lumatrail/sync';
 import { db } from './db';
+import { claimLegacyLocalConversations } from './conversations';
 import type { Conversation, Entry, StoredBlob } from './types';
 import type { HistoryData, SyncCategory } from '../lumatrail/sync';
 import { normalizeSyncEmail, tokenBindingMatches, validateSyncServerUrl } from '../lumatrail/sync-config';
@@ -37,6 +38,7 @@ import { settingsStorage, mergeSettings } from './settings';
 import { readVaultRecord, writeVaultRecord } from './vault';
 import { bumpIdentityEpoch } from './generation';
 import {
+  currentPrincipal,
   isLocalPrincipal,
   isPrincipal,
   ownerVisibleTo,
@@ -70,6 +72,22 @@ export interface SyncConfig {
    */
   cursors: Record<string, Partial<Record<SyncCategory, number>>>;
 }
+
+/**
+ * Session/deletion scope, worded once for every surface that shows
+ * these controls (.30.5 P2-03 + deletion clarification). The session
+ * token lives in this Chrome profile so sync survives restarts; the
+ * default server expires a session 30 days after sign-in (a
+ * self-hosted server may set its own lifetime).
+ */
+export const SESSION_LIFETIME_NOTE =
+  'Staying signed in stores a session token in this Chrome profile. On the default server a session expires 30 days after sign-in; a self-hosted server may differ.';
+export const SIGN_OUT_SCOPE_NOTE =
+  'Sign out asks the server to revoke this device’s session and deletes the stored token here either way (if the server is unreachable, its copy expires on its own). It does not delete local data, your account, or synced ciphertext — signing back in restores sync.';
+export const DELETE_ACCOUNT_SCOPE_NOTE =
+  'Delete sync account removes the account, its sessions and all synced ciphertext on the server. Local data on this device and any backup file you exported stay where they are.';
+export const LOCAL_DELETE_SCOPE_NOTE =
+  'Deleting here removes data from this device only. It does not sign you out, delete your sync account, remove synced ciphertext on the server, or delete backup files you exported.';
 
 /** Partition key for one sync owner; '' when no account is configured. */
 export const syncOwnerKey = (serverUrl: string, email: string): string =>
@@ -105,9 +123,22 @@ export function memoryWorkspaceFor(
  * captured under account A must not collect or apply after a switch to
  * B (or sign-out), even if an upstream epoch check was missed.
  */
+/** Resolve the legacy local-only label to the exact device-local
+ *  principal when signed out (.30.9): a signed-out backup collects
+ *  exactly this local principal's partition — never every local
+ *  principal (wildcard) and never the empty legacy partition. */
+export async function resolveSyncWorkspace(workspace: string): Promise<string> {
+  if (workspace !== LOCAL_ONLY_WORKSPACE) return workspace;
+  const config = await getSyncConfig();
+  if (config.token) return workspace;
+  return currentPrincipal();
+}
+
 async function assertWorkspaceCurrent(workspace: string, what: string): Promise<void> {
-  const current = memoryWorkspaceFor(await getSyncConfig());
-  const same = workspace === current || (isLocalPrincipal(workspace) && isLocalPrincipal(current));
+  const config = await getSyncConfig();
+  const current = config.token ? memoryWorkspaceFor(config) : await currentPrincipal();
+  const resolved = await resolveSyncWorkspace(workspace);
+  const same = resolved === current;
   if (!same)
     throw new Error(
       `${what}: the account/workspace changed since this operation started — aborted; nothing was collected or applied under the new account. Retry under the current account.`,
@@ -351,6 +382,7 @@ export async function collectCategory(
       return { plaintext: JSON.stringify(record), summary: `${record.entryNames.length} vault entr(ies)` };
     }
     case 'memory': {
+      workspace = await resolveSyncWorkspace(workspace);
       await assertWorkspaceCurrent(workspace, 'Memory sync');
       const facts = await listMemoryFacts(workspace);
       return { plaintext: JSON.stringify(facts), summary: `${facts.length} memory fact(s)` };
@@ -371,7 +403,9 @@ export async function collectCategory(
       };
     }
     case 'history': {
+      workspace = await resolveSyncWorkspace(workspace);
       await assertWorkspaceCurrent(workspace, 'History sync');
+      await claimLegacyLocalConversations(workspace);
       const database = await db();
       // One read transaction: a consistent snapshot, not three reads
       // that can straddle a concurrent write (.25 E).
@@ -398,7 +432,12 @@ export async function collectCategory(
       }
       const includedIds = new Set(conversations.map(c => c.id));
       const entries = allEntries.filter(e => includedIds.has(e.conversationId));
-      const blobs = allBlobs.filter(b => includedIds.has(b.conversationId));
+      // Owner-blind blob guard (.30.9): a blob naming an included
+      // conversation but owned by another principal never collects.
+      const ownerByConversation = new Map(conversations.map(c => [c.id, c.owner]));
+      const blobs = allBlobs.filter(
+        b => includedIds.has(b.conversationId) && (!b.owner || b.owner === ownerByConversation.get(b.conversationId)),
+      );
       const data: HistoryData = {
         kind: 'lumatrail-history',
         v: 2,
@@ -428,7 +467,7 @@ export async function collectCategory(
         summary:
           `${conversations.length} conversation(s), ${entries.length} entries, ${blobs.length} attachment(s)` +
           (quarantined
-            ? `; ${quarantined} legacy conversation(s) quarantined (claim them explicitly in Settings → Memory)`
+            ? `; ${quarantined} legacy conversation(s) sealed (no proven owner; they cannot be viewed, claimed or discarded — only Delete everything removes them)`
             : '') +
           (heldBack ? `; ${heldBack} conversation(s) held back (another principal)` : ''),
       };
@@ -457,6 +496,7 @@ export async function applyCategory(
       await writeVaultRecord(parsed.data);
       return `${parsed.data.entryNames.length} vault entr(ies)`;
     case 'memory':
+      workspace = await resolveSyncWorkspace(workspace);
       await assertWorkspaceCurrent(workspace, 'Memory sync');
       await writeMemoryFacts(parsed.data, workspace);
       return `${parsed.data.length} memory fact(s)`;
@@ -466,6 +506,7 @@ export async function applyCategory(
       return 'settings';
     }
     case 'history': {
+      workspace = await resolveSyncWorkspace(workspace);
       await assertWorkspaceCurrent(workspace, 'History sync');
       const { legacyKeys } = parsed.data;
       if (legacyKeys !== undefined)
@@ -497,13 +538,39 @@ export async function applyCategory(
         scoped.data,
       );
       for (const c of plan.writeConversations) await tx.objectStore('conversations').put(c as unknown as Conversation);
-      for (const e of plan.writeEntries) await tx.objectStore('entries').put(e as unknown as Entry);
+      // Foreign-id guards (.30.9): an incoming entry/blob whose id
+      // already exists under a different conversation (another
+      // principal's) is never overwritten/moved by a restore.
+      const localEntryConversation = new Map(localEntries.map(e => [e.id, e.conversationId]));
+      for (const e of plan.writeEntries) {
+        const existingConversation = localEntryConversation.get(e.id as string);
+        if (existingConversation && existingConversation !== e.conversationId) continue;
+        await tx.objectStore('entries').put(e as unknown as Entry);
+      }
+      const localBlobById = new Map(localBlobs.map(b => [b.id, b]));
+      const incomingConversationOwner = new Map(
+        scoped.data.conversations.map(c => [c.id as string, typeof c.owner === 'string' ? c.owner : undefined]),
+      );
       for (const b of plan.writeBlobs) {
+        const existingBlob = localBlobById.get(b.id as string);
+        if (existingBlob && existingBlob.conversationId && existingBlob.conversationId !== b.conversationId) continue;
+        if (existingBlob?.owner && isPrincipal(existingBlob.owner) && !ownerVisibleTo(existingBlob.owner, workspace))
+          continue;
         const bytes =
           b.dataBase64 === '' ? new Uint8Array(0) : decodeBase64Strict(b.dataBase64, 0, SYNC_MAX_PLAINTEXT_CHARS)!;
+        // Owner-stamped blob (.30.9): the conversation's resolved
+        // owner, never owner-blind.
+        const recordOwner = incomingConversationOwner.get(b.conversationId as string);
+        const blobOwner =
+          isPrincipal(recordOwner) && ownerVisibleTo(recordOwner, workspace)
+            ? recordOwner!
+            : isLocalPrincipal(recordOwner) && isLocalPrincipal(workspace)
+              ? workspace
+              : QUARANTINE_OWNER;
         const blob: StoredBlob = {
           id: b.id as string,
           conversationId: b.conversationId as string,
+          owner: blobOwner,
           name: b.name as string,
           mimeType: b.mimeType as string,
           size: b.size as number,
@@ -541,7 +608,9 @@ export async function applyCategory(
       }
       return (
         `history: ${plan.summary}` +
-        (quarantined ? `; ${quarantined} legacy conversation(s) quarantined for explicit claim` : '') +
+        (quarantined
+          ? `; ${quarantined} legacy conversation(s) sealed (no proven owner; they cannot be viewed, claimed or discarded — only Delete everything removes them)`
+          : '') +
         (scoped.heldBack ? `; ${scoped.heldBack} conversation(s) held back (another principal)` : '')
       );
     }
@@ -562,7 +631,7 @@ export async function previewHistoryImport(plaintext: string, workspace?: string
   if (parsed.data.legacyKeys !== undefined) return '0 conversation(s) — pre-.24 backup, nothing to import';
   // Default to the current workspace so the preview matches the apply
   // the caller will run (other-workspace conversations held back).
-  const ws = workspace ?? memoryWorkspaceFor(await getSyncConfig());
+  const ws = await resolveSyncWorkspace(workspace ?? memoryWorkspaceFor(await getSyncConfig()));
   if (workspace !== undefined) await assertWorkspaceCurrent(ws, 'History sync');
   const localOwners: Record<string, string> = {};
   for (const c of await (await db()).getAll('conversations')) if (c.owner) localOwners[c.id] = c.owner;

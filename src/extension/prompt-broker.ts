@@ -5,6 +5,7 @@ import { originOf, siteOf } from '@src/browser-control';
 import type { AskAnswer, AskRequest, ConfirmAnswer, ConfirmRequest, UserPrompt } from '@src/browser-control';
 import { newId } from '@src/store/conversations';
 import type { OpenPrompt, PanelEventBody } from '@src/ui/protocol';
+import { redactCredentials } from '@src/lumatrail/redaction';
 
 interface Waiting {
   prompt: OpenPrompt;
@@ -80,7 +81,17 @@ export class PromptBroker {
     ) {
       return false;
     }
-    waiting.resolve(answer);
+    // Ask-input answers are redacted at the broker (.30.8 P0-20):
+    // a credential typed into the card never reaches transcript,
+    // model or layer verbatim.
+    const safeAnswer =
+      waiting.prompt.kind === 'ask-input' &&
+      answer &&
+      typeof answer === 'object' &&
+      typeof (answer as { data?: unknown }).data === 'string'
+        ? { ...(answer as Record<string, unknown>), data: redactCredentials((answer as { data: string }).data).text }
+        : answer;
+    waiting.resolve(safeAnswer);
     return true;
   }
 
@@ -119,8 +130,10 @@ export class PromptBroker {
             frameHost: request.frameHost,
             destinationHost: request.destinationHost,
             intent: request.intent,
+            material: request.material,
             reason: request.reason,
             canRemember: request.canRemember,
+            files: request.files,
           },
           signal,
           { tabId: request.tabId },

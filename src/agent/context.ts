@@ -6,6 +6,24 @@ import type { Entry, EntryOf, MessagePart, StoredMessage } from '@src/store/type
 import { MAX_FILES } from '@src/store/attachments';
 import { applyCompaction, latestCompaction } from './compaction';
 import { NOTE_LABEL } from './records';
+import { redactCredentials } from '../lumatrail/redaction';
+const safe = (s: string): string => redactCredentials(s).text;
+/** Deep-redact a tool-call input before resend (.30.8 P0-20): a secret
+ *  the model typed into a tool argument must not ride every later
+ *  request verbatim. Keys naming secrets lose their whole value. */
+export function redactToolInput(value: unknown, key = ''): unknown {
+  if (typeof value === 'string') {
+    if (/password|passwd|pwd|secret|token|api[_-]?key|pin|cvv|otp|credential/i.test(key) && value)
+      return '[redacted:password]';
+    return safe(value);
+  }
+  if (Array.isArray(value)) return value.map(v => redactToolInput(v, key));
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactToolInput(v, k)]),
+    );
+  return value;
+}
 import type { DataClass } from '../lumatrail/provider-consent';
 
 type UserPart = { type: 'text'; text: string } | { type: 'image'; image: string; mediaType: string };
@@ -84,7 +102,7 @@ function userParts(
       }
       // A file left out by the cap keeps a stub; the note that lists the files still has its name and id.
       const left = p.attached && sent.drop?.has(p);
-      out.push({ type: 'text', text: left ? `[file ${p.attached!.label}: content left out]` : p.text });
+      out.push({ type: 'text', text: left ? `[file ${p.attached!.label}: content left out]` : safe(p.text) });
     } else if (p.type === 'image' && sent.keep.has(p) && !exclude?.has('attachments')) {
       out.push({ type: 'text', text: p.note });
       out.push({ type: 'image', image: p.data, mediaType: p.mediaType });
@@ -131,6 +149,9 @@ export const KEEP_SCREENSHOTS = 3;
 
 /** Converts a branch to the AI SDK's messages. */
 export function toModelMessages(branch: Entry[], options: ContextOptions): ModelMessage[] {
+  // .30.3 P1-05: credential-like text never reaches a model, including
+  // history resends after compaction/provider switch/fallback. Applied
+  // at message construction so every dispatch path inherits it.
   const exclude = options.exclude;
   // Prior history outside the approved scope: the request starts at this
   // run's first entry, and no compaction summary stands in for what came
@@ -192,13 +213,13 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
     } else if (m.role === 'assistant') {
       const content: AssistantPart[] = [];
       for (const p of m.parts) {
-        if (p.type === 'text' && p.text) content.push({ type: 'text', text: p.text });
+        if (p.type === 'text' && p.text) content.push({ type: 'text', text: safe(p.text) });
         if (p.type === 'tool-call') {
           content.push({
             type: 'tool-call',
             toolCallId: p.toolCallId,
             toolName: p.toolName,
-            input: p.input,
+            input: redactToolInput(p.input),
             ...(p.providerOptions ? { providerOptions: p.providerOptions as never } : {}),
           });
         }
@@ -212,10 +233,11 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
         .filter((p): p is Extract<MessagePart, { type: 'tool-result' }> => p.type === 'tool-result')
         .map(p => {
           // Cap read_more/page accumulation: older large results keep head+tail only.
-          const value =
+          const value = safe(
             !recent && p.text.length > 6000
               ? `${p.text.slice(0, 3000)}\n[older tool result truncated to fit context budget: ${p.text.length} chars]\n${p.text.slice(-1500)}`
-              : p.text;
+              : p.text,
+          );
           return {
             type: 'tool-result' as const,
             toolCallId: p.toolCallId,

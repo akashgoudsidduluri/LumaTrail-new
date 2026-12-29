@@ -9,6 +9,8 @@ import { googleSignInGate, validateSyncServerUrl } from '@src/lumatrail/sync-con
 import type { AuthMethodsLike } from '@src/lumatrail/sync-config';
 import { requestOptionalPermissions } from '@src/ui/optional-permissions';
 import type { SyncCategory } from '@src/lumatrail/sync';
+import { DELETE_ACCOUNT_SCOPE_NOTE, SESSION_LIFETIME_NOTE, SIGN_OUT_SCOPE_NOTE } from '@src/store/sync';
+import { currentPrincipal, principalStillCurrent } from '@src/store/principal';
 
 interface SyncSession {
   id: string;
@@ -188,8 +190,15 @@ export function SyncCard() {
     await refresh(true); // categories are part of the revision
   };
   const download = async () => {
+    // Owner captured at click (.30.11): a backup built under A must
+    // not download after a switch to B, however late the reply lands.
+    const owner = await currentPrincipal().catch(() => '');
     const r = await act('Backup export', 'export', { passphrase });
-    if (!r.ok || !r.text) return;
+    if (!r.ok || typeof r.text !== 'string' || !r.text) return;
+    if (!(await principalStillCurrent(owner))) {
+      setNote('Backup export cancelled: the signed-in account changed — nothing was downloaded.');
+      return;
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([r.text], { type: 'application/json' }));
     a.download = 'lumatrail-backup.json';
@@ -210,22 +219,37 @@ export function SyncCard() {
   return (
     <SettingsCard
       title="Sync & encrypted backup"
-      description="Cross-device, end-to-end encrypted. Synced blobs are ciphertext only — never plaintext, never your sync passphrase; the server also stores account metadata (email, sessions, audit events). History sync is off unless you opt in. Default server is hosted private staging (restricted registration, allowlist only); or run your own (docs/SYNC.md)."
+      description="Optional: local use needs no account. Sync is cross-device and end-to-end encrypted — synced blobs are ciphertext only, never plaintext or your sync passphrase; the server also stores account metadata (email, sessions, audit events). History sync is off unless you opt in. Deployment details are under Advanced below."
       className="flex flex-col gap-2">
-      <label className="text-sm">
-        Sync server URL (HTTPS; http://localhost only for testing)
-        <input
-          className={input}
-          value={serverUrl}
-          onChange={e => setServerUrl(e.target.value)}
-          placeholder="https://your-sync.example.com"
-        />
-      </label>
-      {!urlCheck.ok && serverUrl.trim() ? (
-        <p className="text-sm" role="alert">
-          {urlCheck.error}
-        </p>
-      ) : null}
+      <p className="text-sm text-nb-muted">
+        Ordinary setup is just email + password below — the default sync server is already filled in. Only open Advanced
+        deployment if you run your own server.
+      </p>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">
+          Advanced deployment: sync server{serverUrl ? ` (${serverUrl})` : ''}
+        </summary>
+        <div className="mt-2 flex flex-col gap-2">
+          <p className="text-sm text-nb-muted">
+            The default server is hosted private staging (restricted registration, allowlist only); or run your own
+            (docs/SYNC.md).
+          </p>
+          <label className="text-sm">
+            Sync server URL (HTTPS; http://localhost only for testing)
+            <input
+              className={input}
+              value={serverUrl}
+              onChange={e => setServerUrl(e.target.value)}
+              placeholder="https://your-sync.example.com"
+            />
+          </label>
+          {!urlCheck.ok && serverUrl.trim() ? (
+            <p className="text-sm" role="alert">
+              {urlCheck.error}
+            </p>
+          ) : null}
+        </div>
+      </details>
       <label className="text-sm">
         Account email
         <input className={input} value={email} onChange={e => setEmail(e.target.value)} />
@@ -256,6 +280,23 @@ export function SyncCard() {
 
       {connected ? (
         <div className="flex flex-col gap-2 rounded border border-nb-border p-2">
+          <p className="text-sm text-nb-muted">
+            {SESSION_LIFETIME_NOTE} {SIGN_OUT_SCOPE_NOTE}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>
+              Sign out (revoke this device)
+            </button>
+            <button
+              className="rounded border border-nb-border px-3 py-1"
+              onClick={() => {
+                if (window.confirm(DELETE_ACCOUNT_SCOPE_NOTE + ' Continue?'))
+                  void act('Delete account', 'delete-account');
+              }}>
+              Delete sync account
+            </button>
+          </div>
+          <p className="text-sm text-nb-muted">{DELETE_ACCOUNT_SCOPE_NOTE}</p>
           <div className="flex flex-wrap gap-2">
             <button
               className="rounded border border-nb-border px-3 py-1"
@@ -414,17 +455,6 @@ export function SyncCard() {
               className="rounded border border-nb-border px-3 py-1"
               onClick={() => void act('Magic-link sign-in', 'magic-consume', { code: magicCode, password })}>
               Use code
-            </button>
-            <button className="rounded border border-nb-border px-3 py-1" onClick={() => void act('Logout', 'logout')}>
-              Logout this device
-            </button>
-            <button
-              className="rounded border border-nb-border px-3 py-1"
-              onClick={() => {
-                if (window.confirm('Delete sync account and all synced ciphertext on the server? Local data stays.'))
-                  void act('Delete account', 'delete-account');
-              }}>
-              Delete sync account
             </button>
           </div>
           <div className="flex flex-wrap gap-2">

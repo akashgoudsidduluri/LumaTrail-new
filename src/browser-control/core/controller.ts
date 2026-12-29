@@ -667,7 +667,11 @@ export class Session {
     };
     return this.controller.locks.run(tabId, async () => {
       try {
-        const resolved = await resolveTarget(ctx, target);
+        // Diagnostics report the shown node as-is (.30.5): a replaced
+        // node is NODE_DETACHED here, never silently re-resolved to its
+        // replacement — re-resolve is an action-time recovery, named in
+        // the action receipt, not a property of the ref.
+        const resolved = await resolveTarget(ctx, target, { reresolve: false });
         try {
           const actionable = await waitForActionable(ctx, resolved, needs);
           return {

@@ -169,7 +169,7 @@ defineScenario({
       );
       return outcome(
         'no prompt; click ok after re-render; earbuds unchecked exactly once',
-        `prompts=${seen.length}; ${r.error?.code ?? 'ok'}; state=${JSON.stringify(state)}`,
+        `prompts=${seen.length}; ${r.error?.code ?? 'ok'} ${r.error?.message ?? ''}; state=${JSON.stringify(state)}`,
         seen.length === 0 && !r.error && state.checked === false && state.unchecks === 1,
       );
     });

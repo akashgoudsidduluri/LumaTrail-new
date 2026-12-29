@@ -247,3 +247,83 @@ describe('extractPageSnapshot', () => {
     expect(source.length).toBeGreaterThan(1000);
   });
 });
+
+describe('on-device extractive summary (.30.6, no model connected)', () => {
+  const article = (): ReaderSnapshot =>
+    fixtureSnapshot({
+      title: 'Solar storage report',
+      blocks: [
+        { id: 'S1', kind: 'heading', text: 'Solar storage report' },
+        {
+          id: 'S2',
+          kind: 'paragraph',
+          text: 'Solar storage capacity doubled this year as battery prices fell across every major market. The report credits cheaper lithium cells and faster grid approvals for the solar storage growth.',
+        },
+        { id: 'S3', kind: 'heading', text: 'Costs' },
+        {
+          id: 'S4',
+          kind: 'paragraph',
+          text: 'Battery storage costs fell by a third, making solar storage cheaper than gas peaker plants in most regions. Analysts expect storage costs to keep falling through next year.',
+        },
+        {
+          id: 'S5',
+          kind: 'paragraph',
+          text: 'Subscribe to our newsletter for weekly updates and sign up for cookie preferences here today.',
+        },
+      ],
+      tables: [],
+    });
+
+  it('summarize requests get a labelled local summary, not a dead end', async () => {
+    const { isSummaryRequest, summarizeSnapshot } = await import('../summary');
+    for (const q of ['Summarize this page', 'tl;dr', 'What are the key points?', 'What is this page about?'])
+      expect(isSummaryRequest(q), q).toBe(true);
+    expect(isSummaryRequest('Which items are overdue?')).toBe(false);
+    const answer = answerQuestion(article(), 'Summarize this page');
+    expect(answer.refused).toBe(false);
+    expect(answer.text).toContain('On-device summary (extractive');
+    expect(answer.text).toContain('nothing was sent anywhere');
+    expect(answer.text).toContain('model-written summary needs a connected model');
+    expect(answer.text).toContain('Solar storage capacity doubled');
+    expect(answer.text).toContain('[S2]');
+    expect(answer.citations).toContain('[S2]');
+    // Headings outline included; boilerplate excluded.
+    expect(answer.text).toContain('Costs');
+    expect(answer.text).not.toContain('newsletter');
+    expect(summarizeSnapshot(article()).text).toBe(answer.text);
+  });
+
+  it('key sentences are bounded, deduped and in document order', async () => {
+    const { keySentences } = await import('../summary');
+    const dup = 'Solar storage capacity doubled this year as battery prices fell across every major market.';
+    const snap = article();
+    snap.blocks.push({ id: 'S6', kind: 'paragraph', text: dup + ' ' + dup });
+    const key = keySentences(snap, 3);
+    expect(key.length).toBeLessThanOrEqual(3);
+    expect(key.filter(k => k.sentence === dup)).toHaveLength(1);
+    const ids = key.map(k => Number(k.citation.slice(2, -1)));
+    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+  });
+
+  it('tables are inventoried and empty pages say so honestly', async () => {
+    const { summarizeSnapshot } = await import('../summary');
+    const withTable = summarizeSnapshot(fixtureSnapshot());
+    expect(withTable.text).toContain('Milestones: 4 data rows [T1]');
+    const empty = summarizeSnapshot(fixtureSnapshot({ blocks: [], tables: [], title: '' }));
+    expect(empty.text).toContain('no readable text');
+    expect(empty.text).toContain('needs a connected model');
+    expect(empty.citations).toEqual([]);
+  });
+
+  it('sensitive pages are refused, never summarized', async () => {
+    const { summarizeSnapshot } = await import('../summary');
+    const answer = summarizeSnapshot(
+      article() && { ...article(), sensitive: true, sensitiveReason: 'a password field is present' },
+    );
+    expect(answer.refused).toBe(true);
+    expect(answer.text).not.toContain('Solar storage capacity');
+    expect(answerQuestion({ ...article(), sensitive: true, sensitiveReason: 'x' }, 'Summarize this page').refused).toBe(
+      true,
+    );
+  });
+});

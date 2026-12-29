@@ -1,6 +1,6 @@
 {
   "name": "lumatrail",
-  "version": "0.30.2",
+  "version": "0.31.1",
   "private": true,
   "description": "LumaTrail: privacy-first AI browser agent Chrome extension (Apache-2.0)",
   "license": "Apache-2.0",
@@ -13,7 +13,7 @@
     "postinstall": "wxt prepare",
     "dev": "wxt",
     "build": "node scripts/generate-icons.mjs && wxt build",
-    "zip": "wxt zip",
+    "zip": "node scripts/generate-icons.mjs && wxt build && node scripts/build-reader.mjs && node scripts/package.mjs && node scripts/verify-release.mjs",
     "test": "vitest run",
     "type-check": "wxt prepare && tsc --noEmit",
     "lint": "eslint . --cache --cache-location node_modules/.cache/.eslintcache",

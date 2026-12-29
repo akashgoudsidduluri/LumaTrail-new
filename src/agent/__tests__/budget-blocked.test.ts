@@ -187,7 +187,7 @@ describe('early blocked-page detection in the loop', () => {
     const text = (await texts(c.id)).a;
     expect(text).toContain('blocked page: this is a Cloudflare security check');
     expect(text).toContain('gave the tab back');
-    expect(end.outcome).toBe('success');
+    expect(end.outcome).toBe('answered');
   });
 
   it('does not hand over again when the page is still blocked after the user step', async () => {

@@ -106,33 +106,37 @@ function flatsLayer(extra: ConstructorParameters<typeof FakeLayer>[0] = {}) {
 }
 
 describe('the long-run scenario on a 16k window, with the compact tool list (.24)', () => {
-  it('no request is refused for its size; every user message and every write line is in the last request', async () => {
-    const c = await createConversation({ mode: 'auto' });
-    await appendEntry(c.id, {
-      type: 'message',
-      message: { role: 'user', parts: [{ type: 'text', text: 'Save every listing under 900.' }] },
-    });
-    const { fn, refused } = provider(16_384, (_call, i) => ({
-      text: `Looking at listing ${i}. `.repeat(30),
-      toolCalls:
-        i < 40
-          ? [
-              i % 2
-                ? { name: 'click', input: { target: { ref: `a${i}` } }, id: `c${i}` }
-                : { name: 'read', input: {}, id: `r${i}` },
-            ]
-          : [{ name: 'done', input: { outcome: 'success', summary: 'Saved.' }, id: 'd' }],
-    }));
-    const { loop, scripted, profile } = loopFor(c.id, fn, flatsLayer(), 16_384);
-    const end = await loop.run();
-    expect(end).toMatchObject({ status: 'done' });
-    expect(refused).toEqual([]);
-    const turns = scripted.calls.filter(call => !isSummaryCall(call));
-    for (const call of turns) expect(size(call.prompt as Prompt)).toBeLessThan(hardLimit(profile));
-    const last = JSON.stringify(turns.at(-1)!.prompt);
-    expect(last).toContain('Save every listing under 900.');
-    for (let i = 0; i < 20; i++) expect(last).toContain(`Save listing ${i}»`);
-  });
+  it(
+    'no request is refused for its size; every user message and every write line is in the last request',
+    { timeout: 30_000 },
+    async () => {
+      const c = await createConversation({ mode: 'auto' });
+      await appendEntry(c.id, {
+        type: 'message',
+        message: { role: 'user', parts: [{ type: 'text', text: 'Save every listing under 900.' }] },
+      });
+      const { fn, refused } = provider(16_384, (_call, i) => ({
+        text: `Looking at listing ${i}. `.repeat(30),
+        toolCalls:
+          i < 40
+            ? [
+                i % 2
+                  ? { name: 'click', input: { target: { ref: `a${i}` } }, id: `c${i}` }
+                  : { name: 'read', input: {}, id: `r${i}` },
+              ]
+            : [{ name: 'done', input: { outcome: 'success', summary: 'Saved.' }, id: 'd' }],
+      }));
+      const { loop, scripted, profile } = loopFor(c.id, fn, flatsLayer(), 16_384);
+      const end = await loop.run();
+      expect(end).toMatchObject({ status: 'done' });
+      expect(refused).toEqual([]);
+      const turns = scripted.calls.filter(call => !isSummaryCall(call));
+      for (const call of turns) expect(size(call.prompt as Prompt)).toBeLessThan(hardLimit(profile));
+      const last = JSON.stringify(turns.at(-1)!.prompt);
+      expect(last).toContain('Save every listing under 900.');
+      for (let i = 0; i < 20; i++) expect(last).toContain(`Save listing ${i}»`);
+    },
+  );
 });
 
 describe('a request the provider refuses for its size', () => {

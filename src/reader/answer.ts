@@ -1,4 +1,5 @@
 import type { ReaderAnswer, ReaderSnapshot, ReaderTable, ReaderTableRow } from './snapshot';
+import { isSummaryRequest, summarizeSnapshot } from './summary';
 
 // Local, deterministic answering over a snapshot. No model, no network:
 // labelled table rows (infobox-style Born/Died/...), table filtering with
@@ -540,6 +541,11 @@ export function answerQuestion(snapshot: ReaderSnapshot, question: string): Read
   }
 
   const trimmed = question.trim();
+  // "Summarize this page" works with no model connected (.30.6): an
+  // extractive on-device summary instead of a dead end. A compound
+  // question that merely mentions a summary still goes through the
+  // normal path below.
+  if (isSummaryRequest(trimmed) && !splitCompoundQuestion(trimmed)) return summarizeSnapshot(snapshot);
   if (!trimmed) {
     return {
       text: 'Ask a question about the visible text on this page.' + truncatedNote,

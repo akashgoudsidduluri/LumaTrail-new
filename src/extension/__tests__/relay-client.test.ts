@@ -15,7 +15,7 @@ vi.mock('@src/store/settings', () => ({
   DEFAULT_SETTINGS: { defaultModel: undefined, reasoning: undefined },
 }));
 
-import { stopRelayClient, syncRelayClient } from '../relay-client';
+import { resetRelaySeenForTests, stopRelayClient, syncRelayClient } from '../relay-client';
 
 type Sink = (ev: Record<string, unknown>) => void;
 
@@ -62,6 +62,7 @@ const pushPoll = (commands: unknown[]) => {
 };
 
 beforeEach(() => {
+  resetRelaySeenForTests();
   posted.length = 0;
   pollCommands = [{ type: 'chat', id: 'c1', text: 'hi', at: 1 }];
   pollWaiter = null;

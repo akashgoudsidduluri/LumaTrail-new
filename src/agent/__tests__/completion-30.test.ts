@@ -395,7 +395,7 @@ describe('requested-effect obligations (.30.1 P0-1)', () => {
     const { end, assistantTexts } = await run([{ text: reply }], noTool, {
       user: 'How do I save a file from this page?',
     });
-    expect(end.outcome).toBe('success');
+    expect(end.outcome).toBe('answered');
     expect(assistantTexts.join('\n')).toContain(reply);
   });
 
@@ -410,7 +410,7 @@ describe('requested-effect obligations (.30.1 P0-1)', () => {
     ] as const) {
       expect(requestedEffects(user), user).toEqual([]);
       const { end } = await run([{ text: reply }], noTool, { user });
-      expect(end.outcome, user).toBe('success');
+      expect(end.outcome, user).toBe('answered');
     }
   });
 

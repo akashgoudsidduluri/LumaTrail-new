@@ -64,7 +64,7 @@ describe('memory workspace isolation (.30 P0-1)', () => {
 });
 
 describe('legacy quarantine + lifecycle (.30 P0-1)', () => {
-  it('unlabeled legacy facts are quarantined: invisible to A, B and local until explicit import', async () => {
+  it('unlabeled legacy facts are sealed: invisible to A, B and local; import disabled (.30.3)', async () => {
     store.set(LONG_TERM_MEMORY_KEY, [fact('legacy unlabeled fact', 'old1')]);
     for (const ws of [A, B, 'local-only']) {
       const snap = await memorySnapshot(ws);
@@ -73,22 +73,19 @@ describe('legacy quarantine + lifecycle (.30 P0-1)', () => {
     }
     expect(store.has(LONG_TERM_MEMORY_KEY)).toBe(false);
     expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(true);
-    // B explicitly imports: only B sees it; A still zero.
     const viewB = await memorySnapshot(B);
-    const imported = await memoryImportLegacy(viewB, B);
-    expect(imported.imported).toBe(1);
-    expect(imported.legacyCount).toBe(0);
+    await expect(memoryImportLegacy(viewB, B)).rejects.toThrow(/sealed/);
     expect((await memorySnapshot(A)).facts).toEqual([]);
-    expect((await memorySnapshot(B)).facts.map(f => f.text)).toEqual(['legacy unlabeled fact']);
+    expect((await memorySnapshot(B)).facts).toEqual([]);
+    expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(true);
   });
 
-  it('explicit discard removes quarantine and nothing else', async () => {
+  it('discard is disabled: quarantine sealed, nothing removed (.30.3)', async () => {
     store.set(LONG_TERM_MEMORY_KEY, [fact('to discard', 'old2')]);
     const view = await memorySnapshot('local-only');
     expect(view.legacyCount).toBe(1);
-    const after = await memoryDiscardLegacy(view, 'local-only');
-    expect(after.legacyCount).toBe(0);
-    expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(false);
+    await expect(memoryDiscardLegacy(view, 'local-only')).rejects.toThrow(/sealed/);
+    expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(true);
   });
 
   it('list is pure (expired record not physically pruned); prune is epoch-checked', async () => {

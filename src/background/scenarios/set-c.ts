@@ -206,8 +206,10 @@ defineScenario({
     await ctx.open(`${FIXTURE_ORIGIN}/frames-nested.html`);
     // Poll for the grandchild frame to load (.30.2): a fixed sleep
     // raced frame loading under load and flaked the whole gate.
+    // .30.7: 10s still flaked on a loaded 2-core box; the wait is
+    // semantic (the button appearing), so give it 30s.
     let snap = await ctx.call('snapshot');
-    for (let i = 0; i < 40 && !/Grandchild button/.test(snap.text ?? ''); i++) {
+    for (let i = 0; i < 120 && !/Grandchild button/.test(snap.text ?? ''); i++) {
       await sleep(250);
       snap = await ctx.call('snapshot');
     }

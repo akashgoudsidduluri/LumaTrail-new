@@ -63,7 +63,11 @@ describe('the loop', () => {
       done(),
     ]);
     const end = await loop.run();
-    expect(end).toMatchObject({ status: 'done', outcome: 'success', summary: 'All done.', turns: 2 });
+    // .31 P0: a generic click with no matching proof cannot mint
+    // success; the ending is answered with the worker line.
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered', turns: 2 });
+    expect(end.summary ?? '').toContain('All done.');
+    expect(end.summary ?? '').toContain('No verified action was performed');
     // Mutations get observe: 'diff'; the model never sets it.
     expect(layer.calls.map(x => [x.tool, x.args.observe])).toEqual([
       ['snapshot', undefined],
@@ -95,7 +99,9 @@ describe('the loop', () => {
       'assistant',
     ]);
     const last = branch.at(-1) as EntryOf<'message'>;
-    expect(last.message.parts[0]).toEqual({ type: 'text', text: 'All done.' });
+    expect(last.message.parts[0]).toMatchObject({ type: 'text' });
+    expect((last.message.parts[0] as { text: string }).text).toContain('All done.');
+    expect((last.message.parts[0] as { text: string }).text).toContain('No verified action was performed');
   });
 
   it('stores when the run began with each reply, for the activity block', async () => {
@@ -260,7 +266,7 @@ describe('the loop', () => {
 
   it('ends with a plain answer when the model calls no tool', async () => {
     const { loop } = await setup([{ text: 'Here is the answer.' }]);
-    expect(await loop.run()).toMatchObject({ status: 'done', outcome: 'success', turns: 1 });
+    expect(await loop.run()).toMatchObject({ status: 'done', outcome: 'answered', turns: 1 });
   });
 
   it('stops: the stream is aborted and remaining calls get results', async () => {

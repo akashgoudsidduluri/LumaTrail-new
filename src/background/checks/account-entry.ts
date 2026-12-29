@@ -70,8 +70,12 @@ defineCheck({
         body.includes('Login') && body.includes('Create account') && body.includes('Forgot password');
       report.authOrderGoogleFirst = body.indexOf('Continue without account') < body.lastIndexOf('Create account');
       report.localSkip = body.includes('Continue without account');
-      report.localModeWording = body.includes('No account needed: everything works locally');
-      report.hostedStagingWording = body.includes('private staging') && body.includes('restricted registration');
+      report.localModeWording =
+        body.includes('No account needed: chats, watches and memory stay on this device') &&
+        !body.includes('everything works locally');
+      // .30.7 P2-04: deployment wording lives under a collapsed
+      // "Sync server details" disclosure, not before the local route.
+      report.hostedStagingWording = body.includes('Sync server details') && !body.includes('private staging');
       report.headerSignIn = body.includes('Sign in');
       const dom = await domState(id);
       report.advancedCollapsed = dom.detailsOpen.length > 0 && !dom.detailsOpen.some(Boolean);
@@ -79,7 +83,7 @@ defineCheck({
       report.googleDisabledWithoutClientId = dom.googleDisabled === null;
       report.emailFieldsEnabledWithHostedDefault = dom.emailDisabled === false;
       report.disabledReasonShown = !body.includes('coming soon');
-      report.headerHasNoBuildId = !dom.headerText.includes('lumatrail-merged-');
+      report.headerHasNoBuildId = !dom.headerText.includes('lumatrail-2026');
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
 
       await panel(id, 'click', { label: 'Continue without account' });
@@ -133,7 +137,7 @@ defineCheck({
 
       // Sign out: server unreachable (example.com) but local token
       // must clear and the header flips back to Sign in.
-      await panel(id, 'click', { label: 'Sign out' });
+      await panel(id, 'click', { label: 'Sign out (revoke this device)' });
       const signedOut = await untilBody(id, 'Local-only is the default', 'signed out view');
       report.signOutFlipsBack = signedOut.includes('Sign in');
       const cfg = (await chrome.storage.local.get('lt.sync.v1'))['lt.sync.v1'] as { token?: string } | undefined;

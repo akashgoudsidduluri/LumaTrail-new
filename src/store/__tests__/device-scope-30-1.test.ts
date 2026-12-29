@@ -80,92 +80,38 @@ async function seedImport(current: number, legacy: number) {
   return memorySnapshot(wsA);
 }
 
-describe('legacy import cap preflight (.30.1 P0-2)', () => {
-  it('100 current + 1 legacy: imports 0, evicts nothing, overflow stays quarantined', async () => {
-    const view = await seedImport(100, 1);
-    expect(view.legacyImport).toMatchObject({ current: 100, cap: 100, quarantined: 1, willImport: 0, overflow: 1 });
-    const result = await memoryImportLegacy(view, wsA);
-    expect(result.imported).toBe(0);
-    expect(result.overflow).toBe(1);
-    expect(result.facts.map(f => f.id)).toEqual(facts('cur', 100).map(f => f.id));
-    expect(result.legacyCount).toBe(1);
+describe('legacy facts sealed (.30.3 P0-01/02)', () => {
+  it('preview is sealed at any cap pressure: willImport 0, overflow = quarantined', async () => {
+    for (const [current, legacy] of [
+      [100, 1],
+      [1, 100],
+      [99, 2],
+      [2, 99],
+    ] as const) {
+      const view = await seedImport(current, legacy);
+      expect(view.legacyImport).toMatchObject({
+        current,
+        cap: 100,
+        quarantined: legacy,
+        willImport: 0,
+        importable: 0,
+        duplicates: 0,
+        overflow: legacy,
+      });
+      await expect(memoryImportLegacy(view, wsA)).rejects.toThrow(/sealed/);
+      expect((await memorySnapshot(wsA)).facts.map(f => f.id)).toEqual(facts('cur', current).map(f => f.id));
+      expect((store.get(MEMORY_QUARANTINE_KEY) as unknown[]).length).toBe(legacy);
+    }
   });
 
-  it('1 current + 100 legacy (Codex .30 repro): original kept, 99 imported, 1 stays quarantined', async () => {
-    const view = await seedImport(1, 100);
-    expect(view.legacyImport).toMatchObject({ current: 1, quarantined: 100, willImport: 99, overflow: 1 });
-    const result = await memoryImportLegacy(view, wsA);
-    expect(result.imported).toBe(99);
-    expect(result.facts).toHaveLength(100);
-    expect(result.facts[0].id).toBe('cur0');
-    expect(result.legacyCount).toBe(1);
-    const quarantined = store.get(MEMORY_QUARANTINE_KEY) as Array<{ id: string }>;
-    expect(quarantined.map(f => f.id)).toEqual(['old99']);
-  });
-
-  it('99 current + 2 legacy: imports 1, overflow 1; then erase + re-import moves the rest', async () => {
-    const view = await seedImport(99, 2);
-    expect(view.legacyImport).toMatchObject({ willImport: 1, overflow: 1 });
-    const result = await memoryImportLegacy(view, wsA);
-    expect(result.imported).toBe(1);
-    expect(result.facts).toHaveLength(100);
-    expect(result.legacyCount).toBe(1);
-  });
-
-  it('2 current + 99 legacy: imports 98, overflow 1, no eviction', async () => {
-    const view = await seedImport(2, 99);
-    expect(view.legacyImport).toMatchObject({ willImport: 98, overflow: 1 });
-    const result = await memoryImportLegacy(view, wsA);
-    expect(result.imported).toBe(98);
-    expect(result.facts.slice(0, 2).map(f => f.id)).toEqual(['cur0', 'cur1']);
-    expect(result.legacyCount).toBe(1);
-  });
-
-  it('duplicates by ID and by text are skipped and counted, quarantine cleared', async () => {
+  it('duplicates do not matter: sealed import refuses, quarantine intact', async () => {
     store.set(memoryKeyForWorkspace(wsA), [fact('kept fact', 'k1')]);
-    store.set(MEMORY_QUARANTINE_KEY, [
-      fact('different text same id', 'k1'),
-      fact('kept fact', 'other-id'),
-      fact('fresh legacy fact', 'f1'),
-      fact('fresh legacy fact', 'f2'),
-    ]);
+    store.set(MEMORY_QUARANTINE_KEY, [fact('kept fact', 'k1'), fact('fresh legacy fact', 'f1')]);
     const view = await memorySnapshot(wsA);
-    expect(view.legacyImport).toMatchObject({
-      quarantined: 4,
-      duplicates: 3,
-      importable: 1,
-      willImport: 1,
-      overflow: 0,
-    });
-    const result = await memoryImportLegacy(view, wsA);
-    expect(result).toMatchObject({ imported: 1, duplicatesSkipped: 3, overflow: 0, legacyCount: 0 });
-    expect(result.facts.map(f => f.id)).toEqual(['k1', 'f1']);
-    expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(false);
-  });
-
-  it('restart between workspace write and quarantine rewrite: retry dedupes, imports nothing twice', async () => {
-    const view = await seedImport(98, 5);
-    const originalQuarantine = structuredClone(store.get(MEMORY_QUARANTINE_KEY));
-    const first = await memoryImportLegacy(view, wsA);
-    expect(first).toMatchObject({ imported: 2, overflow: 3 });
-    // Simulate crash after the workspace write, before quarantine rewrite.
-    store.set(MEMORY_QUARANTINE_KEY, originalQuarantine);
-    const retry = await memoryImportLegacy(await memorySnapshot(wsA), wsA);
-    expect(retry).toMatchObject({ imported: 0, duplicatesSkipped: 2, overflow: 3, legacyCount: 3 });
-    expect(retry.facts).toHaveLength(100);
-    expect(new Set(retry.facts.map(f => f.id)).size).toBe(100);
-  });
-
-  it('quota failure on the workspace write leaves quarantine and current facts untouched; retry works', async () => {
-    const view = await seedImport(1, 3);
-    failSetForKey = memoryKeyForWorkspace(wsA);
-    await expect(memoryImportLegacy(view, wsA)).rejects.toThrow(/QUOTA/);
-    expect((store.get(MEMORY_QUARANTINE_KEY) as unknown[]).length).toBe(3);
-    expect((store.get(memoryKeyForWorkspace(wsA)) as unknown[]).length).toBe(1);
-    failSetForKey = null;
-    const retry = await memoryImportLegacy(await memorySnapshot(wsA), wsA);
-    expect(retry).toMatchObject({ imported: 3, overflow: 0, legacyCount: 0 });
-    expect(retry.facts).toHaveLength(4);
+    expect(view.legacyImport).toMatchObject({ quarantined: 2, willImport: 0, overflow: 2 });
+    await expect(memoryImportLegacy(view, wsA)).rejects.toThrow(/sealed/);
+    expect((await memorySnapshot(wsA)).facts.map(f => f.id)).toEqual(['k1']);
+    expect(store.has(MEMORY_QUARANTINE_KEY)).toBe(true);
   });
 
   it('add at the cap refuses instead of evicting the oldest fact', async () => {
@@ -283,7 +229,7 @@ describe('watch workspace partitioning (.30.1 P1-3)', () => {
 });
 
 describe('history workspace selection (.30.1 P1-3)', () => {
-  it('legacy quarantined until explicit claim; B holds back, A again includes; B apply held back; stale refused', async () => {
+  it('legacy history sealed for A and B: claim disabled, collect excludes it, stale refused (.30.3)', async () => {
     const { db } = await import('../db');
     const database = await db();
     const at = new Date().toISOString();
@@ -307,36 +253,29 @@ describe('history workspace selection (.30.1 P1-3)', () => {
     } as never);
 
     await signIn('a@example.test');
-    // .30.2: unowned legacy is quarantined, never claimed by the first
-    // collector; only the explicit claim assigns it.
     const quarantined = (await collectCategory('history', wsA))!;
     expect(quarantined.summary).toMatch(/0 conversation\(s\)/);
-    expect(quarantined.summary).toMatch(/1 legacy conversation\(s\) quarantined/);
     expect(quarantined.plaintext).not.toContain('secret A history');
-    const { claimQuarantinedConversations } = await import('../conversations');
-    expect(await claimQuarantinedConversations(wsA)).toBe(1);
-    const collectedA = (await collectCategory('history', wsA))!;
-    expect(collectedA.summary).toMatch(/1 conversation\(s\)/);
-    expect(collectedA.plaintext).toContain('secret A history');
+    expect(quarantined.plaintext).not.toContain('A private chat');
+    const { claimQuarantinedConversations, discardQuarantinedConversations } = await import('../conversations');
+    await expect(claimQuarantinedConversations(wsA)).rejects.toThrow(/sealed/);
+    await expect(discardQuarantinedConversations()).rejects.toThrow(/sealed/);
 
     await signIn('b@example.test');
     const collectedB = (await collectCategory('history', wsB))!;
     expect(collectedB.summary).toMatch(/0 conversation\(s\)/);
-    expect(collectedB.summary).toMatch(/1 conversation\(s\) held back/);
     expect(collectedB.plaintext).not.toContain('secret A history');
     expect(collectedB.plaintext).not.toContain('A private chat');
-    // Applying A's history under B: held back, local row untouched.
-    const appliedB = await applyCategory('history', collectedA.plaintext, wsB);
-    expect(appliedB).toMatch(/held back/);
-    expect((await database.get('conversations', 'c-scope-1'))?.title).toBe('A private chat');
+    await expect(claimQuarantinedConversations(wsB)).rejects.toThrow(/sealed/);
     // Stale workspace collect/apply under B fail closed.
     await expect(collectCategory('history', wsA)).rejects.toThrow(/changed since/);
-    await expect(applyCategory('history', collectedA.plaintext, wsA)).rejects.toThrow(/changed since/);
+    await expect(applyCategory('history', collectedB.plaintext, wsA)).rejects.toThrow(/changed since/);
+    // Sealed row untouched.
+    expect((await database.get('conversations', 'c-scope-1'))?.title).toBe('A private chat');
 
     await signIn('a@example.test');
     const recollectedA = (await collectCategory('history', wsA))!;
-    expect(recollectedA.summary).toMatch(/1 conversation\(s\)/);
-    expect(recollectedA.summary).not.toMatch(/quarantined|held back/);
-    expect(recollectedA.plaintext).toContain('secret A history');
+    expect(recollectedA.summary).toMatch(/0 conversation\(s\)/);
+    expect(recollectedA.plaintext).not.toContain('secret A history');
   });
 });

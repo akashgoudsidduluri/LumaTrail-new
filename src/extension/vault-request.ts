@@ -6,11 +6,13 @@
 // rejected by the store layer instead of persisting over a wipe or a
 // fresh vault. Passphrases/values transit only inside this extension,
 // never stored or logged; replies carry names/status only.
+import { redactCredentials } from '@src/lumatrail/redaction';
 import {
   createVault,
   eraseVault,
   lockVault,
   moveProviderKeyToVault,
+  readVaultRecord,
   scrubForModel,
   unlockVault,
   vaultPut,
@@ -18,7 +20,7 @@ import {
   vaultStatus,
 } from '@src/store/vault';
 import { addLogin, listMaskedLogins, removeLogin, updateLogin } from '@src/store/vault-logins';
-import { keysStorage, providersStorage } from '@src/store/settings';
+import { providerKeys, providersStorage } from '@src/store/settings';
 
 export interface VaultRequestMessage {
   op?: string;
@@ -74,7 +76,7 @@ export async function handleVaultRequest(message: VaultRequestMessage): Promise<
     }
     case 'move-provider-keys': {
       const generation = requireGeneration(message);
-      const [providers, keys] = await Promise.all([providersStorage.get(), keysStorage.get()]);
+      const [providers, keys] = await Promise.all([providersStorage.get(), providerKeys()]);
       const movable = providers.filter(p => keys[p.id]);
       if (!movable.length) throw new Error('No plain-stored provider keys to move');
       for (const p of movable) await moveProviderKeyToVault(p.id, generation);
@@ -105,7 +107,19 @@ export async function handleVaultRequest(message: VaultRequestMessage): Promise<
       // text the options page built, so plaintext never leaves the worker.
       if (typeof message.text !== 'string' || message.text.length > 5_000_000)
         throw new Error('Export text missing or too large to scrub');
-      return { ok: true, text: scrubForModel(message.text) };
+      // No vault record: nothing vault-held to scrub, but credential
+      // patterns still come out. A locked vault fails closed (.30.9)
+      // instead of exporting its values verbatim.
+      if (!(await readVaultRecord())) return { ok: true, text: redactCredentials(message.text).text };
+      try {
+        return { ok: true, text: scrubForModel(message.text) };
+      } catch (e) {
+        // Distinct locked signal (.31 P1-05) so the options page can
+        // tell locked from malformed/unavailable without string luck.
+        if (e instanceof Error && /vault is locked/i.test(e.message))
+          return { ok: false, code: 'vault-locked', error: e.message };
+        throw e;
+      }
     }
     default:
       throw new Error('unknown vault request');

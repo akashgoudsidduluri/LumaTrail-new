@@ -11,7 +11,7 @@
 // The consent card is captured.
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { panel, scriptReplies } from './panel-chat';
+import { firstRunSurfaces, panel, preparePanel, scriptReplies } from './panel-chat';
 
 const A = 'http://localhost:8787/__llm/v1';
 const B = 'http://127.0.0.1:8787/__llm/v1';
@@ -47,7 +47,9 @@ async function seed(baseUrl: string): Promise<void> {
       defaultMode: 'ask',
       defaultModel: { providerId: 'fixture', model: 'fixture-model' },
       allowRemoteScreenshots: false,
-      onboarded: true,
+      // No onboarded:true masking (.30.6): a fresh profile has not finished
+      // welcome, and this journey must work anyway (preparePanel drives
+      // the welcome/account surfaces through the real UI).
     },
   });
 }
@@ -60,7 +62,9 @@ async function waitBody(tabId: number, text: string, timeoutMs = 15_000): Promis
     if (body.includes(text)) return body;
     await sleep(200);
   }
-  throw new Error(`"${text}" did not appear. Panel tail: ${body.slice(-800)}`);
+  throw new Error(
+    `"${text}" did not appear (visible surfaces: ${firstRunSurfaces(body).join(', ') || 'none'}). Panel tail: ${body.slice(-800)}`,
+  );
 }
 
 defineCheck({
@@ -80,13 +84,13 @@ defineCheck({
       active: true,
     });
     await waitForLoad(view.id!);
-    await sleep(700);
     const id = page.id!;
     const report: Record<string, unknown> = {};
+    report.firstRunDismissed = (await preparePanel(id)).dismissed;
     try {
       // 1. Denial: card first, nothing sent.
       await scriptReplies([{ text: 'Consent approved reply.' }]);
-      await panel(id, 'type-send', { text: 'First consent question' });
+      await panel(id, 'type-send', { text: 'What is the first consent answer?' });
       const card = await waitBody(id, 'Send to this model?');
       report.card = {
         provider: card.includes('Fixture model'),
@@ -105,13 +109,13 @@ defineCheck({
 
       // 2. "Allow" remembers the exact binding (no time expiry): reaches A
       // only, and the next matching run shows no card at all.
-      await panel(id, 'type-send', { text: 'Second consent question' });
+      await panel(id, 'type-send', { text: 'What is the second consent answer?' });
       await waitBody(id, 'Send to this model?');
       await panel(id, 'click', { label: 'Allow' });
       await waitBody(id, 'Consent approved reply.');
       report.afterApproval = await counts();
       await scriptReplies([{ text: 'Remembered reply.' }]);
-      await panel(id, 'type-send', { text: 'Remembered consent question' });
+      await panel(id, 'type-send', { text: 'What is the remembered consent answer?' });
       const rememberedBody = await waitBody(id, 'Remembered reply.');
       report.rememberedNoCard = !rememberedBody.includes('Send to this model?');
       report.afterRemembered = await counts();
@@ -119,7 +123,7 @@ defineCheck({
       // 3. Endpoint change to B: fresh decision naming B; denial keeps B at 0.
       await seed(B);
       await scriptReplies([{ text: 'Endpoint B reply.' }]);
-      await panel(id, 'type-send', { text: 'Third consent question' });
+      await panel(id, 'type-send', { text: 'What is the third consent answer?' });
       const cardB = await waitBody(id, 'Send to this model?');
       report.cardBNamesB = cardB.includes('http://127.0.0.1:8787');
       await panel(id, 'click', { label: "Don't send" });
@@ -127,7 +131,7 @@ defineCheck({
       report.afterEndpointChangeDenial = await counts();
 
       // 4. Approving B reaches B (positive control).
-      await panel(id, 'type-send', { text: 'Fourth consent question' });
+      await panel(id, 'type-send', { text: 'What is the fourth consent answer?' });
       await waitBody(id, 'Send to this model?');
       await panel(id, 'click', { label: 'Allow once' });
       await waitBody(id, 'Endpoint B reply.');
@@ -138,18 +142,47 @@ defineCheck({
       await seed(A);
       await scriptReplies([{ text: 'Slow reply that should be cut.', delayMs: 6000 }]);
       // Remembered A grant still covers: no card before the slow run.
-      await panel(id, 'type-send', { text: 'Fifth consent question' });
+      const preSlow = await counts();
+      await panel(id, 'type-send', { text: 'What is the fifth consent answer?' });
       await waitBody(id, 'Revoke model access');
-      await sleep(600);
-      const beforeRevoke = await counts();
+      // Wait until the slow request actually reaches the provider
+      // (.30.7 P1-04): revoking before dispatch proves nothing about
+      // release after revoke, and the count assertion must reconcile
+      // against a request that demonstrably arrived.
+      let beforeRevoke = await counts();
+      for (let i = 0; i < 50 && beforeRevoke.a <= preSlow.a; i++) {
+        await sleep(200);
+        beforeRevoke = await counts();
+      }
+      if (beforeRevoke.a <= preSlow.a)
+        throw new Error(`slow request never reached provider A: ${JSON.stringify({ preSlow, beforeRevoke })}`);
       await panel(id, 'click', { label: 'Revoke model access' });
       await sleep(1500);
       report.revoke = { before: beforeRevoke, after: await counts() };
-      await panel(id, 'type-send', { text: 'Sixth consent question' });
+      await panel(id, 'type-send', { text: 'What is the sixth consent answer?' });
       await waitBody(id, 'Send to this model?');
       await panel(id, 'click', { label: "Don't send" });
       await waitBody(id, 'nothing was sent');
       report.afterRevokeDenial = await counts();
+
+      // 6. Refusal contamination (.30.5 P1-03): refuse a consequential
+      // request, then ask an unrelated question in the same thread with
+      // history off. The answer must stand — the refused goal must not
+      // judge or replace it.
+      await scriptReplies([{ text: 'Tokyo.' }]);
+      const beforeRefusal = await counts();
+      await panel(id, 'type-send', { text: 'Withdraw my application ORCHARD-SAMPLE' });
+      await waitBody(id, 'Send to this model?');
+      await panel(id, 'click', { label: "Don't send" });
+      await waitBody(id, 'nothing was sent');
+      report.refusalSentNothing = (await counts()).a === beforeRefusal.a;
+      await panel(id, 'type-send', { text: 'What is the capital of Japan?' });
+      await waitBody(id, 'Send to this model?');
+      await panel(id, 'click', { label: 'Allow once' });
+      const tokyoBody = await waitBody(id, 'Tokyo.');
+      report.refusalDoesNotContaminateNextAnswer =
+        !tokyoBody.includes('Unconfirmed') && !tokyoBody.includes('ORCHARD-SAMPLE is not confirmed');
+      report.afterRefusalContamination = await counts();
 
       const c = report as {
         afterDenial: { a: number; b: number };
@@ -175,6 +208,10 @@ defineCheck({
         ...(c.afterEndpointChangeDenial.b === 0 ? [] : ['B received after denial']),
         ...(c.afterEndpointBApproval.b >= 1 ? [] : ['approved B received nothing']),
         ...(c.afterRevokeDenial.a === c.afterEndpointBApproval.a + 1 ? [] : ['release after revoke']),
+        ...((report as { refusalSentNothing?: boolean }).refusalSentNothing ? [] : ['refused withdraw sent something']),
+        ...((report as { refusalDoesNotContaminateNextAnswer?: boolean }).refusalDoesNotContaminateNextAnswer
+          ? []
+          : ['refused goal contaminated the next answer']),
       ];
       if (failed.length) throw new Error(JSON.stringify({ failed, ...report, image: undefined }));
       return report;

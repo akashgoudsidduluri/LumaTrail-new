@@ -52,6 +52,7 @@ import {
   notifySignIn,
   notifyUnified,
   notifyWatchNotice,
+  shouldNotifyFinished,
 } from '../notify';
 import { listNotifications } from '@src/store/notifications';
 
@@ -117,5 +118,62 @@ describe('unified notifications (.24)', () => {
     await handleNotificationClick('watch-click');
     expect(chrome.tabs.create).toHaveBeenCalledWith({ url: 'https://example.com/deal' });
     expect((await listNotifications())[0].read).toBe(true);
+  });
+});
+
+describe('shouldNotifyFinished (.30.6 answer-alert gate)', () => {
+  it('chat/information/draft answers never alert as a finished task', () => {
+    for (const intent of ['chat', 'information', 'draft']) {
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'success', intent })).toBe(false);
+      // Even a failed/partial answer outcome stays quiet: no task ran.
+      expect(shouldNotifyFinished({ status: 'failed', outcome: 'failed', intent })).toBe(false);
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'partial', intent })).toBe(false);
+    }
+  });
+  it('answered outcomes never alert (final phase receipt-only truth)', () => {
+    for (const intent of ['action', 'unknown', 'chat', 'information', 'draft'])
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'answered', intent })).toBe(false);
+  });
+  it('successful answers never alert without action evidence (.30.7 P2-01)', () => {
+    // Arithmetic, greetings, recommendations and unknown-shaped
+    // questions are answers, not finished tasks, whatever the intent
+    // class. Partial/failed action outcomes still surface.
+    for (const intent of ['action', 'unknown', 'chat', 'information', 'draft']) {
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'success', intent })).toBe(false);
+    }
+    for (const intent of ['action', 'unknown']) {
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'partial', intent })).toBe(true);
+      expect(shouldNotifyFinished({ status: 'failed', outcome: 'failed', intent })).toBe(true);
+    }
+  });
+  it('settled/receipt/unresolved evidence alerts whatever the triggering intent was', () => {
+    // e.g. a clarification answer ("below 700") that completes a watch,
+    // or steering that turned a chat into an action mid-run.
+    for (const signals of [{ settledObligations: 1 }, { newReceipts: 1 }, { unresolved: 1 }]) {
+      expect(shouldNotifyFinished({ status: 'done', outcome: 'success', intent: 'chat', ...signals })).toBe(true);
+    }
+    // A merely-derived new obligation is not evidence (.31 P1-03):
+    // a spurious obligation on ordinary chat alerts nothing, and an
+    // answered outcome never alerts even with evidence/background.
+    expect(shouldNotifyFinished({ status: 'done', outcome: 'partial', intent: 'chat', newObligations: 1 })).toBe(false);
+    expect(
+      shouldNotifyFinished({ status: 'done', outcome: 'answered', intent: 'action', newReceipts: 1, background: true }),
+    ).toBe(false);
+  });
+  it('page evidence alone never alerts an answer (.30.8 P0-10)', () => {
+    expect(
+      shouldNotifyFinished({ status: 'done', outcome: 'success', intent: 'information', newPageEvidence: 1 }),
+    ).toBe(false);
+    expect(shouldNotifyFinished({ status: 'done', outcome: 'success', intent: 'chat', newPageEvidence: 3 })).toBe(
+      false,
+    );
+  });
+  it('background tasks alert; stopped and awaiting-user never do', () => {
+    expect(shouldNotifyFinished({ status: 'done', outcome: 'success', background: true })).toBe(true);
+    expect(shouldNotifyFinished({ status: 'stopped', intent: 'action', newReceipts: 1 })).toBe(false);
+    expect(shouldNotifyFinished({ status: 'awaiting_user', intent: 'action', newObligations: 1 })).toBe(false);
+  });
+  it('no intent and no evidence stays quiet', () => {
+    expect(shouldNotifyFinished({ status: 'done', outcome: 'success' })).toBe(false);
   });
 });

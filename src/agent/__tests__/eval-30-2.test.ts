@@ -48,8 +48,9 @@ describe('eval302 exploratory', () => {
       currency: 'INR',
       intervalMinutes: 60,
     });
-    // threshold field is before text, interval after: text pipe shifts interval
-    expect(unmet('Watch this price below INR 700 every 60 minutes', [r] as never)).toEqual([]);
+    // .30.3: a text-appears receipt never proves a price-below obligation,
+    // pipe in its text notwithstanding (condition kind is bound exactly).
+    expect(unmet('Watch this price below INR 700 every 60 minutes', [r] as never)).toHaveLength(1);
   });
   it('E03b crafted pipe name cannot forge threshold field', () => {
     const r = receipt('watch', {
@@ -236,6 +237,7 @@ describe('eval302 exploratory', () => {
       idOrName: 'phone',
       url: 'https://ex.com/p',
       name: 'Phone',
+      conditionKind: 'price-below',
       threshold: 700,
       currency: 'INR',
     });

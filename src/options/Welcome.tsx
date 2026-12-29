@@ -7,14 +7,21 @@ import type { ReactNode } from 'react';
 import { listModels, resolveProfile } from '@src/llm';
 import type { ModelList, ProviderKind } from '@src/llm';
 import { newId } from '@src/store/conversations';
-import { DEFAULT_SETTINGS, findModel, keysStorage, providersStorage, settingsStorage } from '@src/store/settings';
-import type { ModelEntry, ProviderConfig } from '@src/store/settings';
+import {
+  DEFAULT_KEY_SCOPE,
+  DEFAULT_SETTINGS,
+  findModel,
+  providersStorage,
+  saveProviderKey,
+  settingsStorage,
+} from '@src/store/settings';
+import type { KeyScope, ModelEntry, ProviderConfig } from '@src/store/settings';
 import { Button, Input, Notice, Select, Switch } from '@src/ui/components';
 import { useStorage } from '@src/ui/hooks';
 import { setLanguage, t, useLanguage } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { applyTheme } from '@src/ui/theme';
-import { KeyInput, KeyLink, KINDS, ListedCount, OriginFix } from './ProvidersSection';
+import { KeyInput, KeyLink, KeyScopeSelect, KINDS, ListedCount, OriginFix } from './ProvidersSection';
 import { SettingsCard, SettingsRow } from './SettingsCard';
 import { BrowserFeaturesRow } from './BrowserFeaturesCard';
 import { listProblem, testModel } from './model-test';
@@ -50,7 +57,7 @@ export function Welcome() {
 
   return (
     <div className="nb-wave min-h-full">
-      <div className="mx-auto flex min-h-full max-w-2xl flex-col gap-6 p-6 sm:pt-12">
+      <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-6 p-4 sm:p-6 sm:pt-12">
         <Logo height={30} className="self-start" />
         <h1 className="font-serif text-[28px] font-normal leading-tight">{t('welcome.title')}</h1>
         <ol aria-label={t('welcome.steps')} className="flex flex-wrap gap-1">
@@ -72,13 +79,13 @@ export function Welcome() {
             <ModelStep />
           </div>
         </main>
-        <div className="flex justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {step > 0 ? <Button onClick={() => setStep(step - 1)}>{t('welcome.back')}</Button> : <span />}
           {step < STEPS.length - 1 ? (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               {step === 1 ? (
                 <Button disabled={hasModel} onClick={() => setStep(step + 1)}>
-                  {t('welcome.later')}
+                  {t('welcome.later')} — the panel will prompt you when you first ask
                 </Button>
               ) : null}
               <Button variant="primary" disabled={step === 1 && !hasModel} onClick={() => setStep(step + 1)}>
@@ -136,6 +143,22 @@ function WelcomeStep() {
   return (
     <>
       <p>{t('welcome.intro')}</p>
+      <p>
+        Fastest first task: open any page you trust, open the panel, and tap “Summarize this page”. No account or sync
+        is needed for that — sign-in is optional, later, only for encrypted sync between devices.
+      </p>
+      <div className="flex flex-col gap-2 rounded-xl border border-nb-border bg-nb-bg px-5 py-4">
+        <p className="text-base font-semibold">No model or API key yet? Start with the local Reader.</p>
+        <p className="text-sm leading-relaxed text-nb-muted">
+          It extracts the readable text of a page on this device — no model, no key, no account, nothing sent anywhere.
+          Chat and page actions need a model, which the next step sets up; you can also skip it and stay local-only.
+        </p>
+        <Button
+          className="self-start"
+          onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('/reader.html') })}>
+          Open local Reader
+        </Button>
+      </div>
       <div>
         <p>{t('welcome.examples')}</p>
         <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
@@ -148,8 +171,8 @@ function WelcomeStep() {
       {pinned ? null : (
         <div
           role="note"
-          className="fixed right-4 top-2 z-10 flex max-w-xs items-start gap-2 rounded-xl border border-nb-accent bg-nb-bg p-3 text-sm shadow-pop">
-          <span className="motion-safe:animate-bounce" aria-hidden>
+          className="flex w-full max-w-full items-start gap-2 rounded-xl border border-nb-accent bg-nb-bg p-3 text-sm shadow-pop sm:fixed sm:right-4 sm:top-2 sm:z-10 sm:w-auto sm:max-w-xs">
+          <span className="hidden motion-safe:animate-bounce sm:inline" aria-hidden>
             ↗
           </span>
           <span className="flex flex-col gap-0.5">
@@ -171,6 +194,11 @@ function ModelStep() {
   return (
     <>
       <p>{t('welcome.model.intro')}</p>
+      <p className="text-sm text-nb-muted">
+        Local keeps page text on this device. Cloud sends the approved page/chat context to that provider — you approve
+        each destination before the first send. Either way, passwords and codes typed in chat are redacted before any
+        model sees them.
+      </p>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t('welcome.step.model')}>
         {options.map(o => (
           <button
@@ -201,6 +229,7 @@ function ModelSetup({ local }: { local: boolean }) {
   const info = kinds.find(k => k.kind === kind)!;
   const [baseUrl, setBaseUrl] = useState(info.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
+  const [keyScope, setKeyScope] = useState<KeyScope>(DEFAULT_KEY_SCOPE);
   const [found, setFound] = useState<ModelList | null>(null);
   const [showAll, setShowAll] = useState(false);
   const listed = found && (showAll ? [...found.models, ...found.hidden] : found.models);
@@ -265,7 +294,7 @@ function ModelSetup({ local }: { local: boolean }) {
       ...list.filter(p => p.id !== provider.id),
       { ...provider, models: [...provider.models.filter(m => m.name !== model), entry] },
     ]);
-    if (apiKey) await keysStorage.set(k => ({ ...k, [provider.id]: apiKey }));
+    if (apiKey) await saveProviderKey(provider.id, apiKey, keyScope);
     if (tested.toolCalling) {
       await settingsStorage.set(s => ({ ...s, defaultModel: { providerId: provider.id, model } }));
     }
@@ -316,10 +345,16 @@ function ModelSetup({ local }: { local: boolean }) {
         <SettingsRow label={t('models.apiKey')}>
           <div className="flex flex-col gap-2">
             <KeyInput label={t('models.apiKey')} className="w-72 max-w-full" value={apiKey} onChange={setApiKey} />
+            <KeyScopeSelect value={keyScope} onChange={setKeyScope} />
             {info.keyUrl ? <KeyLink href={info.keyUrl} /> : null}
           </div>
         </SettingsRow>
       )}
+      <p className="text-sm text-nb-muted">
+        {local
+          ? '1. Start Ollama or LM Studio and load a model. 2. Connect — LumaTrail lists its models. 3. Test and use: a real tool-calling check runs before anything is saved as your default.'
+          : '1. Paste your API key (stored on this device). 2. Connect — LumaTrail lists the provider’s models. 3. Test and use: a real tool-calling check runs before anything is saved as your default.'}
+      </p>
       <Button
         className="self-end"
         disabled={busy || (local ? !baseUrl.trim() : !apiKey.trim())}
@@ -360,7 +395,12 @@ function ModelSetup({ local }: { local: boolean }) {
         problem.originRefused ? (
           <OriginFix kind={kind} />
         ) : (
-          <Notice tone="error">{problem.message}</Notice>
+          <Notice tone="error">
+            {problem.message}{' '}
+            {local
+              ? 'Check the server app is running, a model is loaded, and the address above matches it — then Connect again. Nothing was saved.'
+              : 'Check the key belongs to this provider and has credit/quota — then Connect again. Nothing was saved.'}
+          </Notice>
         )
       ) : null}
       {result ? (

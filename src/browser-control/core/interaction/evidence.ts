@@ -416,6 +416,23 @@ export async function checkExpectation(
     } catch {
       state = null;
     }
+    // Replaced node (.30.3 P1-07): a re-render swaps the element; the
+    // old handle reads disconnected even though the new node flipped.
+    // Re-resolve by the ref's role+stable label identity and read that
+    // node's state — never replay the click.
+    if ((!state || !state.connected) && expect.gone === undefined) {
+      try {
+        const { resolveTarget } = await import('./resolve');
+        const fresh = await resolveTarget(ctx, { ref: target.record.ref });
+        try {
+          state = await probe.call<ProbeState>(fresh.frame, fresh.objectId, 'state');
+        } finally {
+          await probe.release(fresh.frame, fresh.objectId).catch(() => undefined);
+        }
+      } catch {
+        /* keep original reading */
+      }
+    }
     const gone = !state || !state.connected || !state.visible;
     if (expect.gone !== undefined && gone !== expect.gone)
       failures.push(gone ? 'the target is gone' : 'the target is still there');

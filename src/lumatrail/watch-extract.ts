@@ -298,6 +298,50 @@ export function parseAmount(raw: string): number | 'ambiguous' | undefined {
 
 const PRICE_TOKEN = String.raw`(?:₹|Rs\.?|INR|\$|USD|€|EUR|£|GBP)\s?([\d][\d.,\s]{0,40}\d|\d)|([\d][\d.,\s]{0,40}\d|\d)\s?(?:₹|Rs\.?|INR|\$|USD|€|EUR|£|GBP)`;
 
+/** EMI/installment/per-unit amounts are not the price (.30.8 P0-21,
+ *  .30.9 directional): an EMI label binds the nearest following
+ *  amount in its clause, an installment suffix binds the amount it
+ *  follows — neither poisons a real price in the next clause or
+ *  after a price label. Forms: /mo, per mo, p.m., a month, x12,
+ *  12 x amount, parenthesized EMI, no-comma EMI+price. */
+export function isInstallmentContext(text: string, index: number, length: number): boolean {
+  const clauseStart =
+    Math.max(
+      text.lastIndexOf(',', index),
+      text.lastIndexOf(';', index),
+      text.lastIndexOf('|', index),
+      text.lastIndexOf('(', index),
+      text.lastIndexOf(')', index),
+    ) + 1;
+  const ends = [',', ';', '|', '(', ')'].map(ch => text.indexOf(ch, index + length)).filter(x => x >= 0);
+  const clauseEnd = ends.length ? Math.min(...ends) : text.length;
+  const before = text.slice(Math.max(clauseStart, index - 64), index).toLowerCase();
+  const after = text.slice(index + length, Math.min(clauseEnd, index + length + 40)).toLowerCase();
+  // Suffix forms bind this amount directly.
+  if (
+    /^\s*(?:\/\s*(?:mo|month|unit)\b|per\s+(?:mo|month|unit)\b|p\.\s?m\.|a\s+month\b|monthly\b|each\b|x\s*\d{1,2}\b|\*\s*\d{1,2}\b)/.test(
+      after,
+    )
+  )
+    return true;
+  if (/^\s*(?:emi|installments?|instalments?)\b/.test(after)) return true;
+  // "12 x ₹499" / "12 × ₹499": count-times directly before.
+  if (/\b\d{1,2}\s*(?:x|×|\*)\s*$/.test(before)) return true;
+  // Label-before forms bind the nearest following amount only.
+  const labelRe =
+    /\b(?:emi|installments?|instalments?|per\s+month|monthly|down\s+payment|no[- ]cost\s+emi|pay\s+in\s+\d+\s+(?:monthly\s+)?(?:payments?|installments?))\b/g;
+  let label: RegExpExecArray | null;
+  let lastLabelEnd = -1;
+  while ((label = labelRe.exec(before))) lastLabelEnd = label.index + label[0].length;
+  if (lastLabelEnd < 0) return false;
+  const between = before.slice(lastLabelEnd);
+  // Another amount between label and this one: label bound that one.
+  if (/[₹$€£]\s*[\d]/.test(between) || /\b(?:rs\.?|inr|usd|eur|gbp)\s*[\d]/i.test(between)) return false;
+  // A price label after the EMI label rebinds to the real price.
+  if (/\b(?:price|now|sale|total|mrp|offer|deal|our price)\b/.test(between)) return false;
+  return true;
+}
+
 function priceFromMatch(m: RegExpExecArray): PriceResult {
   const amountRaw = (m[1] ?? m[2] ?? '').trim();
   const symbol = /₹|Rs\.?|INR|\$|USD|€|EUR|£|GBP/i.exec(m[0])?.[0].toLowerCase() ?? '';
@@ -309,10 +353,12 @@ function priceFromMatch(m: RegExpExecArray): PriceResult {
 
 /** First currency price in plain text (legacy helper; prefer extractPrice). */
 export function extractFirstPrice(text: string): number | undefined {
-  const m = new RegExp(PRICE_TOKEN, 'i').exec(text);
-  if (!m) return undefined;
-  const r = priceFromMatch(m);
-  return r.ok ? r.amount : undefined;
+  for (const m of text.matchAll(new RegExp(PRICE_TOKEN, 'gi'))) {
+    if (isInstallmentContext(text, m.index ?? 0, m[0].length)) continue;
+    const r = priceFromMatch(m);
+    if (r.ok) return r.amount;
+  }
+  return undefined;
 }
 
 function jsonLdObjects(root: HtmlNode): unknown[] {
@@ -378,8 +424,20 @@ function headingText(root: HtmlNode): string {
   const title = findAll(root, n => n.tag === 'title')[0];
   return title ? normalizeText(nodeText(title)) : '';
 }
+const SINGULAR_EXCEPTIONS = new Set(['plus', 'glass', 'status', 'bus', 'series', 'species', 'news', 'canvas']);
 const singular = (t: string): string =>
-  t.length > 4 && t.endsWith('ies') ? `${t.slice(0, -3)}y` : t.length > 3 && t.endsWith('s') ? t.slice(0, -1) : t;
+  SINGULAR_EXCEPTIONS.has(t)
+    ? t
+    : t.length > 4 && t.endsWith('ies')
+      ? `${t.slice(0, -3)}y`
+      : t.length > 3 && t.endsWith('s') && !t.endsWith('ss')
+        ? t.slice(0, -1)
+        : t;
+// Short variant tokens are identity (.30.9): XL/SE/A/B/X/S/M/L sizes
+// and model letters must not be dropped as noise.
+const SHORT_IDENTITY_TOKENS = new Set(['xl', 'xs', 'se', 'fe', 'a', 'b', 'x', 's', 'm', 'l', 'xxl', '4k', '8k']);
+// Benign heading additions (.30.9): shop furniture, not identity.
+const BENIGN_TOKENS = new Set(['sale', 'official', 'store', 'shop', 'buy', 'online', 'india', 'com', 'www']);
 const nameTokens = (s: string): Set<string> =>
   new Set(
     s
@@ -387,9 +445,10 @@ const nameTokens = (s: string): Set<string> =>
       // Capacity spacing is not identity (.30.2): "256 GB" == "256GB".
       .replace(/(\d+(?:\.\d+)?)\s+(gb|tb|mb|mah|inch|inches|mm|cm|kg|ml|hz|mp)\b/g, '$1$2')
       .split(/[^\p{L}\p{N}]+/u)
-      // Short tokens are noise unless they carry a digit: model numbers
-      // ("Phone 15", "X42") are variant identity, not noise (.30.1 P1-4).
-      .filter(t => t.length >= 3 || /\d/.test(t))
+      // Short tokens are noise unless they carry a digit or are a
+      // known variant token (XL/SE/A/B): model numbers ("Phone 15",
+      // "X42") are variant identity, not noise (.30.1 P1-4, .30.9).
+      .filter(t => (t.length >= 3 || /\d/.test(t) || SHORT_IDENTITY_TOKENS.has(t)) && !BENIGN_TOKENS.has(t))
       .map(singular),
   );
 // Accessory words (.27): an offer for the case/cover/strap of a product
@@ -508,6 +567,69 @@ const COLOR_TOKENS = new Set([
   'graphite',
   'midnight',
   'starlight',
+  'glacier',
+  'crimson',
+  'desert',
+  'titanium',
+  'obsidian',
+  'porcelain',
+  'hazel',
+  'bay',
+  'snow',
+  'sand',
+  'stone',
+  'forest',
+  'ocean',
+  'sky',
+  'sunset',
+  'aurora',
+  'pearl',
+  'onyx',
+  'slate',
+  'sage',
+  'blush',
+  'mocha',
+  'espresso',
+  'cream',
+]);
+// Dimension vocab (.30.8 P0-21): gender/size/side/material words are
+// variant identity exactly like colour — Men->Women, Large->Small,
+// Left->Right, Titanium->Desert must abstain, never match.
+const DIMENSION_TOKENS = new Set([
+  'men',
+  'women',
+  'man',
+  'woman',
+  'male',
+  'female',
+  'unisex',
+  'kids',
+  'kid',
+  'boys',
+  'girls',
+  'boy',
+  'girl',
+  'large',
+  'small',
+  'medium',
+  'xlarge',
+  'xxl',
+  'left',
+  'right',
+  'titanium',
+  'leather',
+  'metal',
+  'plastic',
+  'wooden',
+  'ceramic',
+  'glass',
+  'steel',
+  'aluminium',
+  'aluminum',
+  'carbon',
+  'nylon',
+  'cotton',
+  'silicone',
 ]);
 // Model-code identity (.30.1 P1-4): any token carrying a digit is a model
 // or spec code ("X42" vs "X43", "Phone 15" vs "Phone 16", "1000XM5").
@@ -537,11 +659,16 @@ function nameMatchesHeading(headingTokens: ReadonlySet<string>, name: string, he
   )
     return false;
   if (!sameSet(modelTokens(headingTokens), modelTokens(tokens))) return false;
-  const overlap = [...tokens].filter(t => headingTokens.has(t)).length;
-  const shorter = Math.min(headingTokens.size, tokens.size);
-  if (overlap < Math.ceil(shorter / 2)) return false;
-  if (headingTokens.size >= 2 && overlap < 2) return false;
-  return true;
+  if (
+    !sameSet(
+      new Set([...headingTokens].filter(t => DIMENSION_TOKENS.has(t))),
+      new Set([...tokens].filter(t => DIMENSION_TOKENS.has(t))),
+    )
+  )
+    return false;
+  // Exact token-set (.30.9): overlap let an unlisted variant
+  // (Zephyr heading, Quasar offer) bind on shared brand words.
+  return sameSet(headingTokens, tokens);
 }
 
 /** Visible main-content text with struck-through/old-price elements removed. */
@@ -574,7 +701,7 @@ export function structuredPriceConflictsHeading(
   const heading = headingText(root);
   if (!heading) return false;
   const headingPrice = new RegExp(PRICE_TOKEN, 'i').exec(heading);
-  if (headingPrice) {
+  if (headingPrice && !isInstallmentContext(heading, headingPrice.index, headingPrice[0].length)) {
     const r = priceFromMatch(headingPrice);
     if (r.ok && r.amount !== price.amount) return true;
   }
@@ -582,16 +709,22 @@ export function structuredPriceConflictsHeading(
   // product, and no visible amount is the structured one — the
   // structured offer is for something else (the ₹499 case beside the
   // ₹5,499 headphones). Uncertain, never a match.
+  const visibleText = visibleMainText(root);
   const visible: Array<{ amount: number; currency?: string }> = [];
-  for (const m of visibleMainText(root).matchAll(new RegExp(PRICE_TOKEN, 'gi'))) {
+  const visibleInstallment: Array<{ amount: number; currency?: string }> = [];
+  for (const m of visibleText.matchAll(new RegExp(PRICE_TOKEN, 'gi'))) {
     const r = priceFromMatch(m);
-    if (r.ok) visible.push({ amount: r.amount, currency: r.currency });
+    if (!r.ok) continue;
+    // EMI amounts never agree with a structured price (.30.9): a
+    // structured amount equal only to the EMI figure is the EMI.
+    if (isInstallmentContext(visibleText, m.index ?? 0, m[0].length))
+      visibleInstallment.push({ amount: r.amount, currency: r.currency });
+    else visible.push({ amount: r.amount, currency: r.currency });
   }
-  if (
-    visible.length &&
-    !visible.some(v => v.amount === price.amount && (!v.currency || !price.currency || v.currency === price.currency))
-  )
-    return true;
+  const agrees = (v: { amount: number; currency?: string }) =>
+    v.amount === price.amount && (!v.currency || !price.currency || v.currency === price.currency);
+  if (visible.length && !visible.some(agrees)) return true;
+  if (!visible.length && visibleInstallment.some(agrees)) return true;
   if (productNames.length) {
     const headingTokens = nameTokens(heading.replace(new RegExp(PRICE_TOKEN, 'gi'), ' '));
     if (headingTokens.size && !productNames.some(name => nameMatchesHeading(headingTokens, name, heading))) return true;
@@ -627,6 +760,33 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
   if (selector) {
     const nodes = querySelectorAll(root, selector);
     if (!nodes.length) return { ok: false, reason: 'none' };
+    // Selector parent context (.30.9): a price node inside an EMI /
+    // accessory container is not the product price, however exact
+    // the selector. Ancestor class/id/text bind the node.
+    const parents = new Map<HtmlNode, HtmlNode>();
+    const stack: HtmlNode[] = [root];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      for (const child of cur.children) {
+        parents.set(child, cur);
+        stack.push(child);
+      }
+    }
+    for (const node of nodes) {
+      let cur: HtmlNode | undefined = node;
+      for (let depth = 0; cur && depth < 6; depth++, cur = parents.get(cur)) {
+        const marker = `${cur.attrs.class ?? ''} ${cur.attrs.id ?? ''}`.toLowerCase();
+        if (/\b(?:emi|installment|instalment|accessory|case|cover|strap|charger)\b/.test(marker))
+          return { ok: false, reason: 'multiple' };
+        if (depth > 0) {
+          const parentText = normalizeText(nodeText(cur));
+          const nodeTextValue = normalizeText(nodeText(node));
+          const at = nodeTextValue ? parentText.indexOf(nodeTextValue) : -1;
+          if (at >= 0 && isInstallmentContext(parentText, at, nodeTextValue.length))
+            return { ok: false, reason: 'multiple' };
+        }
+      }
+    }
     const scoped: HtmlNode = { tag: '#root', attrs: {}, children: nodes, text: '' };
     return extractPrice(scoped);
   }
@@ -685,7 +845,12 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
         prices.push({ amount, currency: cur?.attrs.content?.toUpperCase(), raw: meta.attrs.content });
     }
     const fromMeta = distinct(prices);
-    if (fromMeta) return fromMeta;
+    if (fromMeta) {
+      // Heading conflict at every extraction level (.30.8 P0-21):
+      // meta/itemprop/labelled prices bypassed it before.
+      if (fromMeta.ok && structuredPriceConflictsHeading(root, fromMeta, [])) return { ok: false, reason: 'multiple' };
+      return fromMeta;
+    }
   }
   const items = findAll(root, n => n.attrs.itemprop === 'price');
   if (items.length) {
@@ -703,13 +868,28 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
       if (typeof amount === 'number') prices.push({ amount, raw });
     }
     const fromItems = distinct(prices);
-    if (fromItems) return fromItems;
+    if (fromItems) {
+      if (fromItems.ok && structuredPriceConflictsHeading(root, fromItems, []))
+        return { ok: false, reason: 'multiple' };
+      return fromItems;
+    }
   }
   const text = visibleMainText(root);
   const labelledPrices = [];
   for (const m of text.matchAll(
     new RegExp(String.raw`(?:price|now|sale|our price|offer price|deal)\D{0,24}?(${PRICE_TOKEN})`, 'gi'),
   )) {
+    if (isInstallmentContext(text, m.index ?? 0, m[0].length)) continue;
+    // Labelled accessory price (.30.9): "Case Price ₹499" is the
+    // case's price, never the product's labelled price.
+    const prefix = text.slice(Math.max(0, (m.index ?? 0) - 32), m.index ?? 0).toLowerCase();
+    if (
+      new RegExp(`\\b(?:${[...ACCESSORY_TOKENS].join('|')})\\s*$`).test(prefix) ||
+      /\b(?:case|cover|strap|charger|cable|adapter|mount|stand|holder|pouch|sleeve|protector|dock|bag|battery|remote|stylus|keyboard|mouse)\s+(?:price|now|sale|deal)\b/.test(
+        text.slice(Math.max(0, (m.index ?? 0) - 32), (m.index ?? 0) + 16).toLowerCase(),
+      )
+    )
+      continue;
     const inner = new RegExp(PRICE_TOKEN, 'i').exec(m[1]);
     if (!inner) continue;
     const r = priceFromMatch(inner);
@@ -717,14 +897,30 @@ export function extractPrice(root: HtmlNode, selector?: string): PriceResult {
     labelledPrices.push({ amount: r.amount, currency: r.currency, raw: r.raw });
   }
   const fromLabelled = distinct(labelledPrices);
-  if (fromLabelled) return fromLabelled;
+  if (fromLabelled) {
+    if (fromLabelled.ok && structuredPriceConflictsHeading(root, fromLabelled, []))
+      return { ok: false, reason: 'multiple' };
+    return fromLabelled;
+  }
   const anyPrices = [];
   for (const m of text.matchAll(new RegExp(PRICE_TOKEN, 'gi'))) {
+    if (isInstallmentContext(text, m.index ?? 0, m[0].length)) continue;
+    // Accessory-labelled amounts are not product prices (.30.9).
+    const prefix = text.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0).toLowerCase();
+    if (
+      /\b(?:case|cover|strap|charger|cable|adapter|mount|stand|holder|pouch|sleeve|protector|dock|bag|battery|remote|stylus|keyboard|mouse)\s+(?:price|now|sale|deal)\s*$/.test(
+        prefix,
+      )
+    )
+      continue;
     const r = priceFromMatch(m);
     if (!r.ok) return r;
     anyPrices.push({ amount: r.amount, currency: r.currency, raw: r.raw });
   }
-  return distinct(anyPrices) ?? { ok: false, reason: 'none' };
+  const fromAny = distinct(anyPrices);
+  // Heading conflict at the any-price level too (.30.9).
+  if (fromAny?.ok && structuredPriceConflictsHeading(root, fromAny, [])) return { ok: false, reason: 'multiple' };
+  return fromAny ?? { ok: false, reason: 'none' };
 }
 
 /** First number in text (locale-aware via parseAmount; ambiguous refused). */
@@ -815,28 +1011,127 @@ export function extractList(root: HtmlNode, selector: string | undefined): { fou
  * each other about a different product (whole-product swap at a stable
  * URL must never alert for the original item).
  */
-export function productIdentity(root: HtmlNode): { name: string; fingerprint: string } {
+export function productIdentity(root: HtmlNode): { name: string; fingerprint: string; conflict?: boolean } {
   const heading = headingText(root);
-  const names: string[] = [];
+  const structuredNames: string[] = [];
+  const codes: string[] = [];
   for (const obj of jsonLdObjects(root)) {
-    for (const v of [jsonPath(obj, 'name'), jsonPath(obj, 'sku'), jsonPath(obj, 'mpn'), jsonPath(obj, 'gtin13')])
-      if (typeof v === 'string' && v.trim()) names.push(v.trim());
+    const name = jsonPath(obj, 'name');
+    if (typeof name === 'string' && name.trim()) structuredNames.push(name.trim());
+    for (const v of [jsonPath(obj, 'sku'), jsonPath(obj, 'mpn'), jsonPath(obj, 'gtin13')])
+      if (typeof v === 'string' && v.trim()) codes.push(v.trim());
   }
-  const name = heading || names[0] || '';
-  const tokens = nameTokens([heading, ...names].join(' '));
+  // Heading-primary identity (.30.9): never union heading+structured
+  // tokens — a Quasar heading with Zephyr JSON-LD must not match an
+  // intended Zephyr. A structured name that is not the heading
+  // product is a conflict (abstain), not extra identity.
+  if (heading) {
+    const headingTokens = nameTokens(heading);
+    const conflict = structuredNames.some(name => {
+      const tokens = nameTokens(name);
+      return tokens.size >= 2 && headingTokens.size >= 2 && !sameSet(headingTokens, tokens);
+    });
+    return { name: heading, fingerprint: [...headingTokens].sort().join(' '), conflict: conflict || undefined };
+  }
+  const name = structuredNames[0] || codes[0] || '';
+  const tokens = nameTokens(name);
   return { name, fingerprint: [...tokens].sort().join(' ') };
 }
 
 /** Whether a current identity still matches a stored baseline fingerprint. */
+/** Whether a watch's intended product name (bound at creation, .30.3
+ *  P1-03) matches the page identity. Generic names ("Price watch")
+ *  carry no variant identity and do not bind; a named variant
+ *  (X42/red/256GB) must match exactly at the first sample too — a page
+ *  already showing X43/blue/128GB never triggers for X42. */
+export function intendedProductMatches(
+  intendedName: string,
+  identity: { name: string; fingerprint: string; conflict?: boolean },
+): 'match' | 'mismatch' | 'unbound' | 'blank' {
+  if (identity.conflict) return 'mismatch';
+  const GENERIC = new Set([
+    'price',
+    'watch',
+    'alert',
+    'page',
+    'product',
+    'item',
+    'example',
+    'phrase',
+    'monitor',
+    'tracking',
+    'check',
+    'deal',
+    'offer',
+    'this',
+    'that',
+    'the',
+    'for',
+    'below',
+    'above',
+    'drop',
+    'drops',
+    'sale',
+    'stock',
+    'available',
+    'new',
+    'best',
+    'via',
+    'settings',
+    'test',
+    'testing',
+    'my',
+    'your',
+    'please',
+    'when',
+    'under',
+    'over',
+  ]);
+  // A URL/host-derived name ("localhost:8787/__watch/page?k=x") is not
+  // a product identity and never binds.
+  if (/[/:?#]/.test(intendedName) || (!/\s/.test(intendedName.trim()) && intendedName.includes('.'))) return 'unbound';
+  const tokens = nameTokens(intendedName);
+  const meaningful = [...tokens].filter(t => !GENERIC.has(t));
+  const intendedCapacity = capacityTokens(intendedName);
+  const intendedColor = new Set(meaningful.filter(t => COLOR_TOKENS.has(t)));
+  // A one-word nickname ("w1", "Phone") carries no bindable identity;
+  // a lone capacity/colour does.
+  if (!meaningful.length || (meaningful.length < 2 && !intendedCapacity.size && !intendedColor.size)) return 'unbound';
+  if (!identity.name && !identity.fingerprint) return 'blank';
+  const pageName = identity.fingerprint || identity.name;
+  const pageTokens = nameTokens(pageName);
+  // Specified dimensions must match exactly; unspecified dimensions
+  // (watch named "Aster Phone X42", page adds "red 256GB") do not
+  // mismatch — the baseline fingerprint then binds the full variant.
+  const dimension = (pick: (s: ReadonlySet<string>) => Set<string>): boolean => {
+    const want = pick(tokens);
+    return !want.size || sameSet(want, pick(pageTokens));
+  };
+  const model = (s: ReadonlySet<string>) =>
+    new Set([...modelTokens(s)].filter(t => !capacityTokens([...s].join(' ')).has(t)));
+  if (!dimension(s => new Set([...s].filter(t => COLOR_TOKENS.has(t))))) return 'mismatch';
+  if (!dimension(s => new Set([...s].filter(t => DIMENSION_TOKENS.has(t))))) return 'mismatch';
+  if (!dimension(s => new Set([...s].filter(t => VARIANT_TOKENS.has(t))))) return 'mismatch';
+  if (!dimension(s => accessoryTokens(s))) return 'mismatch';
+  if (!dimension(model)) return 'mismatch';
+  if (intendedCapacity.size && !sameSet(intendedCapacity, capacityTokens(pageName))) return 'mismatch';
+  // Exact token-set (.30.8 P0-21): every meaningful intended token
+  // must be on the page — Glacier->Crimson shares the rest of the
+  // name and matched on overlap before.
+  if (!meaningful.every(t => pageTokens.has(t))) return 'mismatch';
+  return 'match';
+}
+
 export function identityMatchesBaseline(
   baselineFingerprint: string,
-  current: { name: string; fingerprint: string },
+  current: { name: string; fingerprint: string; conflict?: boolean },
 ): boolean {
+  if (current.conflict) return false;
   if (!baselineFingerprint || !current.fingerprint) return true;
   const baseline = new Set(baselineFingerprint.split(' ').filter(Boolean));
   if (!baseline.size) return true;
-  // Exact variant sets (model codes, capacity, colour, variant words,
-  // accessory words) plus substantial name overlap, reusing the same
-  // binding rules as structured-price verification.
-  return nameMatchesHeading(baseline, current.fingerprint, baselineFingerprint);
+  // Exact token-set (.30.8 P0-21): any token change — an unlisted
+  // colour/material/gender/size/side word included — abstains.
+  // Overlap matching let Glacier->Crimson and Men->Women through.
+  return sameSet(baseline, nameTokens(current.fingerprint));
 }

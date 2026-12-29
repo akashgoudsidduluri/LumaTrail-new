@@ -39,6 +39,17 @@ function sizeOf(bytes: number): string {
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Name/size/type for the approval card — basename only, never a path. */
+function fileFacts(args: UploadArgs): { name: string; size?: number; type?: string }[] {
+  if (args.attachments)
+    return args.attachments.map(a => ({
+      name: a.name,
+      size: Math.floor((a.base64.replace(/=+$/, '').length * 3) / 4),
+      type: a.mimeType,
+    }));
+  return (args.paths ?? []).map(p => ({ name: p.split(/[\\/]/).pop() ?? p }));
+}
+
 function describeFiles(files: FileInfo[]): string {
   return files.map(f => `${quote(f.name, 120)} (${sizeOf(f.size)})`).join(', ');
 }
@@ -99,7 +110,7 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
     const gated = await gateTarget(
       ctx,
       await check(resolved),
-      { action: 'upload', mode: 'none', intent: args.intent, category: 'upload' },
+      { action: 'upload', mode: 'none', intent: args.intent, category: 'upload', files: fileFacts(args) },
       check,
     );
     resolved = gated.state.target;
@@ -126,6 +137,7 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
       description: input.description,
       intent: args.intent,
       category: 'upload',
+      files: fileFacts(args),
     });
     // The page may have closed its chooser while the user was asked.
     if (gate.prompted && !tab.fileChooser)

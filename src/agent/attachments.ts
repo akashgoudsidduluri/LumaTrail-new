@@ -2,7 +2,7 @@
 // the newest user message's files are added: a text file inside the boundary with the label `source=attachment «name»`,
 // up to a budget scaled to the window; an image after its fixed line. `read_attachment` pages through the rest.
 import { quote, siteOf } from '@src/browser-control';
-import { getBlob } from '@src/store/conversations';
+import { getBlob, getConversation } from '@src/store/conversations';
 import { attachmentKind } from '@src/store/attachments';
 import type { MessagePart, StoredBlob } from '@src/store/types';
 import { note } from './records';
@@ -46,10 +46,21 @@ export async function attachmentParts(
 ): Promise<MessagePart[]> {
   const out: MessagePart[] = [];
   const files: StoredBlob[] = [];
+  // Selections need no conversation record; attachments do (.30.9).
+  const hasAttachments = parts.some(p => p.type === 'attachment' && !p.inlined);
+  const conversation = hasAttachments ? await getConversation(options.conversationId) : undefined;
   for (const p of parts) {
     if (p.type !== 'attachment' || p.inlined) continue;
     const blob = await getBlob(p.id);
-    if (blob && blob.conversationId === options.conversationId && 'kind' in attachmentKind(blob.name, blob.mimeType)) {
+    // Owner check (.30.9): the blob must belong to this
+    // conversation's principal, not merely name the conversation.
+    if (
+      blob &&
+      blob.conversationId === options.conversationId &&
+      (!blob.owner || blob.owner === conversation?.owner) &&
+      !!conversation &&
+      'kind' in attachmentKind(blob.name, blob.mimeType)
+    ) {
       files.push(blob);
     }
   }
@@ -132,7 +143,13 @@ export async function readAttachment(
   options: { conversationId: string; wrap: Wrap },
 ): Promise<{ text: string; isError: boolean }> {
   const blob: StoredBlob | undefined = typeof args.id === 'string' ? await getBlob(args.id) : undefined;
-  if (!blob || blob.conversationId !== options.conversationId) {
+  const conversation = await getConversation(options.conversationId);
+  if (
+    !blob ||
+    !conversation ||
+    blob.conversationId !== options.conversationId ||
+    (blob.owner && blob.owner !== conversation.owner)
+  ) {
     return {
       text: 'error NOT_FOUND (nothing dispatched)\nNo attachment with this id in this conversation.',
       isError: true,
@@ -167,9 +184,15 @@ export async function attachmentBytes(
 ): Promise<{ files: Array<{ name: string; mimeType: string; base64: string }> } | { error: string }> {
   if (!Array.isArray(ids) || !ids.length) return { error: 'Give the ids of attached files in attachmentIds.' };
   const files = [];
+  const conversation = await getConversation(conversationId);
   for (const id of ids) {
     const blob = typeof id === 'string' ? await getBlob(id) : undefined;
-    if (!blob || blob.conversationId !== conversationId)
+    if (
+      !blob ||
+      !conversation ||
+      blob.conversationId !== conversationId ||
+      (blob.owner && blob.owner !== conversation.owner)
+    )
       return { error: `No attached file with id ${quote(String(id), 80)} in this conversation.` };
     files.push({ name: blob.name, mimeType: blob.mimeType, base64: await base64(blob.data) });
   }

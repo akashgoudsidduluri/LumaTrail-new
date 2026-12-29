@@ -220,7 +220,9 @@ describe('account switch mid-sync (.25 C)', () => {
     await client.syncLogout();
     hold.release();
     await expect(pull).rejects.toThrow(/account changed|stale/i);
-    expect(await instructions()).toBe('local B-less value');
+    // .30.9 profile scope: instructions set under A are A's — after
+    // logout the local principal reads them blank, never inherited.
+    expect(await instructions()).toBe('');
     expect((await store.getSyncConfig()).token).toBe('');
   });
 
@@ -236,7 +238,9 @@ describe('account switch mid-sync (.25 C)', () => {
     await store.setSyncConfig({ serverUrl: 'https://other.example.com' });
     hold.release();
     await expect(pull).rejects.toThrow(/account changed|stale/i);
-    expect(await instructions()).toBe('local value');
+    // .30.9 profile scope: A's instructions stay A's after the
+    // server change signs the device out.
+    expect(await instructions()).toBe('');
   });
 
   it('wipe during pull blocks apply and does not resurrect sync config', async () => {

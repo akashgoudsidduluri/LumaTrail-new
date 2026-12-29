@@ -66,7 +66,7 @@ defineCheck({
       const pinnedOnEmpty =
         empty.body.includes('Say the title of the start page') &&
         !empty.body.includes('A start page on a blocked site') &&
-        !empty.body.includes('Star us on GitHub');
+        !empty.body.includes('Watch this price');
 
       // The blocked start page: nothing is sent, the panel says why.
       await panel(id, 'type-send', { text: '/blocked' });
@@ -114,7 +114,7 @@ defineCheck({
         modeAuto: conversation?.mode === 'auto',
         messageShown: after.transcript.includes('Kq7Shortcut'),
         settingsList: settingsPage.includes('/page-title'),
-        startersShown: ['Star us on GitHub', 'Summarize this page', 'Today on Hacker News'].every(x =>
+        startersShown: ['Watch this price', 'Summarize this page', 'Today on Hacker News'].every(x =>
           starters.includes(x),
         ),
         starterSent: starterText.includes('Summarize this page in a few bullet points.'),

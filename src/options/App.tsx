@@ -14,6 +14,7 @@ import { DataSection } from './DataSection';
 import { AboutSection } from './AboutSection';
 import { Logo } from '@src/ui/icons';
 import { websiteUrl } from '@src/ui/links';
+import { usePrincipalEpoch } from '@src/ui/principal-epoch';
 
 const SECTIONS: Array<{ id: string; label: MessageKey; render: () => JSX.Element }> = [
   { id: 'general', label: 'settings.nav.general', render: () => <GeneralSection /> },
@@ -43,6 +44,10 @@ export function App() {
   }, []);
   useEffect(() => void setLanguage(settings.uiLanguage), [settings.uiLanguage]);
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
+  // .30.7 P0-01: remount the whole section on principal change so no
+  // surface (Memory expanded conversation, watches, sync, vault…)
+  // can keep showing the previous principal's state.
+  const principalEpoch = usePrincipalEpoch();
   const active = SECTIONS.find(s => s.id === section) ?? SECTIONS[0];
   const go = (id: string) => {
     setSection(id);
@@ -86,7 +91,9 @@ export function App() {
               </Fragment>
             ))}
           </nav>
-          <main className="min-w-0 max-w-4xl flex-1">{active.render()}</main>
+          <main key={`principal-${principalEpoch}`} className="min-w-0 max-w-4xl flex-1">
+            {active.render()}
+          </main>
         </div>
       </div>
     </div>

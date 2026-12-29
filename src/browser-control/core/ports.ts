@@ -135,6 +135,12 @@ export interface ConfirmRequest {
   /** Where the action sends the page (a link, a form's address), when that host differs from the site. */
   destinationHost?: string;
   intent?: string;
+  /** Material form values the approval binds to (.31 P1-06):
+   *  "label: value" lines (recipient, amount, variant). A change
+   *  before dispatch burns the approval and re-cards. */
+  material?: string[];
+  /** Upload: each file's name/size/type, named on the card (.30.8 P0-25). No paths. */
+  files?: { name: string; size?: number; type?: string }[];
   /** Why it was classified so. */
   reason: string;
   /**

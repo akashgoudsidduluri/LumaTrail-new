@@ -1,6 +1,6 @@
 // Settings → Data → Connectors: Calendar/Gmail/Drive Google PKCE and
 // GitHub device flow. BYO client IDs (free, no secrets); tokens vault-only.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { SettingsCard } from './SettingsCard';
 import { CONNECTOR_REGISTRY } from '@src/lumatrail/connectors';
 import { CONNECTOR_REQUEST } from '@src/ui/protocol';
@@ -29,7 +29,7 @@ export function ConnectorsCard() {
       ok: false,
       error: 'No response from extension worker',
     };
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     const s = await send('status');
     if (s.ok) {
       setIds({
@@ -46,10 +46,11 @@ export function ConnectorsCard() {
       });
       setRedirectUri(s.redirectUri ?? '');
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- send is stable per render scope
+  }, []);
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refresh]);
   const connect = async (id: string) => {
     setNote('Opening sign-in…');
     if (id !== 'github') {

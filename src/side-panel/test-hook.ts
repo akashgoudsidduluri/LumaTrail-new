@@ -233,7 +233,10 @@ export function installTestHook(tabId: number, target: 'panel' | 'options' = 'pa
           ok: true,
           title: document.querySelector('header h1')?.textContent ?? '',
           transcript: document.querySelector<HTMLElement>('[data-role="transcript"]')?.innerText ?? '',
-          status: document.querySelector('[role="status"]')?.textContent ?? '',
+          // The run-status live region specifically: account/auto notices
+          // also use role="status" and appear earlier in the DOM, which
+          // made Stop/Done assertions read the wrong text (.30.5).
+          status: document.querySelector('[role="status"][aria-live="polite"]')?.textContent ?? '',
           buildId: document.querySelector('[data-build-id]')?.getAttribute('data-build-id') ?? '',
           runId: document.querySelector('[data-run-id]')?.getAttribute('data-run-id') ?? '',
           runStatus: document.querySelector('[data-run-status]')?.getAttribute('data-run-status') ?? '',

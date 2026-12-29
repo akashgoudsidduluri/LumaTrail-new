@@ -13,7 +13,7 @@
 // instead of rewriting the old vault over the wipe or over a fresh vault.
 import { VaultSession, scrubVaultValues, vaultGenerationOf } from '../lumatrail/vault';
 import type { VaultRecord } from '../lumatrail/vault';
-import { keysStorage } from './settings';
+import { providerKeys, removeProviderKey } from './settings';
 import { assertWipeEpoch, currentWipeEpoch, StaleOperationError, withDataLock } from './generation';
 
 export const VAULT_STORAGE_KEY = 'lt.vault.v1';
@@ -187,11 +187,11 @@ export async function moveProviderKeyToVault(providerId: string, expectedGenerat
   await vaultOp(async () => {
     assertEditorGeneration(expectedGeneration);
     const existing = await assertSessionCurrent();
-    const keys = await keysStorage.get();
+    const keys = await providerKeys();
     const key = keys[providerId];
     if (!key) throw new Error('No plain-stored key for this provider');
     await persistMutation(await vaultSession.put(providerKeyEntry(providerId), key, existing.createdAt));
-    await keysStorage.set(({ [providerId]: _moved, ...rest }) => rest);
+    await removeProviderKey(providerId);
   });
 }
 
@@ -201,7 +201,7 @@ export async function moveProviderKeyToVault(providerId: string, expectedGenerat
  * the key but the session is locked, so callers can ask for unlock.
  */
 export async function resolveProviderKey(providerId: string): Promise<{ key?: string; vaultLocked?: boolean }> {
-  const keys = await keysStorage.get();
+  const keys = await providerKeys();
   if (keys[providerId]) return { key: keys[providerId] };
   const record = await readVaultRecord();
   if (!record?.entryNames.includes(providerKeyEntry(providerId))) {
@@ -215,9 +215,13 @@ export async function resolveProviderKey(providerId: string): Promise<{ key?: st
   return { key: vaultSession.get(providerKeyEntry(providerId)) };
 }
 
-/** Scrub unlocked vault values out of text bound for a model/export. Locked = nothing to scrub with. */
+/** Scrub unlocked vault values out of text bound for a model/export.
+ *  Locked fails closed (.30.9): returning the text unchanged would
+ *  export vault values verbatim. Callers with no vault record at all
+ *  handle that case before calling. */
 export function scrubForModel(text: string): string {
-  if (!vaultSession.unlocked) return text;
+  if (!vaultSession.unlocked)
+    throw new Error('Vault is locked — unlock it before exporting so values can be scrubbed.');
   const entries = vaultSession.entriesSnapshot();
   // Login passwords/usernames hide inside the encrypted `logins` JSON value;
   // scrub each one individually too, not just whole entry values.

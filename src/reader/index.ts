@@ -11,3 +11,4 @@ export type {
 } from './snapshot';
 export { extractPageSnapshot } from './extract';
 export { answerQuestion } from './answer';
+export { isSummaryRequest, keySentences, LOCAL_SUMMARY_LABEL, summarizeSnapshot } from './summary';

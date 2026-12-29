@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FormFacts } from '../../probe';
 import { classify, enterSubmits } from '../interaction/classify';
+import { basisOf } from '../interaction/gate';
 
 const plain: FormFacts = {
   tag: 'button',
@@ -251,5 +252,39 @@ describe('enrichments', () => {
 
   it('Enter in a form whose default button is "Create" submits it', () => {
     expect(enter({ form: form({ defaultButton: { name: 'Create', disabled: false } }) })).toBe('submit');
+  });
+});
+
+describe('P1-06: approval binds to material form values', () => {
+  const facts = (amount: string): FormFacts => ({
+    tag: 'button',
+    type: 'submit',
+    classes: '',
+    isLink: false,
+    submitter: true,
+    field: false,
+    money: '',
+    textEntry: false,
+    searchField: false,
+    form: {
+      method: 'post',
+      action: 'https://shop.test/pay',
+      search: false,
+      fields: 2,
+      blockingFields: 2,
+      hasSubmitButton: true,
+      defaultButton: { name: 'Pay', disabled: false },
+      material: [
+        { label: 'Recipient', value: 'Sam' },
+        { label: 'Amount', value: amount },
+        { label: 'Variant', value: '256 GB' },
+      ],
+    },
+  });
+  it('basis changes when the amount changes under the same button', () => {
+    const judged = { category: 'pay' as const, reason: 'button "Pay"' };
+    expect(basisOf(judged, 'activate', facts('50'))).not.toBe(basisOf(judged, 'activate', facts('500')));
+    expect(basisOf(judged, 'activate', facts('50'))).toContain('Recipient=Sam');
+    expect(basisOf(judged, 'activate', facts('50'))).toBe(basisOf(judged, 'activate', facts('50')));
   });
 });

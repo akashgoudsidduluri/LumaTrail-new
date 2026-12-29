@@ -5,7 +5,7 @@
 // record (with its click destination) is the source of truth.
 import { withStorageLock } from './storage-lock';
 import { assertWipeEpoch, currentWipeEpoch } from './generation';
-import { currentPrincipal, ownerVisibleTo } from './principal';
+import { ensurePrincipal, ownerVisibleTo, peekPrincipal } from './principal';
 
 export type NotificationKind = 'task-finished' | 'approval-needed' | 'watch' | 'sign-in';
 
@@ -38,10 +38,13 @@ export function sanitizeNotifications(raw: unknown): AppNotification[] {
   const out: AppNotification[] = [];
   for (const item of raw) {
     const n = item as Partial<AppNotification> | null;
-    if (!n || typeof n.id !== 'string' || !n.id || n.id.length > 200 || seen.has(n.id)) continue;
+    // Dedupe by id + owner (.30.9): the same deterministic id under
+    // two principals is two records, never one evicting the other.
+    const dedupeKey = `${typeof n?.owner === 'string' ? n.owner : ''}\u0000${typeof n?.id === 'string' ? n.id : ''}`;
+    if (!n || typeof n.id !== 'string' || !n.id || n.id.length > 200 || seen.has(dedupeKey)) continue;
     if (typeof n.kind !== 'string' || !KINDS.includes(n.kind)) continue;
     if (typeof n.title !== 'string' || typeof n.message !== 'string' || typeof n.at !== 'number') continue;
-    seen.add(n.id);
+    seen.add(dedupeKey);
     out.push({
       id: n.id,
       owner: typeof n.owner === 'string' && n.owner.length <= 600 ? n.owner : undefined,
@@ -56,7 +59,22 @@ export function sanitizeNotifications(raw: unknown): AppNotification[] {
       optionsSection: typeof n.optionsSection === 'string' ? n.optionsSection.slice(0, 40) : undefined,
     });
   }
-  return out.slice(-NOTIFICATION_CAP);
+  return capNotificationsPerOwner(out);
+}
+
+/** Cap per owner (.30.9): one principal's flood never evicts
+ *  another principal's inbox. Order is preserved. */
+export function capNotificationsPerOwner(items: readonly AppNotification[]): AppNotification[] {
+  const counts = new Map<string, number>();
+  const kept: AppNotification[] = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const owner = items[i].owner ?? '';
+    const count = counts.get(owner) ?? 0;
+    if (count >= NOTIFICATION_CAP) continue;
+    counts.set(owner, count + 1);
+    kept.push(items[i]);
+  }
+  return kept.reverse();
 }
 
 async function listAllNotifications(): Promise<AppNotification[]> {
@@ -67,8 +85,19 @@ async function listAllNotifications(): Promise<AppNotification[]> {
 /** The current principal's inbox only (.30.2): another account's alerts
  *  and legacy unowned alerts are never shown to this principal. */
 export async function listNotifications(principal?: string): Promise<AppNotification[]> {
-  const owner = principal ?? (await currentPrincipal());
-  return (await listAllNotifications()).filter(n => ownerVisibleTo(n.owner, owner));
+  const owner = principal ?? (await peekPrincipal());
+  let items = await listAllNotifications();
+  // Claim-once (.30.9): legacy local-only inbox records stamp to the
+  // first exact local principal, under the notifications lock.
+  if (owner.startsWith('local:') && items.some(n => n.owner === 'local-only')) {
+    items = await withStorageLock('notifications', async () => {
+      const fresh = await listAllNotifications();
+      const stamped = fresh.map(n => (n.owner === 'local-only' ? { ...n, owner } : n));
+      await writeNotifications(stamped);
+      return stamped;
+    });
+  }
+  return items.filter(n => ownerVisibleTo(n.owner, owner));
 }
 
 /** Remove one principal's inbox records (account deletion, .30.2). */
@@ -82,7 +111,7 @@ export async function purgePrincipalNotifications(principal: string): Promise<nu
 }
 
 async function writeNotifications(items: readonly AppNotification[]): Promise<void> {
-  await chrome.storage.local.set({ [NOTIFICATIONS_KEY]: items.slice(-NOTIFICATION_CAP).map(n => ({ ...n })) });
+  await chrome.storage.local.set({ [NOTIFICATIONS_KEY]: capNotificationsPerOwner(items).map(n => ({ ...n })) });
 }
 
 /**
@@ -98,8 +127,12 @@ export async function addNotification(
   // was the bug — an add blocked behind the lock while delete-everything
   // ran committed after the wipe and resurrected the inbox. The check
   // inside the locked section, after the wait, is the commit boundary.
+  // Capture the epoch at call time (.30.9): a caller that started
+  // before a wipe but omitted the epoch still cannot resurrect the
+  // inbox by committing after it.
+  const capturedEpoch = epoch ?? currentWipeEpoch();
   return withStorageLock('notifications', async () => {
-    if (epoch !== undefined) assertWipeEpoch(epoch, 'Notification');
+    assertWipeEpoch(capturedEpoch, 'Notification');
     return addNotificationLocked(input);
   });
 }
@@ -120,7 +153,7 @@ async function addNotificationLocked(
   input: Omit<AppNotification, 'at' | 'read'> & { at?: number },
 ): Promise<{ notification: AppNotification; deduped: boolean }> {
   const items = await listAllNotifications();
-  const owner = input.owner ?? (await currentPrincipal());
+  const owner = input.owner ?? (await ensurePrincipal());
   const existing = items.find(n => n.id === input.id && n.owner === owner);
   if (existing && !existing.read) return { notification: existing, deduped: true };
   const notification: AppNotification = {
@@ -160,7 +193,7 @@ export async function markNotificationsRead(ids?: readonly string[], epoch?: num
 }
 
 async function markNotificationsReadLocked(ids?: readonly string[]): Promise<AppNotification[]> {
-  const owner = await currentPrincipal();
+  const owner = await peekPrincipal();
   const current = await listAllNotifications();
   const items = current.map(n =>
     ownerVisibleTo(n.owner, owner) && (!ids || ids.includes(n.id)) ? { ...n, read: true } : n,
@@ -175,7 +208,7 @@ export async function clearNotifications(epoch?: number): Promise<void> {
   await withStorageLock('notifications', async () => {
     if (epoch !== undefined && epoch !== currentWipeEpoch()) return;
     // Clear only the current principal's alerts (.30.2).
-    const owner = await currentPrincipal();
+    const owner = await peekPrincipal();
     const kept = (await listAllNotifications()).filter(n => !ownerVisibleTo(n.owner, owner));
     if (kept.length) await writeNotifications(kept);
     else await chrome.storage.local.remove(NOTIFICATIONS_KEY);
@@ -198,7 +231,7 @@ export async function removeNotificationsByIdPrefix(prefix: string, epoch?: numb
 }
 
 async function removeNotificationsByIdPrefixLocked(prefix: string): Promise<string[]> {
-  const owner = await currentPrincipal();
+  const owner = await peekPrincipal();
   const items = await listAllNotifications();
   const mine = (n: AppNotification) => ownerVisibleTo(n.owner, owner) && n.id.startsWith(prefix);
   const removed = items.filter(mine).map(n => n.id);

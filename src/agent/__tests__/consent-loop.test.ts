@@ -70,7 +70,7 @@ describe('provider consent in the loop (P1/B3)', () => {
       },
     });
     const end = await loop.run();
-    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered' });
     expect(checks).toBeGreaterThan(0);
     // The check sees the final request's actual categories, not a host flag.
     expect(seen[0].purpose).toBe('turn');

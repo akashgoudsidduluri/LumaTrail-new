@@ -52,8 +52,159 @@ export async function panel(tabId: number, op: string, extra: Record<string, unk
 export async function openPanelTab(): Promise<chrome.tabs.Tab> {
   const tab = await chrome.tabs.create({ url: chrome.runtime.getURL('/sidepanel.html'), active: true });
   await waitForLoad(tab.id!);
-  await sleep(600);
+  await waitForPanel(tab.id!);
   return tab;
+}
+
+/** Semantic panel-ready wait: the test hook answers and the header controls exist. No fixed sleep. */
+export async function waitForPanel(tabId: number, timeoutMs = 15_000): Promise<PanelRead> {
+  const end = Date.now() + timeoutMs;
+  let last: PanelRead | undefined;
+  while (Date.now() < end) {
+    last = await panel(tabId, 'read').catch(() => undefined);
+    if (last?.buttons?.includes('New chat') && last.inputDisabled !== null && last.inputDisabled !== undefined)
+      return last;
+    await sleep(150);
+  }
+  throw new Error(
+    `panel controls never appeared (blocked by: ${firstRunSurfaces(last?.body ?? '').join(', ') || 'panel not loaded'}). ` +
+      `Panel tail: ${(last?.body ?? '').slice(-600)}`,
+  );
+}
+
+/** First-run / blocking surfaces visible in a panel body, named for diagnostics. */
+export function firstRunSurfaces(body: string): string[] {
+  const surfaces: string[] = [];
+  if (body.includes('Continue without account') || body.includes('Local-only is the default'))
+    surfaces.push('account sign-in card');
+  if (body.includes("What's new in LumaTrail")) surfaces.push("What's-new card");
+  if (body.includes('Start locally — no model') || body.includes('Choose a model to start'))
+    surfaces.push('no-model setup card');
+  if (body.includes('Send to this model?')) surfaces.push('model-consent card');
+  if (body.split('\n').some(l => l.trim() === 'Loading…')) surfaces.push('panel loading state');
+  return surfaces;
+}
+
+const optionsPage = (tabId: number, op: string, extra: Record<string, unknown> = {}) =>
+  chrome.runtime.sendMessage({ nbTest: 'options', targetTabId: tabId, op, ...extra }) as Promise<{
+    ok: boolean;
+    body?: string;
+    disabled?: string[];
+  }>;
+
+/**
+ * A packaged fresh install opens the welcome tab on install (autorun builds
+ * skip that). If one is open, finish it through its real buttons — Next,
+ * Next/Set-it-later, Open the panel — as a first-run user would, then close
+ * the tab. Returns true when a welcome tab was driven.
+ */
+async function finishWelcomeTabIfOpen(): Promise<boolean> {
+  const tabs = await chrome.tabs.query({ url: chrome.runtime.getURL('/welcome.html*') });
+  if (!tabs.length) return false;
+  for (const tab of tabs) {
+    const id = tab.id!;
+    await waitForLoad(id);
+    for (let step = 0; step < 5; step++) {
+      let body = '';
+      let disabled: string[] = [];
+      const end = Date.now() + 10_000;
+      while (Date.now() < end) {
+        const read = await optionsPage(id, 'read').catch(() => undefined);
+        body = read?.body ?? '';
+        disabled = read?.disabled ?? [];
+        if (body.includes('Welcome to LumaTrail')) break;
+        await sleep(150);
+      }
+      if (!body.includes('Welcome to LumaTrail'))
+        throw new Error(`blocked by welcome page: it never rendered. Body tail: ${body.slice(-600)}`);
+      if (body.includes('Open the panel')) {
+        await optionsPage(id, 'click', { label: 'Open the panel' });
+        // Finish marks onboarding done asynchronously; wait for that write
+        // before closing the tab or it can be lost with the page.
+        let onboarded = false;
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline && !onboarded) {
+          onboarded =
+            ((await chrome.storage.local.get('nb.settings'))['nb.settings'] as { onboarded?: boolean } | undefined)
+              ?.onboarded === true;
+          if (!onboarded) await sleep(150);
+        }
+        if (!onboarded) throw new Error('blocked by welcome page: "Open the panel" did not mark onboarding done');
+        break;
+      }
+      if (body.includes('Pick a model')) {
+        // Next waits for a default model; a journey that seeded one goes
+        // Next, otherwise Set it later is the user's real path.
+        const label = disabled.includes('Next')
+          ? 'Set it later — the panel will prompt you when you first ask'
+          : 'Next';
+        const clicked = await optionsPage(id, 'click', { label });
+        if (!clicked?.ok)
+          throw new Error(`blocked by welcome model step: "${label}" not clickable. Body tail: ${body.slice(-600)}`);
+      } else {
+        await optionsPage(id, 'click', { label: 'Next' });
+      }
+      await sleep(250);
+    }
+    await chrome.tabs.remove(id).catch(() => undefined);
+  }
+  return true;
+}
+
+/**
+ * Make a journey robust from a genuinely fresh profile: finish the welcome
+ * tab if the install opened one, dismiss the account card (and, unless it is
+ * the journey's subject, the What's-new card) through the real UI buttons a
+ * user would press, then wait semantically for an enabled composer. A
+ * no-model card is a product dead end for chat, so it fails naming that
+ * surface instead of being worked around. Returns the surfaces dismissed.
+ */
+export async function preparePanel(
+  tabId: number,
+  options: { dismissWhatsNew?: boolean; timeoutMs?: number } = {},
+): Promise<{ dismissed: string[] }> {
+  const dismissed: string[] = [];
+  if (await finishWelcomeTabIfOpen()) dismissed.push('welcome page');
+  const end = Date.now() + (options.timeoutMs ?? 15_000);
+  let last: PanelRead | undefined;
+  while (Date.now() < end) {
+    last = await panel(tabId, 'read').catch(() => undefined);
+    const body = last?.body ?? '';
+    if (!last?.buttons?.includes('New chat')) {
+      await sleep(150);
+      continue;
+    }
+    if (body.includes('Start locally — no model') || body.includes('Choose a model to start'))
+      throw new Error(
+        'blocked by no-model setup card: chat needs a model and the composer is locked ' +
+          '(the journey seeded a fixture model, so the seed did not reach the panel). ' +
+          `Panel tail: ${body.slice(-600)}`,
+      );
+    if (body.includes('Continue without account')) {
+      const clicked = await panel(tabId, 'click', { label: 'Continue without account' });
+      if (!clicked?.ok)
+        throw new Error(
+          `blocked by account sign-in card: "Continue without account" not clickable. Panel tail: ${body.slice(-600)}`,
+        );
+      dismissed.push('account sign-in card');
+      await sleep(200);
+      continue;
+    }
+    if ((options.dismissWhatsNew ?? true) && body.includes("What's new in LumaTrail")) {
+      const clicked = await panel(tabId, 'click', { label: 'Got it' });
+      if (!clicked?.ok)
+        throw new Error(`blocked by What's-new card: "Got it" not clickable. Panel tail: ${body.slice(-600)}`);
+      dismissed.push("What's-new card");
+      await sleep(200);
+      continue;
+    }
+    if (last.inputDisabled === false) return { dismissed };
+    await sleep(150);
+  }
+  throw new Error(
+    `composer never became usable (blocked by: ${firstRunSurfaces(last?.body ?? '').join(', ') || 'unknown surface'}; ` +
+      `inputDisabled=${String(last?.inputDisabled)}). Panel tail: ${(last?.body ?? '').slice(-600)}`,
+  );
 }
 
 /** Closes the panel document and opens it again on the same tab, so the tab keeps its binding. */
@@ -62,7 +213,7 @@ export async function reopenPanel(tabId: number): Promise<void> {
   await waitForLoad(tabId);
   await chrome.tabs.update(tabId, { url: chrome.runtime.getURL('/sidepanel.html') });
   await waitForLoad(tabId);
-  await sleep(600);
+  await waitForPanel(tabId);
 }
 
 /**
@@ -95,7 +246,10 @@ export async function waitForText(
     if (last?.transcript.includes(text)) return last;
     await sleep(150);
   }
-  throw new Error(`"${text}" did not appear. Panel: ${JSON.stringify(last)}`);
+  throw new Error(
+    `"${text}" did not appear (visible surfaces: ${firstRunSurfaces(last?.body ?? '').join(', ') || 'none'}). ` +
+      `Panel: ${JSON.stringify(last)}`,
+  );
 }
 
 defineCheck({

@@ -36,9 +36,12 @@ export default defineConfig({
       ...(autorun ? { 'open-test-panel': { description: 'Open the browser control test panel (developers)' } } : {}),
     },
   },
-  // `pnpm zip` packs dist/ into dist-zip/, outside the folder Chrome loads.
+  // Raw `wxt zip` output is NOT a release/packet artifact (.31 P1-04):
+  // it keeps the test panel and drops licence/notices. `pnpm zip`
+  // routes through scripts/package.mjs + verify-release instead; the
+  // loud name keeps a direct `wxt zip` from being mistaken for one.
   zip: {
-    artifactTemplate: '../dist-zip/{{name}}-{{version}}.zip',
+    artifactTemplate: '../dist-zip/RAW-DO-NOT-SHIP-{{name}}-{{version}}.zip',
     exclude: ['**/*.map'],
   },
   hooks: {

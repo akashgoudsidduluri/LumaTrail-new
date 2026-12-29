@@ -158,6 +158,8 @@ export type Entry = EntryBody & {
 export type EntryOf<T extends EntryBody['type']> = Extract<Entry, { type: T }>;
 
 export type RunStatus = 'idle' | 'running' | 'awaiting_user' | 'interrupted' | 'done' | 'failed' | 'stopped' | 'capped';
+/** Recorded terminal outcome (.31): success=verified action, answered=no action claimed. */
+export type RunOutcome = 'success' | 'answered' | 'partial' | 'failed';
 
 export interface Conversation {
   id: string;
@@ -176,6 +178,8 @@ export interface Conversation {
   tabs: number[];
   /** The last run's status, for History's badge. */
   status: RunStatus;
+  /** The last run's recorded outcome (.31 P2-01), for outcome labels. */
+  outcome?: RunOutcome;
 }
 
 export interface QueuedMessage {
@@ -255,7 +259,7 @@ export interface RunRecord {
   assisted?: boolean;
   leafEntryId: string | null;
   status: RunStatus;
-  outcome?: 'success' | 'partial' | 'failed';
+  outcome?: RunOutcome;
   /** How the run ended, or why it is paused. */
   reason?: string;
   steering: QueuedMessage[];
@@ -284,6 +288,18 @@ export interface RunRecord {
   /** The session's tabs, to rebuild the layer session. */
   tabs: number[];
   pendingPrompt?: PendingPrompt;
+  /** Durable clarification question (.30.3 P1-04): the run ended asking
+   *  the user; the next send answers it exactly once, Stop cancels it
+   *  terminally. Survives reload/worker restart. */
+  pendingQuestion?: {
+    id: string;
+    question: string;
+    askedAt: string;
+    obligationIds: string[];
+    /** Minimal authorized task state for resume (.30.4 P1-02): the
+     *  outstanding obligation labels, never withheld history. */
+    taskSummary?: string;
+  };
   /** The run's model as the usage counts name it, kept so a run a restart ends still counts its model's outcome. */
   model?: RunModel;
   /** The recorded model-consent decision for this run (audit only; never restored as a grant). */
@@ -329,6 +345,9 @@ export const UNFINISHED: ReadonlySet<RunStatus> = new Set(['running', 'awaiting_
 export interface StoredBlob {
   id: string;
   conversationId: string;
+  /** Owning principal (.30.8 P0-13), stamped at attach time. An
+   *  unowned blob is never accepted into a conversation. */
+  owner?: string;
   name: string;
   mimeType: string;
   size: number;

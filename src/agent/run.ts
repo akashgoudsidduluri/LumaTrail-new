@@ -81,7 +81,7 @@ export interface RunOptions {
 
 export interface RunEnd {
   status: RunStatus;
-  outcome?: 'success' | 'partial' | 'failed';
+  outcome?: 'success' | 'answered' | 'partial' | 'failed';
   reason?: string;
   usage: Usage;
   turns: number;
@@ -112,7 +112,7 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
   let end: RunEnd;
   if (result.finish === 'aborted') end = { status: 'stopped', usage, turns: 1 };
   else if (result.error) end = { status: 'failed', outcome: 'failed', reason: result.error.message, usage, turns: 1 };
-  else end = { status: 'done', outcome: 'success', usage, turns: 1 };
+  else end = { status: 'done', outcome: 'answered', usage, turns: 1 };
   // The reply is kept, partial text included, unless nothing streamed.
   if (result.text) {
     const entry = await appendEntry(

@@ -17,7 +17,10 @@ import { quote } from '../text';
 /** The budget: 5 s; re-check at 0, 20, 100, 100, 500 ms, then every 500 ms. */
 export const ACTIONABILITY_BUDGET_MS = 5_000;
 const SCHEDULE = [0, 20, 100, 100, 500];
-const STABLE_GAP_MS = 50;
+// Three samples over ~65 ms (.30.5 P1-05): two samples 50 ms apart can
+// coincide on a wrapping/oscillating element and read as stable, while
+// a longer window loses races against timer re-renders (400 ms cart row).
+const STABLE_GAPS_MS = [30, 35];
 const STABLE_TOLERANCE_PX = 2;
 
 export interface Needs {
@@ -293,14 +296,20 @@ async function checkOnce(ctx: ToolContext, target: ResolvedTarget, needs: Needs)
       viaLabel ? `${name} is hidden and has no label to click` : `${name} has no box on the page`,
     );
   quad = first.quad;
-  await sleep(STABLE_GAP_MS);
-  const second = await pointOf();
-  const again = second?.quad;
-  const a = first.point;
-  const b = second ? second.point : null;
-  if (!b || Math.abs(a.x - b.x) > STABLE_TOLERANCE_PX || Math.abs(a.y - b.y) > STABLE_TOLERANCE_PX) {
-    throw new LayerError('NOT_STABLE', `${name} is moving`);
+  let second: { quad: Quad; point: Point } | null = null;
+  for (const gap of STABLE_GAPS_MS) {
+    await sleep(gap);
+    second = await pointOf();
+    if (
+      !second ||
+      Math.abs(first.point.x - second.point.x) > STABLE_TOLERANCE_PX ||
+      Math.abs(first.point.y - second.point.y) > STABLE_TOLERANCE_PX
+    ) {
+      throw new LayerError('NOT_STABLE', `${name} is moving`);
+    }
   }
+  const again = second!.quad;
+  const b = second!.point;
   const { cdp } = await ctx.attach();
   const chain = await chainToTop(cdp, target.frames, target.frame, b, root => probe.callGlobal(root, 'viewport'));
   const top = chain[chain.length - 1].point;

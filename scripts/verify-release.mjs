@@ -20,6 +20,9 @@ function check(cond, msg) {
 }
 
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+// Modern secret formats (.30.9), shared by dist + source-zip scans.
+const SECRET_RE =
+  /sk-[A-Za-z0-9]{20,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}|glpat-[0-9A-Za-z_-]{20,}|hf_[0-9A-Za-z]{34,}|npm_[0-9A-Za-z]{36,}|gh[pousr]_[0-9A-Za-z]{36,}|-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/;
 const agent = JSON.parse(await readFile(join(root, 'dist/manifest.json'), 'utf8'));
 check(agent.manifest_version === 3, 'agent manifest MV3');
 check(agent.version === pkg.version, `agent manifest version bumped (${agent.version})`);
@@ -27,6 +30,33 @@ check(JSON.stringify(agent.name).includes('MSG') || agent.name.includes('LumaTra
 console.log('agent permissions:', (agent.permissions ?? []).join(','));
 console.log('agent optional:', (agent.optional_permissions ?? []).join(','));
 console.log('agent host_permissions:', (agent.host_permissions ?? []).join(','));
+// Exact permission sets (.30.9): logging proved nothing.
+{
+  const sorted = list => JSON.stringify([...(list ?? [])].sort());
+  check(
+    sorted(agent.permissions) ===
+      sorted([
+        'debugger',
+        'tabs',
+        'sidePanel',
+        'storage',
+        'webNavigation',
+        'unlimitedStorage',
+        'alarms',
+        'offscreen',
+        'contextMenus',
+        'scripting',
+      ]),
+    'agent permissions exactly the required set',
+  );
+  check(
+    sorted(agent.optional_permissions) ===
+      sorted(['tabGroups', 'notifications', 'downloads', 'downloads.open', 'identity']),
+    'agent optional permissions exactly the optional set',
+  );
+  check(sorted(agent.host_permissions) === sorted(['<all_urls>']), 'agent host_permissions exactly <all_urls>');
+  check(!agent.optional_host_permissions?.length, 'agent no optional host permissions');
+}
 
 const reader = JSON.parse(await readFile(join(root, 'dist-reader/manifest.json'), 'utf8'));
 check(
@@ -46,7 +76,7 @@ for (const dir of ['dist', 'dist-reader']) {
       !/posthog|VITE_POSTHOG|phc_[A-Za-z0-9]/.test(text),
       `${dir}: no analytics endpoint/key in ${f.split('/').pop()}`,
     );
-    check(!/sk-[A-Za-z0-9]{20,}/.test(text), `${dir}: no bundled API key pattern in ${f.split('/').pop()}`);
+    check(!SECRET_RE.test(text), `${dir}: no bundled secret pattern in ${f.split('/').pop()}`);
   }
 }
 for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip', 'release/lumatrail-source.zip']) {
@@ -58,6 +88,7 @@ for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip'
     )
       .trim()
       .split('\n');
+    check(new Set(list).size === list.length, `${zip}: no duplicate zip entries (${list.length})`);
     if (!zip.includes('source'))
       check(list.includes('manifest.json'), `${zip}: manifest.json at root (${list.length} entries)`);
     else
@@ -83,11 +114,113 @@ for (const zip of ['release/lumatrail-agent.zip', 'release/lumatrail-reader.zip'
     throw e;
   }
 }
+// Exact release/ bytes (.31 P1-04): the packet is these three zips
+// under these names plus SHA256SUMS — no versioned/renamed extras,
+// no raw dist zip, and the manifests/secrets checked INSIDE the zips
+// (not only in dist/, which is how a raw-dist packet passed review).
+{
+  const entries = (await readdir(join(root, 'release'))).sort();
+  check(
+    JSON.stringify(entries) ===
+      JSON.stringify(['SHA256SUMS', 'lumatrail-agent.zip', 'lumatrail-reader.zip', 'lumatrail-source.zip']),
+    `release/ contains exactly the packet files (${entries.join(', ')})`,
+  );
+  const sums = new Map(
+    (await readFile(join(root, 'release/SHA256SUMS'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => {
+        const [hash, name] = line.trim().split(/\s+/);
+        return [name, hash];
+      }),
+  );
+  for (const f of ['lumatrail-agent.zip', 'lumatrail-reader.zip', 'lumatrail-source.zip']) {
+    const hash = createHash('sha256')
+      .update(await readFile(join(root, 'release', f)))
+      .digest('hex');
+    check(sums.get(f) === hash, `release/SHA256SUMS matches exact bytes of ${f}`);
+  }
+  const rawZips = await readdir(join(root, 'dist-zip')).catch(() => []);
+  check(
+    !rawZips.some(f => f.endsWith('.zip')),
+    `no raw dist zip in dist-zip/ to mistake for the packet (${rawZips.join(', ') || 'empty'})`,
+  );
+  for (const [zip, want] of [
+    ['release/lumatrail-agent.zip', agent],
+    ['release/lumatrail-reader.zip', reader],
+  ]) {
+    const manifest = JSON.parse(
+      execFileSync(
+        'python3',
+        [
+          '-c',
+          'import zipfile,sys; print(zipfile.ZipFile(sys.argv[1]).read("manifest.json").decode())',
+          join(root, zip),
+        ],
+        { encoding: 'utf8' },
+      ),
+    );
+    check(manifest.version === pkg.version, `${zip}: manifest inside zip is version ${pkg.version}`);
+    check(
+      JSON.stringify([...(manifest.permissions ?? [])].sort()) === JSON.stringify([...(want.permissions ?? [])].sort()),
+      `${zip}: manifest inside zip permissions match the built tree`,
+    );
+    const texts = execFileSync(
+      'python3',
+      [
+        '-c',
+        [
+          'import zipfile,sys,re',
+          'z=zipfile.ZipFile(sys.argv[1])',
+          'for n in z.namelist():',
+          '    if re.search(r"\\.(js|html|json)$", n):',
+          '        print(n + "\\t" + z.read(n).decode("utf-8","ignore").replace("\\n","\\x01"))',
+        ].join('\n'),
+        join(root, zip),
+      ],
+      { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
+    );
+    let scanned = 0;
+    for (const line of texts.split('\n')) {
+      if (!line.includes('\t')) continue;
+      scanned += 1;
+      const [name, ...rest] = line.split('\t');
+      check(!SECRET_RE.test(rest.join('\t')), `${zip}: no bundled secret pattern in ${name}`);
+      check(!/posthog|VITE_POSTHOG|phc_[A-Za-z0-9]/.test(rest.join('\t')), `${zip}: no analytics in ${name}`);
+    }
+    check(scanned > 5, `${zip}: in-zip secret scan covered ${scanned} files`);
+  }
+}
 // .29 SBOM/notices: inventory matches package.json, MIT/ISC texts present,
 // no AGPL-licensed dependency, Nanobrowser Apache provenance stated.
 const sbom = JSON.parse(await readFile(join(root, 'sbom.json'), 'utf8'));
 const notices = await readFile(join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
 check(sbom.version === pkg.version, `sbom version matches package (${sbom.version})`);
+// Build identity (.30.4 P1-08): version/build ID derived once; every
+// surface must agree, and no stale build identifier may ship.
+{
+  const buildIdSrc = await readFile(join(root, 'src/lumatrail/build-id.ts'), 'utf8');
+  const buildVersion = /BUILD_VERSION = '([^']+)'/.exec(buildIdSrc)?.[1];
+  const buildBase = /BUILD_BASE_COMMIT = '([^']+)'/.exec(buildIdSrc)?.[1];
+  check(buildVersion === pkg.version, `build-id version matches package (${buildVersion})`);
+  const suffix = pkg.version.split('.').slice(1).join('.');
+  const buildId = /BUILD_ID = '([^']+)'/.exec(buildIdSrc)?.[1] ?? '';
+  check(buildId.endsWith(`-${buildBase}.${suffix}`), `build id names base commit + version (${buildId})`);
+  check(buildIdSrc.includes('BUILD_ID'), 'build-id exports BUILD_ID');
+  const serverPkg = JSON.parse(await readFile(join(root, 'server/package.json'), 'utf8'));
+  check(serverPkg.version === pkg.version, `server version matches package (${serverPkg.version})`);
+  const readerSrc = JSON.parse(await readFile(join(root, 'reader/manifest.json'), 'utf8'));
+  check(readerSrc.version === pkg.version, `reader source manifest version matches package (${readerSrc.version})`);
+  let foundBuildId = false;
+  for (const f of await walk(join(root, 'dist'))) {
+    if (!/\.(js|html|json)$/.test(f)) continue;
+    const text = await readFile(f, 'utf8');
+    if (text.includes(buildId)) foundBuildId = true;
+    for (const m of text.matchAll(/lumatrail-(?:merged-)?\d{8}-[0-9a-f]+\.30\.\d+\b/g))
+      check(m[0] === buildId, `dist: no stale build id (${m[0]}) in ${f.split('/').pop()}`);
+  }
+  check(foundBuildId, `dist contains current build id (${buildId})`);
+}
 check(
   JSON.stringify(sbom.directRuntime.map(d => d.name).sort()) === JSON.stringify(Object.keys(pkg.dependencies).sort()),
   `sbom direct runtime inventory == package.json dependencies (${sbom.directRuntime.length})`,
@@ -119,6 +252,36 @@ for (const icon of pwa.icons ?? []) {
   }
 }
 
+// Referenced icons exist (.30.9): every manifest/action icon path
+// resolves inside its dist tree.
+for (const [dir, manifest] of [
+  ['dist', agent],
+  ['dist-reader', reader],
+]) {
+  const iconPaths = new Set([
+    ...Object.values(manifest.icons ?? {}),
+    ...(typeof manifest.action?.default_icon === 'string'
+      ? [manifest.action.default_icon]
+      : Object.values(manifest.action?.default_icon ?? {})),
+  ]);
+  check(iconPaths.size > 0, `${dir}: manifest references icons (${iconPaths.size})`);
+  for (const iconPath of iconPaths) {
+    const file = await readFile(join(root, dir, iconPath)).catch(() => null);
+    check(!!file && file.length > 0, `${dir}: referenced icon ${iconPath} exists`);
+  }
+}
+// INSTALL version (.30.9): the upgrade heading names this version.
+{
+  const install = await readFile(join(root, 'docs/INSTALL.md'), 'utf8');
+  check(install.includes(pkg.version), `docs/INSTALL.md names current version (${pkg.version})`);
+  for (const m of install.matchAll(/Upgrading to (\d+\.\d+\.\d+)/g))
+    check(m[1] === pkg.version, `docs/INSTALL.md upgrading heading is current (${m[1]})`);
+}
+// Testpanel policy (.30.9): dist may carry the developer test panel
+// for journeys; the packaged agent zip must not (asserted above and
+// by the fresh-tree strip below).
+console.log('ok - dist testpanel, if present, is stripped from the packaged agent zip (asserted)');
+
 // Stale-zip guard (.30.2 eval): existence + entry names proved nothing
 // about freshness — a zip packaged before the last build passed. Every
 // entry must byte-match the tree it claims to package, and no entry
@@ -148,6 +311,7 @@ async function checkZipFresh(zip, expected) {
     .split('\n')
     .filter(Boolean);
   const inZip = new Map(listing.map(line => [line.slice(65), line.slice(0, 64)]));
+  check(inZip.size === listing.length, `${zip}: no duplicate entries in fresh check (${listing.length})`);
   check(inZip.size === expected.size, `${zip}: entry count matches packaged tree (${inZip.size}/${expected.size})`);
   for (const [rel, abs] of expected) {
     const want = createHash('sha256')
@@ -198,6 +362,35 @@ await checkZipFresh('release/lumatrail-reader.zip', await expectedTree('dist-rea
     ),
   );
   check(sourcePkg.version === pkg.version, `source zip package version matches (${sourcePkg.version})`);
+  // Secret scan of the source zip (.30.9), modern key formats.
+  // Test/fixture files carry synthetic canaries by design and are
+  // excluded; everything else must be clean.
+  const sourceTexts = execFileSync(
+    'python3',
+    [
+      '-c',
+      [
+        'import zipfile,sys,re',
+        'z=zipfile.ZipFile(sys.argv[1])',
+        'skip=re.compile(r"(^|/)(__tests__|tests?|fixtures?|checks|scenarios)(/|$)|\\.test\\.|testpanel")',
+        'for n in z.namelist():',
+        '    if skip.search(n): continue',
+        '    if not re.search(r"\\.(ts|tsx|js|mjs|json|md|yml|yaml|toml|html|css)$", n): continue',
+        '    try: print(n + "\\t" + z.read(n).decode("utf-8", "ignore").replace("\\n", "\\x01"))',
+        '    except Exception: pass',
+      ].join('\n'),
+      join(root, 'release/lumatrail-source.zip'),
+    ],
+    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
+  );
+  let scanned = 0;
+  for (const line of sourceTexts.split('\n')) {
+    if (!line.includes('\t')) continue;
+    scanned += 1;
+    const [name, ...rest] = line.split('\t');
+    check(!SECRET_RE.test(rest.join('\t')), `source zip: no secret pattern in ${name}`);
+  }
+  check(scanned > 100, `source zip: secret scan covered ${scanned} files`);
 }
 
 console.log('verify-release: all checks passed');

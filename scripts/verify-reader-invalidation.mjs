@@ -1,6 +1,10 @@
 // Installed standalone reader (dist-reader) session invalidation in real
 // Chrome for Testing (B10): read + answer on page A, then tab-switch,
-// navigation and End must each drop/refuse the answer.
+// navigation and End must each drop/refuse the answer and clear the
+// typed question (.30.10). Summarize/copy/save must also re-check the
+// live session nonce like ask: with the stored session removed but no
+// invalidation message delivered, each must drop page A instead of
+// summarizing, copying or saving it.
 //
 // Staging disclosure (headless): the toolbar action is triggered for real
 // (puppeteer triggerExtensionAction, the real activeTab grant + session
@@ -122,6 +126,7 @@ try {
       status: document.querySelector('#status')?.textContent ?? '',
       answer: document.querySelector('#answer')?.textContent ?? '',
       answerHidden: document.querySelector('#answer-wrap')?.hidden ?? true,
+      question: document.querySelector('#question')?.value ?? '',
     })`);
   const waitPanel = async (pred, what) => {
     for (let i = 0; i < 40; i++) {
@@ -173,8 +178,11 @@ try {
   await sleep(800);
   let state = await askAgain();
   check(
-    'tab switch drops the answer',
-    state.answerHidden && state.answer === '' && /Session ended|Nothing read/.test(state.status),
+    'tab switch drops the answer and clears the question',
+    state.answerHidden &&
+      state.answer === '' &&
+      state.question === '' &&
+      /Session ended|Nothing read/.test(state.status),
     state.status,
   );
   check('tab switch clears stored session', !/lumatrailReaderSession/.test(await sessionStored()));
@@ -208,11 +216,39 @@ try {
   console.log('screenshot:', shotPath);
   state = await askAgain();
   check(
-    'End drops the answer',
-    state.answerHidden && state.answer === '' && /Session ended|Nothing read/.test(state.status),
+    'End drops the answer and clears the question',
+    state.answerHidden &&
+      state.answer === '' &&
+      state.question === '' &&
+      /Session ended|Nothing read/.test(state.status),
     state.status,
   );
   check('End clears stored session', !/lumatrailReaderSession/.test(await sessionStored()));
+
+  // 4-6. Missed-invalidation recheck (.30.10): remove the stored
+  // session directly, so no 'lumatrail-reader-invalidated' message
+  // reaches the panel and it still holds A's snapshot, answer and
+  // question. Summarize, copy and save must each re-check the live
+  // session nonce (like ask) and drop A instead of acting on it.
+  const dropStoredSessionOnly = async () => {
+    await swEval(`chrome.storage.session.remove('lumatrailReaderSession')`);
+    const held = await panelState();
+    if (held.answerHidden || held.question === '')
+      throw new Error(`panel did not hold A before recheck: ${JSON.stringify(held)}`);
+  };
+  for (const [label, selector] of [
+    ['summarize', '#summarize'],
+    ['copy', '#copy'],
+    ['save', '#save'],
+  ]) {
+    await page.goto(pageA, { waitUntil: 'load' });
+    await regrant();
+    await readAndAsk();
+    await dropStoredSessionOnly();
+    await panelEval(`document.querySelector('${selector}').click()`);
+    state = await waitPanel(s => s.answerHidden && s.answer === '' && s.question === '', `${label} recheck drops A`);
+    check(`${label} rechecks the session nonce and drops A`, /Session ended/.test(state.status), state.status);
+  }
 } finally {
   await browser.close().catch(() => undefined);
   server.close();

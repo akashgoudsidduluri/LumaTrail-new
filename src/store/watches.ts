@@ -29,15 +29,15 @@
 import { sanitizeWatchNotices, sanitizeWatches, WATCH_MAX_COUNT, WATCH_NOTICE_CAP } from '@src/lumatrail/watch';
 import type { WatchNotice, WatchRecipe } from '@src/lumatrail/watch';
 
-import { currentIdentityEpoch, StaleOperationError } from './generation';
+import { assertWipeEpoch, currentIdentityEpoch, currentWipeEpoch, StaleOperationError } from './generation';
 import {
+  currentPrincipal,
+  ensurePrincipal,
   isLegacyEmailWorkspace,
-  isPrincipal,
   legacyWorkspaceFromRawConfig,
-  localPrincipal,
-  localPrincipalId,
   planFingerprint,
   principalFromRawConfig,
+  SEALED_LEGACY_MESSAGE,
 } from './principal';
 import { withStorageLock } from './storage-lock';
 
@@ -60,28 +60,52 @@ export function resolveWatchWorkspace(rawConfig: unknown): string {
   return principalFromRawConfig(rawConfig) ?? LOCAL_ONLY_WATCH_WORKSPACE;
 }
 
-/** Current workspace: token-bound principal, else the local principal. */
+/**
+ * Current workspace: token-bound principal, else the stored local
+ * principal, else 'local-only'. Reads never mint (.30.11): listing
+ * watches after Delete everything must not recreate the local
+ * principal the wipe just removed.
+ */
 export async function currentWatchWorkspace(): Promise<string> {
-  const got = await chrome.storage.local.get(SYNC_CONFIG_KEY);
-  const principal = principalFromRawConfig(got[SYNC_CONFIG_KEY]);
-  return principal ?? localPrincipal(await localPrincipalId());
+  return currentPrincipal();
+}
+
+/** Workspace for creating a watch: ensures an exact local partition. */
+export async function ensureWatchWorkspace(): Promise<string> {
+  return ensurePrincipal();
 }
 
 export function watchKeyForWorkspace(workspace: string): string {
-  return !workspace || workspace === LOCAL_ONLY_WATCH_WORKSPACE || workspace.startsWith('local:')
+  // Exact local partition (.30.8 P0-18): local:<id> is its own
+  // principal, never collapsed with another local id. Only the legacy
+  // local-only label keeps the pre-.30.2 key.
+  return !workspace || workspace === LOCAL_ONLY_WATCH_WORKSPACE
     ? WATCHES_KEY
     : `${WATCHES_PREFIX}${encodeURIComponent(workspace)}`;
 }
 
 export function watchNoticesKeyForWorkspace(workspace: string): string {
-  return !workspace || workspace === LOCAL_ONLY_WATCH_WORKSPACE || workspace.startsWith('local:')
+  return !workspace || workspace === LOCAL_ONLY_WATCH_WORKSPACE
     ? WATCH_NOTICES_KEY
     : `${WATCH_NOTICES_PREFIX}${encodeURIComponent(workspace)}`;
 }
 
-/** Remove one principal's watches + notices (account deletion, .30.2). */
+/** Remove one principal's watches + notices (account deletion, .30.2).
+ *  An exact local erase also removes the legacy keys (.30.9), under
+ *  the claim lock, so erased watches/notices cannot resurrect. */
 export async function eraseWatchWorkspace(workspace: string): Promise<void> {
-  await chrome.storage.local.remove([watchKeyForWorkspace(workspace), watchNoticesKeyForWorkspace(workspace)]);
+  if (workspace.startsWith('local:')) {
+    await withStorageLock('legacy-claim', async () => {
+      await chrome.storage.local.remove([
+        watchKeyForWorkspace(workspace),
+        watchNoticesKeyForWorkspace(workspace),
+        WATCHES_KEY,
+        WATCH_NOTICES_KEY,
+      ]);
+    });
+  } else {
+    await chrome.storage.local.remove([watchKeyForWorkspace(workspace), watchNoticesKeyForWorkspace(workspace)]);
+  }
 }
 
 const workspaceOf = async (workspace?: string): Promise<string> => workspace ?? currentWatchWorkspace();
@@ -94,6 +118,21 @@ let lastListIdentityEpoch: number | null = null;
 async function readWatches(workspace: string): Promise<WatchRecipe[]> {
   const key = watchKeyForWorkspace(workspace);
   const stored = (await chrome.storage.local.get(key))[key];
+  if (stored === undefined && workspace.startsWith('local:')) {
+    // Claim-once migration (.30.8), serialized (.30.9): two local
+    // principals racing must not both inherit the legacy watches.
+    return withStorageLock('legacy-claim', async () => {
+      const fresh = (await chrome.storage.local.get(key))[key];
+      if (fresh !== undefined) return sanitizeWatches(fresh);
+      const legacy = (await chrome.storage.local.get(WATCHES_KEY))[WATCHES_KEY];
+      if (legacy !== undefined) {
+        await chrome.storage.local.set({ [key]: legacy });
+        await chrome.storage.local.remove(WATCHES_KEY);
+        return sanitizeWatches(legacy);
+      }
+      return sanitizeWatches(undefined);
+    });
+  }
   return sanitizeWatches(stored);
 }
 
@@ -117,7 +156,11 @@ async function otherWorkspaceWatchIds(workspace: string): Promise<Set<string>> {
   return ids;
 }
 
-export async function writeWatches(watches: readonly WatchRecipe[], workspace?: string): Promise<void> {
+export async function writeWatches(
+  watches: readonly WatchRecipe[],
+  workspace?: string,
+  epoch: number = currentWipeEpoch(),
+): Promise<void> {
   const ws = await workspaceOf(workspace);
   if (workspace === undefined && lastListIdentityEpoch !== null && lastListIdentityEpoch !== currentIdentityEpoch())
     throw new StaleOperationError(
@@ -132,16 +175,18 @@ export async function writeWatches(watches: readonly WatchRecipe[], workspace?: 
         'Watch change: these watches belong to a different account/workspace — aborted; nothing was written under the current account.',
       );
   }
+  assertWipeEpoch(epoch, 'Watch write');
   await chrome.storage.local.set({
     [watchKeyForWorkspace(ws)]: watches.slice(0, WATCH_MAX_COUNT).map(w => ({ ...w })),
   });
 }
 
 export async function upsertWatch(watch: WatchRecipe, workspace?: string): Promise<WatchRecipe[]> {
-  return withStorageLock('watches', () => upsertWatchLocked(watch, workspace));
+  const epoch = currentWipeEpoch();
+  return withStorageLock('watches', () => upsertWatchLocked(watch, workspace, epoch));
 }
 
-async function upsertWatchLocked(watch: WatchRecipe, workspace?: string): Promise<WatchRecipe[]> {
+async function upsertWatchLocked(watch: WatchRecipe, workspace?: string, epoch?: number): Promise<WatchRecipe[]> {
   const ws = await workspaceOf(workspace);
   const current = await readWatches(ws);
   const watches = current.filter(w => w.id !== watch.id);
@@ -150,18 +195,19 @@ async function upsertWatchLocked(watch: WatchRecipe, workspace?: string): Promis
   if (watches.length >= WATCH_MAX_COUNT) return current;
   watches.push(watch);
   // writeWatches refuses an ID owned by another workspace's partition.
-  await writeWatches(watches, ws);
+  await writeWatches(watches, ws, epoch);
   return watches;
 }
 
 export async function eraseWatch(id: string, workspace?: string): Promise<WatchRecipe[]> {
-  return withStorageLock('watches', () => eraseWatchLocked(id, workspace));
+  const epoch = currentWipeEpoch();
+  return withStorageLock('watches', () => eraseWatchLocked(id, workspace, epoch));
 }
 
-async function eraseWatchLocked(id: string, workspace?: string): Promise<WatchRecipe[]> {
+async function eraseWatchLocked(id: string, workspace?: string, epoch?: number): Promise<WatchRecipe[]> {
   const ws = await workspaceOf(workspace);
   const kept = (await readWatches(ws)).filter(w => w.id !== id);
-  await writeWatches(kept, ws);
+  await writeWatches(kept, ws, epoch);
   return kept;
 }
 
@@ -181,6 +227,19 @@ export async function eraseAllWatches(): Promise<void> {
 async function readWatchNotices(workspace: string): Promise<WatchNotice[]> {
   const key = watchNoticesKeyForWorkspace(workspace);
   const stored = (await chrome.storage.local.get(key))[key];
+  if (stored === undefined && workspace.startsWith('local:')) {
+    return withStorageLock('legacy-claim', async () => {
+      const fresh = (await chrome.storage.local.get(key))[key];
+      if (fresh !== undefined) return sanitizeWatchNotices(fresh);
+      const legacy = (await chrome.storage.local.get(WATCH_NOTICES_KEY))[WATCH_NOTICES_KEY];
+      if (legacy !== undefined) {
+        await chrome.storage.local.set({ [key]: legacy });
+        await chrome.storage.local.remove(WATCH_NOTICES_KEY);
+        return sanitizeWatchNotices(legacy);
+      }
+      return sanitizeWatchNotices(undefined);
+    });
+  }
   return sanitizeWatchNotices(stored);
 }
 
@@ -189,9 +248,16 @@ export async function listWatchNotices(workspace?: string): Promise<WatchNotice[
 }
 
 export async function writeWatchNotices(notices: readonly WatchNotice[], workspace?: string): Promise<void> {
+  const epoch = currentWipeEpoch();
   const ws = await workspaceOf(workspace);
+  // Foreign/unknown guard (.30.9): only notices for watches that
+  // exist in this workspace are stored — a notice naming another
+  // principal's watch (or no watch at all) never lands here.
+  const ownIds = new Set((await readWatches(ws)).map(w => w.id));
+  const kept = notices.filter(n => ownIds.has(n.watchId));
+  assertWipeEpoch(epoch, 'Watch notice write');
   await chrome.storage.local.set({
-    [watchNoticesKeyForWorkspace(ws)]: notices.slice(-WATCH_NOTICE_CAP).map(n => ({ ...n })),
+    [watchNoticesKeyForWorkspace(ws)]: kept.slice(-WATCH_NOTICE_CAP).map(n => ({ ...n })),
   });
 }
 
@@ -207,7 +273,8 @@ async function addWatchNoticesLocked(notices: readonly WatchNotice[], workspace?
   // shown to or stored under B.
   const [own, otherIds] = await Promise.all([readWatches(ws), otherWorkspaceWatchIds(ws)]);
   const ownIds = new Set(own.map(w => w.id));
-  const accepted = notices.filter(n => ownIds.has(n.watchId) || !otherIds.has(n.watchId));
+  void otherIds;
+  const accepted = notices.filter(n => ownIds.has(n.watchId));
   if (!accepted.length) return readWatchNotices(ws);
   const existing = await readWatchNotices(ws);
   const seen = new Set(existing.map(n => n.id));
@@ -228,9 +295,17 @@ async function markWatchNoticesReadLocked(ids?: readonly string[], workspace?: s
   return notices;
 }
 
-/** Clear the current workspace's notices only (other accounts keep theirs). */
+/** Clear the current workspace's notices only (other accounts keep
+ *  theirs). An exact local clear also removes legacy notices (.30.9). */
 export async function clearWatchNotices(workspace?: string): Promise<void> {
-  await chrome.storage.local.remove(watchNoticesKeyForWorkspace(await workspaceOf(workspace)));
+  const ws = await workspaceOf(workspace);
+  if (ws.startsWith('local:')) {
+    await withStorageLock('legacy-claim', async () => {
+      await chrome.storage.local.remove([watchNoticesKeyForWorkspace(ws), WATCH_NOTICES_KEY]);
+    });
+  } else {
+    await chrome.storage.local.remove(watchNoticesKeyForWorkspace(ws));
+  }
 }
 
 /** Remove one watch's pending notices (deleting a watch erases its alerts). */
@@ -346,14 +421,12 @@ function planLegacyWatches(
   const seenIds = new Set(currentIds);
   let capacity = Math.max(0, WATCH_MAX_COUNT - current.length);
   let duplicates = 0;
-  let totalWatches = 0;
   const toClaim: WatchRecipe[] = [];
   const claimedIds = new Set<string>();
   const watchRemainders = new Map<string, WatchRecipe[]>();
   for (const partition of partitions) {
     const remainder: WatchRecipe[] = [];
     for (const watch of partition.watches) {
-      totalWatches += 1;
       if (seenIds.has(watch.id)) {
         duplicates += 1;
         continue;
@@ -374,14 +447,12 @@ function planLegacyWatches(
   const movableWatchIds = new Set([...currentIds, ...claimedIds]);
   const seenNoticeIds = new Set(currentNotices.map(n => n.id));
   let noticeCapacity = Math.max(0, WATCH_NOTICE_CAP - currentNotices.length);
-  let totalNotices = 0;
   const noticesToClaim: WatchNotice[] = [];
   const remainders: { key: string; value: unknown[] }[] = [];
   const removals: string[] = [];
   for (const partition of partitions) {
     const noticeRemainder: WatchNotice[] = [];
     for (const notice of partition.notices) {
-      totalNotices += 1;
       if (seenNoticeIds.has(notice.id)) continue;
       seenNoticeIds.add(notice.id);
       if (movableWatchIds.has(notice.watchId) && noticeCapacity > 0) {
@@ -403,9 +474,9 @@ function planLegacyWatches(
   }
   return {
     plan: {
-      partitions: partitions.length,
-      watches: totalWatches,
-      notices: totalNotices,
+      partitions: heldPartitions,
+      watches: 0,
+      notices: 0,
       duplicates,
       current: current.length,
       cap: WATCH_MAX_COUNT,
@@ -452,8 +523,8 @@ export async function legacyWatchPreview(workspace?: string): Promise<LegacyWatc
  * partitions — this claim is the one authorized move, under the lock.
  */
 export async function claimLegacyWatches(
-  workspace?: string,
-  expectedFingerprint?: string,
+  _workspace?: string,
+  _expectedFingerprint?: string,
 ): Promise<{
   claimed: number;
   noticesClaimed: number;
@@ -461,77 +532,14 @@ export async function claimLegacyWatches(
   overflow: number;
   planBefore: LegacyWatchPlan;
 }> {
-  return withStorageLock('watches', async () => {
-    const current = await currentWatchWorkspace();
-    const sameLocal = workspace !== undefined && isLocalWs(workspace) && isLocalWs(current);
-    if (workspace !== undefined && workspace !== current && !sameLocal)
-      throw new StaleOperationError(
-        'Watch claim: these watches can only be claimed for the current account/local space — nothing was moved.',
-      );
-    if (!isPrincipal(current))
-      throw new StaleOperationError(
-        'Watch claim: this account has no confirmed identity yet — nothing was moved. Finish signing in, then claim from Settings → Data → Watches.',
-      );
-    const [own, ownNotices, found] = await Promise.all([
-      readWatches(current),
-      readWatchNotices(current),
-      readLegacyWatchPartitions(),
-    ]);
-    const work = planLegacyWatches(own, ownNotices, found.mine, found.held);
-    if (expectedFingerprint && expectedFingerprint !== work.plan.fingerprint)
-      throw new StaleOperationError(
-        'Watch claim: the held-aside watches changed since the preview — nothing was moved. Review the refreshed counts and claim again.',
-      );
-    if (work.toClaim.length)
-      await chrome.storage.local.set({
-        [watchKeyForWorkspace(current)]: [...own, ...work.toClaim].map(w => ({ ...w })),
-      });
-    if (work.noticesToClaim.length)
-      await chrome.storage.local.set({
-        [watchNoticesKeyForWorkspace(current)]: [...ownNotices, ...work.noticesToClaim].map(n => ({ ...n })),
-      });
-    for (const remainder of work.remainders) await chrome.storage.local.set({ [remainder.key]: remainder.value });
-    if (work.removals.length) await chrome.storage.local.remove(work.removals);
-    return {
-      claimed: work.toClaim.length,
-      noticesClaimed: work.noticesToClaim.length,
-      duplicatesSkipped: work.plan.duplicates,
-      overflow: work.plan.overflow,
-      planBefore: work.plan,
-    };
-  });
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }
 
-const isLocalWs = (ws: string): boolean => ws === LOCAL_ONLY_WATCH_WORKSPACE || ws.startsWith('local:');
-
 /** Explicit discard of quarantined email-keyed watch partitions. Never implicit. */
-export async function discardLegacyWatches(expectedFingerprint?: string): Promise<{
+export async function discardLegacyWatches(_expectedFingerprint?: string): Promise<{
   discardedPartitions: number;
   discardedWatches: number;
   discardedNotices: number;
 }> {
-  return withStorageLock('watches', async () => {
-    const found = await readLegacyWatchPartitions();
-    const partitions = found.mine;
-    if (expectedFingerprint) {
-      const current = await currentWatchWorkspace();
-      const plan = planLegacyWatches(
-        await readWatches(current),
-        await readWatchNotices(current),
-        partitions,
-        found.held,
-      ).plan;
-      if (expectedFingerprint !== plan.fingerprint)
-        throw new StaleOperationError(
-          'Watch discard: the held-aside watches changed since the preview — nothing was removed. Review the refreshed counts and discard again.',
-        );
-    }
-    const keys = partitions.flatMap(part => [part.watchKey, part.noticeKey]).filter((k): k is string => k !== null);
-    if (keys.length) await chrome.storage.local.remove(keys);
-    return {
-      discardedPartitions: partitions.length,
-      discardedWatches: partitions.reduce((n, part) => n + part.watches.length, 0),
-      discardedNotices: partitions.reduce((n, part) => n + part.notices.length, 0),
-    };
-  });
+  throw new Error(SEALED_LEGACY_MESSAGE);
 }

@@ -14,13 +14,20 @@ import { DATA_REQUEST } from '@src/ui/protocol';
 import { useStorage } from '@src/ui/hooks';
 import { deleteOldChats, oldChatsFilename, oldChatsMarkdown, oldChatsStorage, readOldChats } from '@src/store/legacy';
 import type { OldChat } from '@src/store/legacy';
+import { DELETE_ACCOUNT_SCOPE_NOTE, LOCAL_DELETE_SCOPE_NOTE, SIGN_OUT_SCOPE_NOTE } from '@src/store/sync';
+import { currentPrincipal, principalStillCurrent } from '@src/store/principal';
 
 const NO_CHATS: OldChat[] = [];
 
 /** Saves the old conversations as one Markdown file, through an anchor's download. */
 async function exportOldChats(): Promise<void> {
+  // Owner captured at click (.30.11): no late download under a
+  // different principal than the one that asked for the export.
+  const owner = await currentPrincipal().catch(() => '');
   const now = Date.now();
-  const url = URL.createObjectURL(new Blob([oldChatsMarkdown(await readOldChats(), now)], { type: 'text/markdown' }));
+  const markdown = oldChatsMarkdown(await readOldChats(), now);
+  if (typeof markdown !== 'string' || !(await principalStillCurrent(owner))) return;
+  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }));
   const a = Object.assign(document.createElement('a'), { href: url, download: oldChatsFilename(now) });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -183,6 +190,18 @@ export function DataSection() {
         title={t('data.everything')}
         description={`${used === null ? '' : `${t('data.usageLine', { used: size(used) })} `}${t('data.conversationsHint')} ${t('data.everythingHint')}`}
         className="flex flex-col gap-2">
+        <ul className="list-disc pl-5 text-sm text-nb-muted">
+          <li>
+            <strong>Delete everything (below):</strong> {LOCAL_DELETE_SCOPE_NOTE}
+          </li>
+          <li>
+            <strong>Sign out</strong> (Sync card above): {SIGN_OUT_SCOPE_NOTE}
+          </li>
+          <li>
+            <strong>Delete sync account</strong> (Sync card above): {DELETE_ACCOUNT_SCOPE_NOTE} Remote backups are that
+            synced ciphertext; an exported backup file is yours to delete wherever you saved it.
+          </li>
+        </ul>
         {deleted ? (
           <Notice tone="ok" onDismiss={() => setDeleted(false)} dismissLabel={t('common.close')}>
             {t('data.deleted')}

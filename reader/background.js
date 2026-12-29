@@ -14,13 +14,20 @@ async function getSession() {
   const stored = await chrome.storage.session.get(SESSION_KEY);
   const session = stored[SESSION_KEY] || null;
   if (session && Date.now() > session.expiresAt) {
-    await chrome.storage.session.remove(SESSION_KEY);
+    // Nonce-conditional removal (.30.9): a newer session started
+    // since this read must not be cleared by the stale observation.
+    const fresh = (await chrome.storage.session.get(SESSION_KEY))[SESSION_KEY] || null;
+    if (fresh && fresh.nonce === session.nonce) await chrome.storage.session.remove(SESSION_KEY);
     return null;
   }
   return session;
 }
 
-async function clearSession(reason) {
+async function clearSession(reason, expectedNonce) {
+  if (expectedNonce !== undefined) {
+    const fresh = (await chrome.storage.session.get(SESSION_KEY))[SESSION_KEY] || null;
+    if (!fresh || fresh.nonce !== expectedNonce) return;
+  }
   await chrome.storage.session.remove(SESSION_KEY);
   // Tell an open side panel to drop its snapshot. It may not be listening;
   // that is fine, it re-checks the session before every answer.
@@ -63,7 +70,7 @@ chrome.action.onClicked.addListener(async tab => {
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   const session = await getSession();
   if (session && session.tabId !== tabId) {
-    await clearSession('tab-switch');
+    await clearSession('tab-switch', session.nonce);
   }
 });
 
@@ -73,14 +80,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!changeInfo.url) return;
   const session = await getSession();
   if (session && session.tabId === tabId && session.url !== changeInfo.url) {
-    await clearSession('navigation');
+    await clearSession('navigation', session.nonce);
   }
 });
 
 chrome.tabs.onRemoved.addListener(async tabId => {
   const session = await getSession();
   if (session && session.tabId === tabId) {
-    await clearSession('tab-closed');
+    await clearSession('tab-closed', session.nonce);
   }
 });
 

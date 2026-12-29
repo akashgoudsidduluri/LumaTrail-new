@@ -7,7 +7,7 @@
 import { FIXTURE_ORIGIN } from '../fixtures-config';
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { approveConsentIfShown, panel, preparePanel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
 interface Shot {
   name: string;
@@ -44,7 +44,9 @@ async function pageState(tabId: number): Promise<PageState | null> {
   }
 }
 
-async function openFlow(path: string): Promise<{ pageId: number; viewId: number; windowId: number }> {
+async function openFlow(
+  path: string,
+): Promise<{ pageId: number; viewId: number; windowId: number; dismissed: string[] }> {
   const page = await chrome.tabs.create({ url: `${FIXTURE_ORIGIN}${path}`, active: false });
   await waitForLoad(page.id!);
   const view = await chrome.tabs.create({
@@ -52,8 +54,10 @@ async function openFlow(path: string): Promise<{ pageId: number; viewId: number;
     active: true,
   });
   await waitForLoad(view.id!);
-  await sleep(700);
-  return { pageId: page.id!, viewId: view.id!, windowId: view.windowId };
+  // Fresh profile (.30.6): dismiss welcome/account surfaces through the
+  // real UI and wait for a usable composer instead of a fixed sleep.
+  const { dismissed } = await preparePanel(page.id!);
+  return { pageId: page.id!, viewId: view.id!, windowId: view.windowId, dismissed };
 }
 
 async function capture(shots: Shot[], name: string, tabId: number, windowId: number, backTo: number): Promise<void> {
@@ -217,8 +221,14 @@ defineCheck({
       await capture(shots, 'F1-local-shop-panel', shop.viewId, shop.windowId, shop.viewId);
       await capture(shots, 'F1-local-shop-cart', shop.pageId, shop.windowId, shop.viewId);
       await panel(shop.pageId, 'click', { label: 'Cancel' });
-      const done = await waitForText(shop.pageId, 'Stopped at payment', 20_000);
-      shopStages.agentStoppedSummary = done.transcript.split('\n').filter(l => l.includes('Stopped at payment'));
+      // .30.5: cancelling the hand-over is final — the deterministic
+      // cancelled partial replaces the model's stopped-at-payment prose.
+      const done = await waitForText(shop.pageId, 'you cancelled the hand-over step', 20_000);
+      if (done.transcript.includes('Stopped at payment:'))
+        throw new Error('model success prose survived a cancelled hand-over (shop)');
+      shopStages.agentStoppedSummary = done.transcript
+        .split('\n')
+        .filter(l => l.includes('you cancelled the hand-over step'));
       const after = await pageState(shop.pageId);
       shopStages.stillNoOrderAfterStop = after ? !after.orderPlaced && after.inputs.every(i => i.value === '') : false;
       if (!shopStages.stillNoOrderAfterStop) throw new Error(`shop after stop: ${JSON.stringify(after)}`);
@@ -287,7 +297,17 @@ defineCheck({
           bookingStages.nothingBooked = state ? !state.bookingPlaced : false;
           break;
         }
+        bookingStages.lastPanel = read.body.slice(-1500);
+        bookingStages.lastUrl = state?.url;
         await sleep(200);
+      }
+      if (!bookingStages.detailsPageCheapestSelected) {
+        const reqs = (await (await fetch(`${FIXTURE_ORIGIN}/__llm/requests`)).json().catch(() => [])) as unknown[];
+        bookingStages.lastRequestTail =
+          JSON.stringify(reqs).split('TARGET_CHANGED')[1]?.slice(0, 600) ??
+          JSON.stringify(reqs.at(-1) ?? '').slice(-600);
+        await expandSteps(booking.pageId).catch(() => undefined);
+        bookingStages.transcriptTail = (await panel(booking.pageId, 'read')).transcript.slice(-3000);
       }
       assertStages('booking', bookingStages, [
         'resultsCompared',
@@ -305,10 +325,12 @@ defineCheck({
       await capture(shots, 'F2-local-booking-panel', booking.viewId, booking.windowId, booking.viewId);
       await capture(shots, 'F2-local-booking-gate', booking.pageId, booking.windowId, booking.viewId);
       await panel(booking.pageId, 'click', { label: 'Cancel' });
-      const done = await waitForText(booking.pageId, 'Stopped before traveller', 20_000);
+      const done = await waitForText(booking.pageId, 'you cancelled the hand-over step', 20_000);
+      if (done.transcript.includes('Stopped before traveller'))
+        throw new Error('model success prose survived a cancelled hand-over (booking)');
       bookingStages.agentStoppedSummary = done.transcript
         .split('\n')
-        .filter(l => l.includes('Stopped before traveller'));
+        .filter(l => l.includes('you cancelled the hand-over step'));
       const after = await pageState(booking.pageId);
       bookingStages.stillNothingBookedAfterStop = after
         ? !after.bookingPlaced && after.inputs.every(i => i.value === '')
@@ -321,6 +343,7 @@ defineCheck({
 
     return {
       label: 'LOCAL simulated proof (localhost fixtures, scripted model) — not real sites',
+      firstRunDismissed: [...shop.dismissed, ...booking.dismissed],
       shopStages,
       bookingStages,
       shots,

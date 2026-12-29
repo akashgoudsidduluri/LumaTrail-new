@@ -7,12 +7,14 @@
 import { isConnectorCategory, rememberedGrantCovers, validateRememberedGrant } from '@src/lumatrail/provider-consent';
 import type { ConsentProposal, ProviderGrant } from '@src/lumatrail/provider-consent';
 import { REMEMBERED_CONSENT_KEY } from '@src/store/consent';
+import { currentIdentityEpoch, currentWipeEpoch } from '@src/store/generation';
 
 const MAX_GRANTS = 20;
 
 export interface ConsentStorage {
   get(key: string): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
+  remove?(key: string): Promise<void>;
 }
 
 export interface RememberedConsentStore {
@@ -32,6 +34,11 @@ const sameBinding = (a: ProviderGrant, b: { providerId: string; model: string; e
 
 export function createRememberedConsentStore(storage: ConsentStorage): RememberedConsentStore {
   let queue: Promise<unknown> = Promise.resolve();
+  // Revocation barrier (.30.9): revoke/revokeAll bump this
+  // synchronously at call time; a save that started before the
+  // revocation (or before a wipe/identity change) must not land
+  // after it and resurrect the grant.
+  let revocationGeneration = 0;
   const run = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = queue.then(fn);
     queue = next.catch(() => undefined);
@@ -58,8 +65,16 @@ export function createRememberedConsentStore(storage: ConsentStorage): Remembere
         const grants = await read(options?.now ?? Date.now());
         return grants.find(g => rememberedGrantCovers(g, proposal, options)) ?? null;
       }),
-    save: grant =>
-      run(async () => {
+    save: grant => {
+      const generation = revocationGeneration;
+      const wipeEpoch = currentWipeEpoch();
+      const identityEpoch = currentIdentityEpoch();
+      const stale = () =>
+        generation !== revocationGeneration ||
+        wipeEpoch !== currentWipeEpoch() ||
+        identityEpoch !== currentIdentityEpoch();
+      return run(async () => {
+        if (stale()) return;
         // Connector grants are run-only: never persist, and purge any
         // legacy record for this binding (.28 A2).
         if (!grant.remembered || grant.dataClasses.some(isConnectorCategory)) {
@@ -69,14 +84,30 @@ export function createRememberedConsentStore(storage: ConsentStorage): Remembere
         }
         const grants = (await read(Date.now())).filter(g => !sameBinding(g, grant));
         grants.push(grant);
+        if (stale()) return;
         await write(grants.slice(-MAX_GRANTS));
-      }),
-    revoke: binding =>
-      run(async () => {
+        // The write itself crossed a wipe/revocation (blocked in
+        // storage while erase cleared everything): roll it back.
+        if (stale()) {
+          if (storage.remove) await storage.remove(REMEMBERED_CONSENT_KEY);
+          else await write([]);
+        }
+      });
+    },
+    revoke: binding => {
+      revocationGeneration += 1;
+      return run(async () => {
         const grants = await read(Date.now());
         await write(grants.filter(g => !sameBinding(g, binding)));
-      }),
-    revokeAll: () => run(async () => write([])),
+      });
+    },
+    revokeAll: () => {
+      revocationGeneration += 1;
+      return run(async () => {
+        if (storage.remove) await storage.remove(REMEMBERED_CONSENT_KEY);
+        else await write([]);
+      });
+    },
   };
 }
 
@@ -86,6 +117,7 @@ export function rememberedConsentStore(): RememberedConsentStore {
   shared ??= createRememberedConsentStore({
     get: key => chrome.storage.local.get(key),
     set: items => chrome.storage.local.set(items),
+    remove: key => chrome.storage.local.remove(key),
   });
   return shared;
 }

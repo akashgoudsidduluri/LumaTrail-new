@@ -13,7 +13,15 @@ import { layer } from '../layer';
 import { approveAll, setResponder } from '../prompts';
 import { defineCheck } from './registry';
 import { assert, evaluate, sleep, waitForLoad } from './helpers';
-import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import {
+  approveConsentIfShown,
+  firstRunSurfaces,
+  panel,
+  preparePanel,
+  scriptReplies,
+  seedFixtureModel,
+  waitForText,
+} from './panel-chat';
 
 const MARKERS = ['lt-email-marker-7f3@example.test', 'lt-username-marker-7f3', '731905'];
 const CONTROL = 'Harmless visible phrase about quarterly picnics';
@@ -34,7 +42,10 @@ async function untilBody(tabId: number, text: string, what: string): Promise<str
     if (body.includes(text)) return body;
     await sleep(150);
   }
-  throw new Error(`${what}: "${text}" not in panel body:\n${(await panel(tabId, 'read')).body}`);
+  const body = (await panel(tabId, 'read')).body;
+  throw new Error(
+    `${what}: "${text}" not in panel body (visible surfaces: ${firstRunSurfaces(body).join(', ') || 'none'}):\n${body}`,
+  );
 }
 
 defineCheck({
@@ -96,8 +107,8 @@ defineCheck({
       });
       tabs.push(view.id!);
       await waitForLoad(view.id!);
-      await sleep(600);
       const id = page.id!;
+      report.firstRunDismissed = (await preparePanel(id)).dismissed;
       const requestsBefore = (await llmRequests()).length;
       await scriptReplies([
         {
@@ -145,7 +156,7 @@ defineCheck({
       // ---- Other-origin navigation during takeover: first Done warns, second resumes; stale ref refused ----
       await chrome.tabs.update(id, { url: `${FIXTURE_HTTPS_ORIGIN}/lumatrail-signin.html` });
       await waitForLoad(id);
-      await sleep(400);
+      await preparePanel(id);
       await scriptReplies([
         {
           toolCalls: [
@@ -163,15 +174,20 @@ defineCheck({
       const warned = await untilBody(id, 'different origin', 'origin-change warning');
       assert(warned.includes('Observation suspended'), 'card closed on first Done after origin change');
       await panel(id, 'click', { label: 'Done' });
-      await waitForText(id, 'Moved and resumed.');
+      // .30.4 P1-07: control returned on another origin with no
+      // signed-in state observed — the honest ending is an
+      // unconfirmed partial, never "Moved and resumed." success.
+      const movedBody = await untilBody(id, 'Incomplete — not a success', 'honest incomplete after origin change');
+      assert(/Unconfirmed sign-in/.test(movedBody), `unconfirmed sign-in not named:\n${movedBody}`);
+      assert(!movedBody.includes('Moved and resumed.'), 'unverified sign-in claimed as resumed');
       const payloadMoved = JSON.stringify(await llmRequests());
       assert(payloadMoved.includes('different origin'), 'origin-change note missing from model payload');
-      report.originChange = { warnedOnce: true, resumedOnSecondDone: true, staleRefAttempted: !!signInRef };
+      report.originChange = { warnedOnce: true, honestIncomplete: true, staleRefAttempted: !!signInRef };
 
       // ---- Cancel path ----
       await chrome.tabs.update(id, { url: `${FIXTURE_HTTPS_ORIGIN}/lumatrail-signin.html` });
       await waitForLoad(id);
-      await sleep(400);
+      await preparePanel(id);
       await scriptReplies([
         {
           toolCalls: [
@@ -183,7 +199,8 @@ defineCheck({
       await panel(id, 'type-send', { text: 'Try once more' });
       await untilBody(id, 'Observation suspended', 'sign-in card (cancel)');
       await panel(id, 'click', { label: 'Cancel' });
-      await waitForText(id, 'Cancelled as asked.');
+      // .30.4 P1-07: deterministic cancelled partial, model prose out.
+      await waitForText(id, 'you cancelled the hand-over step');
       report.cancel = { cancelled: true };
 
       // ---- Simulated worker restart: stored hand-over reopens, Done gives a fresh sanitized observation ----

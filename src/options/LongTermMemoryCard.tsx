@@ -2,6 +2,12 @@
 // Settings → Memory → long-term facts (Stage 4): view, add your own,
 // edit, erase, export. Agent proposals arrive on a card in the panel and
 // are stored only after approval; sensitive facts are refused.
+import {
+  SEALED_LEGACY_MESSAGE,
+  isLocalInitialization,
+  principalDisplayName,
+  principalStillCurrent,
+} from '@src/store/principal';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Notice } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
@@ -63,7 +69,6 @@ export function LongTermMemoryCard() {
   const [legacyCount, setLegacyCount] = useState(0);
   const [legacyPlan, setLegacyPlan] = useState<LegacyImportPlan | null>(null);
   const [partitionPlan, setPartitionPlan] = useState<LegacyPartitionPlan | null>(null);
-  const [confirmDiscardPartitions, setConfirmDiscardPartitions] = useState(false);
   const bindingRef = useRef<{ generation: string; workspace: string } | null>(null);
   const loadSeq = useRef(0);
 
@@ -76,9 +81,16 @@ export function LongTermMemoryCard() {
     if (reply.generation && reply.workspace) {
       const prev = bindingRef.current;
       if (prev && (prev.generation !== reply.generation || prev.workspace !== reply.workspace)) {
-        setEditing(null);
-        setEditText('');
-        setDraft('');
+        // Same-owner local initialization (.31 P1-08): local-only ->
+        // local:<id> at the same generation keeps the draft; a true
+        // owner/generation change (B, wipe, sign-in) discards it.
+        const sameOwnerInit =
+          prev.generation === reply.generation && isLocalInitialization(prev.workspace, reply.workspace);
+        if (!sameOwnerInit) {
+          setEditing(null);
+          setEditText('');
+          setDraft('');
+        }
       }
       bindingRef.current = { generation: reply.generation, workspace: reply.workspace };
       setBinding(bindingRef.current);
@@ -98,7 +110,6 @@ export function LongTermMemoryCard() {
       setLegacyCount(0);
       setLegacyPlan(null);
       setPartitionPlan(null);
-      setConfirmDiscardPartitions(false);
       bindingRef.current = null;
       setBinding(null);
       if (message) setNotice(message);
@@ -134,8 +145,13 @@ export function LongTermMemoryCard() {
     };
   }, [refresh, invalidate]);
 
-  const run = async (op: string, extra: Record<string, unknown>, okNotice: string) => {
-    const reply = await memoryCommand(op, { ...binding, ...extra });
+  const run = async (
+    op: string,
+    extra: Record<string, unknown>,
+    okNotice: string,
+    bound?: { generation: string; workspace: string } | null,
+  ) => {
+    const reply = await memoryCommand(op, { ...(bound ?? binding), ...extra });
     if (!reply.ok) {
       await invalidate(reply.error ?? 'Memory command failed — nothing was written.');
       return false;
@@ -145,66 +161,57 @@ export function LongTermMemoryCard() {
     return true;
   };
 
-  const importLegacy = async () => {
-    const reply = await memoryCommand('import-legacy', { ...binding });
-    if (!reply.ok) {
-      await invalidate(reply.error ?? 'Import failed — nothing was moved.');
-      return;
-    }
-    applySnapshot(reply);
-    const parts = [`Imported ${reply.imported ?? 0} earlier fact(s) into this workspace.`];
-    if (reply.duplicatesSkipped) parts.push(`${reply.duplicatesSkipped} duplicate(s) skipped.`);
-    if (reply.overflow)
-      parts.push(
-        `${reply.overflow} fact(s) did not fit and stay held aside — erase facts here, then import again to move them. No existing fact was removed.`,
-      );
-    setNotice(parts.join(' '));
-  };
-
-  const claimPartitions = async () => {
-    const reply = await memoryCommand('claim-legacy-partitions', {
-      ...binding,
-      legacyFingerprint: partitionPlan?.fingerprint,
-    });
-    if (!reply.ok) {
-      await invalidate(reply.error ?? 'Claim failed — nothing was moved.');
-      return;
-    }
-    applySnapshot(reply);
-    const parts = [`Claimed ${reply.claimed ?? 0} earlier fact(s) for the current account/local space.`];
-    if (reply.duplicatesSkipped) parts.push(`${reply.duplicatesSkipped} duplicate(s) skipped.`);
-    if (reply.overflow)
-      parts.push(
-        `${reply.overflow} fact(s) did not fit and stay held aside — erase facts here, then claim again. No existing fact was removed.`,
-      );
-    setNotice(parts.join(' '));
-  };
-
-  const discardPartitions = async () => {
-    setConfirmDiscardPartitions(false);
-    const reply = await memoryCommand('discard-legacy-partitions', {
-      ...binding,
-      legacyFingerprint: partitionPlan?.fingerprint,
-    });
-    if (!reply.ok) {
-      await invalidate(reply.error ?? 'Discard failed — nothing was removed.');
-      return;
-    }
-    applySnapshot(reply);
-    setNotice(
-      `Discarded ${reply.discardedFacts ?? 0} held-aside fact(s) from ${reply.discardedPartitions ?? 0} earlier partition(s).`,
-    );
-  };
-
   const addOwn = async () => {
-    if (
-      await run(
-        'add',
-        { text: draft, scope },
-        'Fact stored. It is sent to a model only when the consent card’s memory box is checked.',
-      )
-    )
+    const text = draft;
+    if (!text.trim()) return;
+    // Explicit add intent initializes local ownership BEFORE binding
+    // the write (.31 P1-08): reads stay side-effect-free, but the
+    // first fact must not be bound to the unminted local-only read
+    // workspace and then rejected after minting.
+    const before = bindingRef.current;
+    const prepared = await memoryCommand('prepare-write');
+    if (!prepared.ok || !prepared.generation || !prepared.workspace) {
+      // Same-owner failure keeps the draft for retry; nothing written.
+      setNotice(prepared.error ?? 'Memory is unavailable — nothing was written. Your draft is kept.');
+      return;
+    }
+    const sameOwner =
+      !before ||
+      before.workspace === prepared.workspace ||
+      (before.generation === prepared.generation && isLocalInitialization(before.workspace, prepared.workspace));
+    if (!sameOwner) {
+      // True account change (A->B, sign-in/out, wipe): B starts blank,
+      // the old draft is discarded and never written under B.
       setDraft('');
+      setEditing(null);
+      setEditText('');
+      applySnapshot(prepared);
+      setNotice('The signed-in account changed — your draft was discarded and nothing was written.');
+      return;
+    }
+    applySnapshot(prepared);
+    const bound = { generation: prepared.generation, workspace: prepared.workspace };
+    const reply = await memoryCommand('add', { ...bound, text, scope });
+    if (!reply.ok) {
+      // Retain the draft only if a refresh proves the same owner is
+      // still current; otherwise discard it with the old owner.
+      const refreshed = await memoryCommand('list');
+      const stillSame =
+        refreshed.ok &&
+        refreshed.generation === bound.generation &&
+        (refreshed.workspace === bound.workspace || isLocalInitialization(bound.workspace, refreshed.workspace));
+      if (stillSame) {
+        applySnapshot(refreshed);
+        setDraft(text);
+        setNotice(reply.error ?? 'Memory command failed — nothing was written. Your draft is kept.');
+      } else {
+        await invalidate(reply.error ?? 'Memory command failed — nothing was written.');
+      }
+      return;
+    }
+    applySnapshot(reply);
+    setNotice('Fact stored. It is sent to a model only when the consent card’s memory box is checked.');
+    setDraft('');
   };
 
   const saveEdit = async (fact: MemoryFact) => {
@@ -213,9 +220,30 @@ export function LongTermMemoryCard() {
   };
 
   const exportFacts = async () => {
-    const reply = await memoryCommand('export', { ...binding });
+    // Owner binding captured at click (.30.11): the worker validates
+    // it when the command runs, but a reply landing after an A->B
+    // switch must not download A's facts under B.
+    const captured = bindingRef.current;
+    if (!captured) {
+      await invalidate('Export failed — nothing was downloaded.');
+      return;
+    }
+    const reply = await memoryCommand('export', { ...captured });
     if (!reply.ok || typeof reply.markdown !== 'string') {
       await invalidate(reply.error ?? 'Export failed — nothing was downloaded.');
+      return;
+    }
+    // Reply must be for the captured generation+workspace, the view
+    // must not have been invalidated/switched since, and the owner
+    // must still be current — checked as the last await before click.
+    if (
+      reply.generation !== captured.generation ||
+      reply.workspace !== captured.workspace ||
+      bindingRef.current?.generation !== captured.generation ||
+      bindingRef.current?.workspace !== captured.workspace ||
+      !(await principalStillCurrent(captured.workspace))
+    ) {
+      await invalidate('Export cancelled: the signed-in account changed — nothing was downloaded.');
       return;
     }
     const url = URL.createObjectURL(new Blob([reply.markdown], { type: 'text/markdown' }));
@@ -236,89 +264,12 @@ export function LongTermMemoryCard() {
       ) : null}
       {binding ? (
         <p className="text-sm text-nb-muted">
-          {binding.workspace === 'local-only'
-            ? 'These facts belong to this device only (not signed in). Signing in shows that account’s own facts instead.'
-            : `These facts belong to ${binding.workspace.replace(/^sync:[^|]*\|/, '')}. Other accounts and local-only facts stay separate.`}
+          {`These facts belong to ${principalDisplayName(binding.workspace)}. Other accounts and local-only facts stay separate.`}
         </p>
       ) : null}
-      {legacyCount > 0 ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-nb-border px-3 py-2">
-          <p className="text-sm">
-            {legacyCount} fact{legacyCount === 1 ? '' : 's'} from before account separation{' '}
-            {legacyCount === 1 ? 'is' : 'are'} held aside — not shown to any account, not sent to models and not synced.
-            Import {legacyCount === 1 ? 'it' : 'them'} into the current workspace, or discard{' '}
-            {legacyCount === 1 ? 'it' : 'them'}.
-          </p>
-          {legacyPlan ? (
-            <p className="text-sm text-nb-muted" role="status">
-              This workspace holds {legacyPlan.current} of {legacyPlan.cap} facts. Importing now moves{' '}
-              {legacyPlan.willImport} of {legacyPlan.importable} held-aside fact(s)
-              {legacyPlan.duplicates ? `, skips ${legacyPlan.duplicates} duplicate(s)` : ''}
-              {legacyPlan.overflow
-                ? `, and leaves ${legacyPlan.overflow} held aside because they do not fit — erase facts here, then import again. No existing fact is ever removed to make room.`
-                : '. No existing fact is ever removed to make room.'}
-            </p>
-          ) : null}
-          <div className="flex gap-2">
-            <Button
-              disabled={legacyPlan !== null && legacyPlan.willImport === 0 && legacyPlan.duplicates === 0}
-              onClick={() => void importLegacy()}>
-              {legacyPlan ? `Import ${legacyPlan.willImport} into this workspace` : 'Import into this workspace'}
-            </Button>
-            <Button variant="danger" onClick={() => void run('discard-legacy', {}, 'Earlier facts discarded.')}>
-              Discard
-            </Button>
-          </div>
-          {legacyPlan && legacyPlan.willImport === 0 && legacyPlan.duplicates === 0 ? (
-            <p className="text-sm text-nb-muted">
-              This workspace is full, so nothing can move yet. Erase a fact above first — the held-aside facts stay held
-              aside until then.
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-      {partitionPlan && partitionPlan.partitions > 0 ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-amber-300 px-3 py-2 dark:border-amber-800">
-          <p className="text-sm">
-            {partitionPlan.facts} fact(s) in {partitionPlan.partitions} earlier email-keyed partition(s) are
-            quarantined: no account can see, export or sync them, and they are never assigned automatically. Claim them
-            for the current account/local space only if they are yours, or discard them.
-          </p>
-          <p className="text-sm text-nb-muted" role="status">
-            This workspace holds {partitionPlan.current} of {partitionPlan.cap} facts. Claiming now moves{' '}
-            {partitionPlan.willClaim} fact(s)
-            {partitionPlan.duplicates ? `, skips ${partitionPlan.duplicates} duplicate(s)` : ''}
-            {partitionPlan.overflow
-              ? `, and leaves ${partitionPlan.overflow} held aside because they do not fit — erase facts here, then claim again. No existing fact is ever removed to make room.`
-              : '. No existing fact is ever removed to make room.'}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              disabled={partitionPlan.willClaim === 0 && partitionPlan.duplicates === 0}
-              onClick={() => void claimPartitions()}>
-              Claim {partitionPlan.willClaim} into this workspace
-            </Button>
-            {confirmDiscardPartitions ? (
-              <>
-                <Button variant="danger" onClick={() => void discardPartitions()}>
-                  Confirm discard {partitionPlan.facts} fact(s)
-                </Button>
-                <Button variant="ghost" onClick={() => setConfirmDiscardPartitions(false)}>
-                  Keep
-                </Button>
-              </>
-            ) : (
-              <Button variant="danger" onClick={() => setConfirmDiscardPartitions(true)}>
-                Discard quarantined
-              </Button>
-            )}
-          </div>
-          {partitionPlan.willClaim === 0 && partitionPlan.duplicates === 0 ? (
-            <p className="text-sm text-nb-muted">
-              This workspace is full, so nothing can move yet. Erase a fact first — the quarantined facts stay held
-              aside until then.
-            </p>
-          ) : null}
+      {legacyCount > 0 || (partitionPlan && partitionPlan.partitions > 0) ? (
+        <div className="rounded-lg border border-amber-300 px-3 py-2 text-sm dark:border-amber-800">
+          <p>Sealed earlier facts are held on this device. {SEALED_LEGACY_MESSAGE}</p>
         </div>
       ) : null}
       {facts?.length ? (

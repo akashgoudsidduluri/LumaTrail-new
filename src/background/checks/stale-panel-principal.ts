@@ -7,9 +7,13 @@
 // partitioned (not deleted) for A's return.
 import { defineCheck } from './registry';
 import { sleep, waitForLoad } from './helpers';
-import { openPanelTab, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import { openPanelTab, panel, preparePanel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
 
-const CHAT_MARKER = 'A-PRIVATE-CHAT-MARKER-302';
+// Phrased as a plain question: a bare marker token reads as a requested
+// action to the .30.5 truth contract, which replaced the scripted reply
+// with an unconfirmed-action partial and stopped this journey before the
+// account switch (Codex .30.5 interim, reproduced in autorun).
+const CHAT_MARKER = 'What does A-PRIVATE-CHAT-MARKER-302 mean?';
 const ALERT_MARKER = 'A-PRIVATE-ALERT-MARKER-302';
 const DRAFT_MARKER = 'A-UNSENT-DRAFT-MARKER-302';
 const MEMORY_DRAFT = 'A memory draft that must clear';
@@ -52,7 +56,9 @@ defineCheck({
     try {
       await chrome.storage.local.set({
         'lt.sync.v1': A,
-        'lumatrail-account-card-dismissed': true,
+        // No pre-dismissed account card (.30.6): A is connected, so the
+        // card stays hidden on its own; preparePanel handles it via the
+        // real UI if a fresh profile shows it.
         'lt.notifications.v1': [
           {
             id: 'stale-panel-alert-a',
@@ -68,13 +74,21 @@ defineCheck({
       const tab = await openPanelTab();
       opened.push(tab.id!);
       const id = tab.id!;
+      report.firstRunDismissed = (await preparePanel(id)).dismissed;
       await scriptReplies([{ text: 'A reply visible only to A.' }]);
       await panel(id, 'type-send', { text: CHAT_MARKER });
       await waitForText(id, 'A reply visible only to A.', 15_000);
       // Unsent composer draft typed under A.
       await panel(id, 'fill', { label: 'Ask anything…', text: DRAFT_MARKER });
-      await sleep(300);
-      const before = await panel(id, 'read');
+      let before = await panel(id, 'read');
+      for (let i = 0; i < 40 && before.input !== DRAFT_MARKER; i++) {
+        await sleep(150);
+        before = await panel(id, 'read');
+      }
+      for (let i = 0; i < 40 && !before.body.includes(ALERT_MARKER); i++) {
+        await sleep(150);
+        before = await panel(id, 'read');
+      }
       report.beforeShowsAChat = before.body.includes(CHAT_MARKER);
       report.beforeShowsAAlert = before.body.includes(ALERT_MARKER);
       report.beforeHoldsADraft = before.input === DRAFT_MARKER;
@@ -83,15 +97,43 @@ defineCheck({
       const mem = await chrome.tabs.create({ url: chrome.runtime.getURL('/options.html#memory'), active: false });
       opened.push(mem.id!);
       await waitForLoad(mem.id!);
-      await sleep(800);
+      // Semantic control wait (.30.6): the Memory field itself, not a sleep.
+      let fieldReady = false;
+      for (let i = 0; i < 80 && !fieldReady; i++) {
+        fieldReady = !!(
+          (await options(mem.id!, 'field', { label: 'Add a fact about yourself' }).catch(() => undefined)) as
+            { ok?: boolean } | undefined
+        )?.ok;
+        if (!fieldReady) await sleep(150);
+      }
+      if (!fieldReady)
+        throw new Error('blocked by Settings → Memory: "Add a fact about yourself" field never appeared');
       await options(mem.id!, 'fill', { label: 'Add a fact about yourself', text: MEMORY_DRAFT });
-      await sleep(300);
+      for (let i = 0; i < 40; i++) {
+        const v = (
+          (await options(mem.id!, 'field', { label: 'Add a fact about yourself' })) as unknown as {
+            value?: string;
+          }
+        ).value;
+        if (v === MEMORY_DRAFT) break;
+        await sleep(150);
+      }
       report.beforeHoldsMemoryDraft =
         ((await options(mem.id!, 'field', { label: 'Add a fact about yourself' })) as unknown as { value?: string })
           .value === MEMORY_DRAFT;
 
+      // Exact P0-01 replay (.30.7): expand A's conversation in the
+      // already-open Settings → Memory page and leave it expanded.
+      await options(mem.id!, 'click', { label: 'View' }).catch(() => undefined);
+      let memBefore = (await options(mem.id!, 'read')).body ?? '';
+      for (let i = 0; i < 40 && !memBefore.includes(CHAT_MARKER); i++) {
+        await sleep(150);
+        memBefore = (await options(mem.id!, 'read')).body ?? '';
+      }
+      report.beforeExpandedMemoryShowsA = memBefore.includes(CHAT_MARKER);
+
       // B signs in elsewhere: only the sync config changes. No reload
-      // of the panel or the Memory tab.
+      // of the panel or the Memory tab, and no focus change.
       await chrome.storage.local.set({ 'lt.sync.v1': B });
       let after = await panel(id, 'read');
       for (let i = 0; i < 40 && (after.body.includes(CHAT_MARKER) || after.body.includes(ALERT_MARKER)); i++) {
@@ -103,8 +145,24 @@ defineCheck({
       report.afterHidesAChat = !after.body.includes(CHAT_MARKER) && !after.body.includes('A reply visible only to A.');
       report.afterHidesAAlert = !after.body.includes(ALERT_MARKER);
       report.afterClearsComposerDraft = after.input === '' && !after.body.includes(DRAFT_MARKER);
-      report.afterShowsEmptyChat = after.transcript.trim() === '';
-      const memAfter = (await options(mem.id!, 'read')).body ?? '';
+      // An empty chat renders the quick-start starters inside the
+      // transcript region; semantic empty = no A content and the
+      // starters (or a truly blank transcript) instead (.30.5).
+      report.afterShowsEmptyChat =
+        !after.transcript.includes(CHAT_MARKER) &&
+        !after.transcript.includes('A reply visible only to A.') &&
+        (after.transcript.trim() === '' || after.body.includes('Summarize this page'));
+      let memAfter = (await options(mem.id!, 'read')).body ?? '';
+      for (let i = 0; i < 40 && memAfter.includes(CHAT_MARKER); i++) {
+        await sleep(150);
+        memAfter = (await options(mem.id!, 'read')).body ?? '';
+      }
+      report.afterExpandedMemoryHidesA =
+        !memAfter.includes(CHAT_MARKER) && !memAfter.includes('A reply visible only to A.');
+      // Stays gone without focus/reload (Codex held it >17s).
+      await sleep(2500);
+      const memLater = (await options(mem.id!, 'read')).body ?? '';
+      report.expandedMemoryStaysClear = !memLater.includes(CHAT_MARKER);
       report.afterClearsMemoryDraft =
         !memAfter.includes(MEMORY_DRAFT) &&
         ((await options(mem.id!, 'field', { label: 'Add a fact about yourself' })) as unknown as { value?: string })
@@ -112,8 +170,11 @@ defineCheck({
 
       // History drawer under B must not list A's conversation either.
       await panel(id, 'click', { label: 'History' }).catch(() => undefined);
-      await sleep(600);
-      const historyBody = (await panel(id, 'read')).body;
+      let historyBody = (await panel(id, 'read')).body;
+      for (let i = 0; i < 40 && !historyBody.includes('Recent tasks'); i++) {
+        await sleep(150);
+        historyBody = (await panel(id, 'read')).body;
+      }
       report.historyHidesA = !historyBody.includes(CHAT_MARKER);
 
       // A's alert record is partitioned, not deleted.
@@ -123,7 +184,9 @@ defineCheck({
       }>;
       report.aAlertRecordRetainedPartitioned = stored.some(n => n.message === ALERT_MARKER && n.owner === A_OWNER);
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).catch(() => undefined);
-      const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && v !== true);
+      const failed = Object.entries(report).filter(
+        ([k, v]) => k !== 'image' && k !== 'firstRunDismissed' && v !== true,
+      );
       if (failed.length)
         throw new Error(`stale-panel-principal failed: ${JSON.stringify({ ...report, image: undefined })}`);
       return report;

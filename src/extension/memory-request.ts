@@ -19,7 +19,7 @@ import {
   memoryImportLegacy,
   memorySnapshot,
 } from '@src/store/long-term-memory';
-import { currentPrincipal } from '@src/store/principal';
+import { currentPrincipal, ensurePrincipal } from '@src/store/principal';
 
 export interface MemoryRequestMessage {
   op?: string;
@@ -41,7 +41,14 @@ export async function memoryWorkspace(): Promise<string> {
 }
 
 export async function handleMemoryRequest(message: MemoryRequestMessage): Promise<Record<string, unknown>> {
-  const workspace = await memoryWorkspace();
+  // Reads (list/export) never mint a local principal (.30.11);
+  // mutations ensure an exact local partition before writing.
+  // 'prepare-write' (.31 P1-08) is the explicit add intent: it
+  // initializes local ownership BEFORE the card binds its write, so
+  // the first fact on a clean profile is bound to the exact local
+  // partition instead of the unminted 'local-only' read binding.
+  const workspace =
+    message.op === 'list' || message.op === 'export' ? await memoryWorkspace() : await ensurePrincipal();
   const binding = {
     generation: message.generation,
     workspace: message.workspace,
@@ -49,6 +56,13 @@ export async function handleMemoryRequest(message: MemoryRequestMessage): Promis
   };
   switch (message.op) {
     case 'list':
+      return { ok: true, ...(await memorySnapshot(workspace)) };
+    case 'prepare-write':
+      // Explicit intent only (Add fact click): mint/return the exact
+      // owner + snapshot binding the write must use. The caller must
+      // verify this is the same owner it was showing (or the
+      // local-only -> local:<id> initialization) before writing;
+      // a different account means discard the draft, never rebind.
       return { ok: true, ...(await memorySnapshot(workspace)) };
     case 'add': {
       const check = checkMemoryProposal({

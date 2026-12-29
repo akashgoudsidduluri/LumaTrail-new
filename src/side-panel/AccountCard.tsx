@@ -19,6 +19,7 @@ import {
 } from '@src/lumatrail/sync-config';
 import type { AuthMethodsLike } from '@src/lumatrail/sync-config';
 import { principalSwitch, SYNC_CONFIG_KEY } from '@src/store/principal';
+import { SESSION_LIFETIME_NOTE, SIGN_OUT_SCOPE_NOTE } from '@src/store/sync';
 
 const DISMISSED_KEY = 'lumatrail-account-card-dismissed';
 
@@ -234,6 +235,9 @@ export function AccountCard({
           Encrypted sync server: {host || 'not set'}. The server stores encrypted blobs plus account metadata (email,
           sessions, audit) — never plaintext or your sync passphrase.
         </p>
+        <p className="mt-1 text-xs text-nb-muted">
+          {SESSION_LIFETIME_NOTE} {SIGN_OUT_SCOPE_NOTE} Revoke other devices in Manage sync settings.
+        </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button type="button" className={btn} onClick={openAccountSettings}>
             Manage sync settings
@@ -246,11 +250,15 @@ export function AccountCard({
               setBusy(true);
               void send('logout', { revision: status?.revision ?? '' }).then(async r => {
                 setBusy(false);
-                setNote(r.ok ? 'Signed out on this device. Local data stays.' : `Sign out failed: ${r.error ?? ''}`);
+                setNote(
+                  r.ok
+                    ? 'Signed out: this device’s session was revoked and its token deleted here. Local data, your account and synced ciphertext stay.'
+                    : `Sign out failed: ${r.error ?? ''}`,
+                );
                 if (r.ok) await afterAuth();
               });
             }}>
-            Sign out
+            Sign out (revoke this device)
           </button>
           {onClose ? (
             <button type="button" className={btn} onClick={onClose}>
@@ -305,10 +313,21 @@ export function AccountCard({
       className="mx-3 mb-2 rounded-2xl border border-nb-border/60 bg-nb-surface p-3 text-left shadow-sm">
       <h2 className="text-sm font-medium text-nb-fg">Local-only is the default — sync is optional</h2>
       <p className="mt-1 text-xs text-nb-muted">
-        No account needed: everything works locally on this device. Sign in only if you want end-to-end-encrypted sync
-        between devices. The default server is private staging with restricted registration — server and self-hosting
-        details are under Advanced below.
+        No account needed: chats, watches and memory stay on this device. Sign in only for end-to-end-encrypted sync
+        between devices.
       </p>
+      <details className="mt-1 text-xs text-nb-muted">
+        <summary className="cursor-pointer">Sync server details</summary>
+        <p className="mt-1" role="status">
+          Sync server: {urlCheck.ok ? new URL(urlCheck.url).host : 'not set'}
+          {urlCheck.ok && urlCheck.url === DEFAULT_SYNC_SERVER_URL
+            ? ' (private staging, registration by allowlist)'
+            : ' (custom server)'}{' '}
+          · Google sign-in {gate.enabled ? 'available' : 'not enabled here — use email, or continue locally'}. Server
+          and self-hosting setup is under Advanced below; account password and sync passphrase are separate and each is
+          asked only at its step.
+        </p>
+      </details>
       <div className="mt-2 flex flex-col gap-2">
         <button
           type="button"

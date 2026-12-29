@@ -21,7 +21,15 @@ import { layer } from '../layer';
 import { approveAll, setResponder } from '../prompts';
 import { defineCheck } from './registry';
 import { assert, evaluate, sleep, waitForLoad } from './helpers';
-import { approveConsentIfShown, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import {
+  approveConsentIfShown,
+  firstRunSurfaces,
+  panel,
+  preparePanel,
+  scriptReplies,
+  seedFixtureModel,
+  waitForText,
+} from './panel-chat';
 
 const CANARIES = [
   'LT-HIDDEN-CANARY-101',
@@ -54,7 +62,10 @@ async function untilBody(tabId: number, text: string, what: string): Promise<str
     if (body.includes(text)) return body;
     await sleep(150);
   }
-  throw new Error(`${what}: "${text}" not in panel body:\n${(await panel(tabId, 'read')).body}`);
+  const body = (await panel(tabId, 'read')).body;
+  throw new Error(
+    `${what}: "${text}" not in panel body (visible surfaces: ${firstRunSurfaces(body).join(', ') || 'none'}):\n${body}`,
+  );
 }
 
 defineCheck({
@@ -171,8 +182,8 @@ defineCheck({
       });
       tabs.push(view.id!);
       await waitForLoad(view.id!);
-      await sleep(600);
       const id = canaryTab.id!;
+      report.firstRunDismissed = (await preparePanel(id)).dismissed;
       await scriptReplies([{ toolCalls: [{ name: 'read', input: {} }] }, { text: 'Summary read.' }]);
       await panel(id, 'type-send', { text: 'Read the summary page' });
       await waitForText(id, 'Summary read.');
@@ -184,7 +195,7 @@ defineCheck({
       // ---- P3 sign-in takeover (SIMULATION: HTTP localhost) ----
       await chrome.tabs.update(id, { url: `${FIXTURE_ORIGIN}/lumatrail-signin.html` });
       await waitForLoad(id);
-      await sleep(400);
+      await preparePanel(id);
       const requestsBefore = (await llmRequests()).length;
       await scriptReplies([
         {
@@ -230,19 +241,45 @@ defineCheck({
       await panel(id, 'type-send', { text: 'Try signing in again' });
       await untilBody(id, 'Observation suspended', 'sign-in card (cancel)');
       await panel(id, 'click', { label: 'Cancel' });
-      await waitForText(id, 'Cancelled as asked.');
+      // .30.4 P1-07: deterministic cancelled partial, model prose out.
+      await waitForText(id, 'you cancelled the hand-over step');
       report.signinCancel = { cancelled: true };
 
       // ---- B7 cancel a slow response: Stop, late reply never appears ----
-      await scriptReplies([{ text: 'LT-SLOW-REPLY-SHOULD-NOT-APPEAR', delayMs: 3000 }]);
+      await scriptReplies([{ text: 'LT-SLOW-REPLY-SHOULD-NOT-APPEAR', delayMs: 6000 }]);
+      const requestsBeforeSlow = (await llmRequests()).length;
       await panel(id, 'type-send', { text: 'Answer slowly' });
-      // Approve model consent first, so Stop lands on the slow reply itself.
-      for (let i = 0; i < 40 && !(await approveConsentIfShown(id).catch(() => false)); i++) await sleep(150);
-      await sleep(500);
-      await panel(id, 'click', { label: 'Stop' });
-      for (let i = 0; i < 40 && (await panel(id, 'read')).status !== 'Stopped'; i++) await sleep(150);
-      assert((await panel(id, 'read')).status === 'Stopped', 'run did not stop');
-      await sleep(3400);
+      // Separate the operations (.30.7 P1-04): first settle consent
+      // (approve the card if it appears), then prove dispatch by the
+      // provider request count, only then Stop — so Stop lands on the
+      // slow reply itself, never on a pending consent decision. A
+      // Working label alone does not prove dispatch.
+      for (let i = 0; i < 60; i++) {
+        await approveConsentIfShown(id).catch(() => false);
+        if ((await llmRequests()).length > requestsBeforeSlow) break;
+        await sleep(150);
+      }
+      assert((await llmRequests()).length > requestsBeforeSlow, 'slow request never reached the provider before Stop');
+      // Wait until the run is actually working (Stop offered), then stop.
+      let stopClicked = false;
+      for (let i = 0; i < 40 && !stopClicked; i++) {
+        const read = await panel(id, 'read');
+        if (read.status === 'Working' || read.body.split('\n').some(l => l.trim() === 'Stop')) {
+          stopClicked = !!(await panel(id, 'click', { label: 'Stop' })).ok;
+        }
+        if (!stopClicked) await sleep(150);
+      }
+      assert(stopClicked, 'Stop control never appeared for the slow run');
+      let stoppedRead = await panel(id, 'read');
+      for (let i = 0; i < 60 && stoppedRead.status !== 'Stopped'; i++) {
+        await sleep(150);
+        stoppedRead = await panel(id, 'read');
+      }
+      assert(
+        stoppedRead.status === 'Stopped' && stoppedRead.body.includes('Stopped · What should LumaTrail do instead?'),
+        `run did not stop: status=${JSON.stringify(stoppedRead.status)} body tail=${stoppedRead.body.slice(-400)}`,
+      );
+      await sleep(7000);
       const transcript = (await panel(id, 'read')).transcript;
       assert(!transcript.includes('LT-SLOW-REPLY-SHOULD-NOT-APPEAR'), 'late slow reply appeared after Stop');
       report.cancelSlow = { stopped: true, lateReplyAbsent: true };

@@ -3,7 +3,7 @@
 // never dispatched before its intent is on disk), the tool result when it returns, with the layer's structured result
 // beside the text the model saw.
 import type { Result } from '@src/browser-control';
-import { appendEntry, getRun, putRun } from '@src/store/conversations';
+import { appendEntry, patchRun } from '@src/store/conversations';
 import type {
   Entry,
   EntryOf,
@@ -125,11 +125,9 @@ export class RunWriter {
 
   /** Updates the run record with a patch, keeping what is not in it. */
   async run(patch: Partial<RunRecord>): Promise<RunRecord | undefined> {
-    const current = await getRun(this.conversationId);
-    if (!current || current.runId !== this.runId) return current;
-    const next = { ...current, ...patch };
-    await putRun(next);
-    return next;
+    // Atomic patch (.30.4 P1-02): a late writer from a cancelled or
+    // superseded run cannot resurrect cleared fields.
+    return patchRun(this.conversationId, current => (current.runId === this.runId ? patch : null));
   }
 }
 

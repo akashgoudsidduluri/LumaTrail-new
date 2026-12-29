@@ -23,7 +23,7 @@ export const TOOL_NAMES: readonly string[] = allTools().map(t => t.name);
 export const ROW_IDS: readonly string[] = [...rows.map(r => r.id), 'unknown'];
 
 /** How a run ended: the run's status, with a finished run's outcome. */
-export const ENDS = ['success', 'partial', 'failed', 'stopped', 'capped', 'interrupted'] as const;
+export const ENDS = ['success', 'answered', 'partial', 'failed', 'stopped', 'capped', 'interrupted'] as const;
 export type End = (typeof ENDS)[number];
 /** Why a run ended badly, when the loop knows. */
 export const CAUSES = ['guard_errors', 'guard_no_effect', 'context', 'provider', 'cut'] as const;
@@ -131,7 +131,8 @@ export function providerErrorClass(error: {
 
 /** How a run ended, as one of `ENDS`. */
 export function endOf(status: string, outcome?: string): End {
-  if (status === 'done') return outcome === 'partial' || outcome === 'failed' ? outcome : 'success';
+  if (status === 'done')
+    return outcome === 'partial' || outcome === 'failed' || outcome === 'answered' ? outcome : 'success';
   if (status === 'stopped' || status === 'capped' || status === 'interrupted') return status;
   return 'failed';
 }

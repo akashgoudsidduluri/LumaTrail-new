@@ -10,16 +10,21 @@ import {
   autoWindow,
   capabilityOf,
   DEFAULT_SETTINGS,
+  DEFAULT_KEY_SCOPE,
   findModel,
   keysStorage,
   LOCAL_KINDS,
+  providerKeys,
+  removeProviderKey,
+  saveProviderKey,
+  sessionKeysStorage,
   providersStorage,
   setContextWindow,
   settingsStorage,
   windowFromText,
   withBaseUrl,
 } from '@src/store/settings';
-import type { ModelEntry, ProviderConfig } from '@src/store/settings';
+import type { KeyScope, ModelEntry, ProviderConfig } from '@src/store/settings';
 import type { ModelRef } from '@src/store/types';
 import { newId } from '@src/store/conversations';
 import { Button, Input, Notice, Select } from '@src/ui/components';
@@ -113,6 +118,23 @@ export function KeyLink({ href }: { href: string }) {
     <a className="self-start text-sm text-nb-link underline" href={href} target="_blank" rel="noreferrer">
       {t('models.getKey')}
     </a>
+  );
+}
+
+/** Explicit key-scope choice before saving (.31 P2-02): session default. */
+export function KeyScopeSelect({ value, onChange }: { value: KeyScope; onChange: (scope: KeyScope) => void }) {
+  return (
+    <span className="flex flex-col gap-1">
+      <Select
+        aria-label={t('models.keyScope')}
+        className="w-full sm:max-w-md"
+        value={value}
+        onChange={e => onChange(e.target.value as KeyScope)}>
+        <option value="session">{t('models.keyScopeSession')}</option>
+        <option value="profile">{t('models.keyScopeProfile')}</option>
+      </Select>
+      <span className="text-sm text-nb-muted">{t('models.keyScopeHint')}</span>
+    </span>
   );
 }
 
@@ -422,7 +444,10 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
  * models, so a key the provider refuses shows at once; Ollama and LM Studio, which take no key, list on List models.
  */
 function ProviderItem({ provider }: { provider: ProviderConfig }) {
-  const keys = useStorage(keysStorage, EMPTY_KEYS);
+  const profileKeys = useStorage(keysStorage, EMPTY_KEYS);
+  const sessionKeys = useStorage(sessionKeysStorage, EMPTY_KEYS);
+  const keys = { ...profileKeys, ...sessionKeys };
+  const [keyScope, setKeyScope] = useState<KeyScope>(DEFAULT_KEY_SCOPE);
   const info = kindInfo(provider.kind);
   const local = LOCAL_KINDS.has(provider.kind) || provider.kind === 'openai-compatible';
   const [newModel, setNewModel] = useState('');
@@ -484,7 +509,7 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
     setTestingModels(prev => new Set(prev).add(modelName));
     queue.current = queue.current.then(async () => {
       const fresh = (await providersStorage.get()).find(p => p.id === provider.id);
-      const usedKey = (await keysStorage.get())[provider.id] ?? '';
+      const usedKey = (await providerKeys())[provider.id] ?? '';
       if (
         fresh?.models.some(m => m.name === modelName) &&
         (fresh.baseUrl ?? '') === queuedAt &&
@@ -538,7 +563,7 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
           className={ICON_BUTTON}
           onClick={() => {
             void providersStorage.set(list => list.filter(p => p.id !== provider.id));
-            void keysStorage.set(({ [provider.id]: _removed, ...rest }) => rest);
+            void removeProviderKey(provider.id);
           }}>
           <TrashIcon size={16} />
         </button>
@@ -554,27 +579,31 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
         </Line>
         {provider.kind !== 'ollama' && provider.kind !== 'lmstudio' ? (
           <Line label={keyLabel}>
+            <KeyScopeSelect value={keyScope} onChange={setKeyScope} />
+            {key ? (
+              <span className="text-sm text-nb-muted">
+                {sessionKeys[provider.id] ? t('models.keyScopeSession') : t('models.keyScopeProfile')}
+              </span>
+            ) : null}
             <KeyField
               label={keyLabel}
               saved={key}
               onSave={value =>
-                void keysStorage
-                  .set(k => ({ ...k, [provider.id]: value }))
-                  .then(() => {
-                    // An OpenAI-compatible endpoint lists only once it has an address.
-                    if (provider.kind !== 'openai-compatible' || provider.baseUrl) void fetchModels(value);
-                    runTests(
-                      provider.models.map(m => m.name),
-                      'add',
-                    );
-                  })
+                void saveProviderKey(provider.id, value, keyScope).then(() => {
+                  // An OpenAI-compatible endpoint lists only once it has an address.
+                  if (provider.kind !== 'openai-compatible' || provider.baseUrl) void fetchModels(value);
+                  runTests(
+                    provider.models.map(m => m.name),
+                    'add',
+                  );
+                })
               }
               onClear={() => {
                 // A list still running for the old key is dropped, and its refusal goes with it.
                 listAsked.current++;
                 setListing(false);
                 setListError(null);
-                void keysStorage.set(({ [provider.id]: _cleared, ...rest }) => rest);
+                void removeProviderKey(provider.id);
               }}
             />
             {provider.kind === 'bedrock' ? (

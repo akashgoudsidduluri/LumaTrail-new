@@ -95,3 +95,28 @@ describe('worker sole vault writer (.25 A)', () => {
     expect(data['lt.vault.v1']).toBeDefined();
   });
 });
+
+describe('redacted export scrub (.31 P1-05)', () => {
+  it('no vault: returns the redacted string member, secrets removed', async () => {
+    const reply = await handle({ op: 'scrub', text: 'note password: hunter2secret and key sk-1234567890abcdefghij' });
+    expect(reply.ok).toBe(true);
+    expect(typeof reply.text).toBe('string');
+    expect(reply.text as string).not.toContain('hunter2secret');
+    expect(reply.text as string).not.toContain('sk-1234567890abcdefghij');
+  });
+  it('locked vault: distinct vault-locked code, no text', async () => {
+    const created = await handle({ op: 'create', passphrase: PASS });
+    await handle({ op: 'put', name: 'k', value: 'synthetic-vault-value', generation: created.generation as string });
+    await handle({ op: 'lock' });
+    const reply = await handle({ op: 'scrub', text: 'synthetic-vault-value' });
+    expect(reply).toMatchObject({ ok: false, code: 'vault-locked' });
+    expect(reply.text).toBeUndefined();
+  });
+  it('unlocked vault: vault values scrubbed from string reply', async () => {
+    const created = await handle({ op: 'create', passphrase: PASS });
+    await handle({ op: 'put', name: 'k', value: 'synthetic-vault-value', generation: created.generation as string });
+    const reply = await handle({ op: 'scrub', text: 'x synthetic-vault-value y' });
+    expect(typeof reply.text).toBe('string');
+    expect(reply.text as string).not.toContain('synthetic-vault-value');
+  });
+});

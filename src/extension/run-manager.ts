@@ -1,7 +1,7 @@
 // Modified by LumaTrail (.30, 2026-12-26); see CHANGES.md, NOTICE and LICENSE (Apache-2.0).
 // The RunManager: one run per active conversation, the panel commands, run records and statuses. The worker owns the
 // run; panels are views that can close and reopen.
-import { AgentLoop, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@src/agent/loop';
+import { AgentLoop, MODEL_CONSENT_REFUSED, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@src/agent/loop';
 import type { FallbackTurnContext, FallbackTurnOutcome, LoopEnd } from '@src/agent/loop';
 import type { HostPort } from '@src/agent/ports';
 import type { Session, UserStepDetails } from '@src/browser-control';
@@ -18,6 +18,7 @@ import {
   getRun,
   listRuns,
   newId,
+  patchRun,
   putRun,
   setLeaf,
   getBlob,
@@ -58,9 +59,10 @@ import { PageBorder, injectBorder, listenForBorder } from './border';
 import { addPromptRoute, controllerReady } from './layer';
 import { Permissions } from './permissions';
 import { PromptBroker } from './prompt-broker';
-import { notifyFinished, notifyNeeds } from './notify';
+import { notifyFinished, notifyNeeds, shouldNotifyFinished } from './notify';
 import { eraseAllLocalData } from './erase-all';
 import { bumpWipeEpoch, currentWipeEpoch, wipeEpochCurrent } from '@src/store/generation';
+import { currentPrincipal, ensurePrincipal, ownerVisibleTo } from '@src/store/principal';
 import { stopRelayClient } from './relay-client';
 import { thumbnail } from './thumbnail';
 import { isNumberedCopy, saveText } from './downloads';
@@ -72,13 +74,13 @@ import { conversationMarkdown, exportName } from '@src/agent/export';
 import { isBlockedSite, quote } from '@src/browser-control';
 import { isStartUrl } from '@src/store/shortcuts';
 import { upgradeFromOldVersion } from './upgrade';
-import { afterFinishedRun, ratingStorage } from '@src/store/rating';
 import { requestOutputLimit, streamTurn } from '@src/llm';
 import type { ToolCallRequest } from '@src/llm';
 import { turnEffort } from '@src/agent/run';
 import { fallbackOrder, runFallbackChain } from '@src/lumatrail/model-fallback';
 import type { FallbackEntry } from '@src/lumatrail/model-fallback';
 import { appendUsage, readFallbackConfig } from '@src/store/model-fallback';
+import { classifyRequestIntent, requestedEffectLabel } from '@src/agent/completion';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
 import type { Sink } from './journal';
@@ -95,11 +97,14 @@ import {
 import { addMemoryFact, listMemoryFacts, memoryGeneration, StaleMemoryViewError } from '@src/store/long-term-memory';
 import { memoryWorkspace } from './memory-request';
 import {
+  findIdenticalWatch,
   newWatch,
   validateWatchInput,
   watchConditionLabel,
   watchConsentScope,
+  watchNextCheckLabel,
   watchStateAt,
+  watchUpdateSchedule,
   WATCH_MAX_COUNT,
 } from '@src/lumatrail/watch';
 import type { WatchCondition, WatchConditionKind, WatchExtract, WatchRecipe } from '@src/lumatrail/watch';
@@ -124,6 +129,7 @@ import {
 import type { ConsentDecision, ConsentProposal, DataClass, ProviderGrant } from '@src/lumatrail/provider-consent';
 import { presentOptional } from '@src/agent/consent-categories';
 import { BUILD_ID } from '@src/lumatrail/build-id';
+import { redactCredentials } from '@src/lumatrail/redaction';
 import { loginsForOrigin, maskedLogin } from '@src/lumatrail/vault-logins';
 import { listLogins } from '@src/store/vault-logins';
 import { vaultSession } from '@src/store/vault';
@@ -136,7 +142,6 @@ import { connectorAccountDisplay, connectorAccountMatches } from '@src/lumatrail
 import { trustedOrigin } from '@src/lumatrail/signin';
 import type { ConsentCallInfo, ConsentScope } from '@src/agent/consent-categories';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
-import { endOf } from './analytics-payload';
 
 export interface PanelConnection {
   tabId: number | null;
@@ -277,8 +282,7 @@ export class RunManager {
     const items = [...(this.#queues.get(conversationId) ?? [])];
     this.#queueWrites = this.#queueWrites
       .then(async () => {
-        const run = await getRun(conversationId);
-        if (run && UNFINISHED.has(run.status)) await putRun({ ...run, steering: items });
+        await patchRun(conversationId, run => (UNFINISHED.has(run.status) ? { steering: items } : null));
       })
       .catch(() => undefined);
     this.emit(conversationId, {
@@ -301,12 +305,49 @@ export class RunManager {
     const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
     // Identity change must not hand A's queued words to B's composer.
     this.#emitQueue(conversationId, returnQueued ? returned : undefined);
+    // Terminal cancel of a waiting clarification (.30.3 P1-04): no live
+    // run exists to abort, so persist stopped + clear the question and
+    // its obligations. Reload then shows stopped, late answers cannot
+    // resurrect it, and no late write lands.
+    if (!this.#runs.has(conversationId)) {
+      void (async () => {
+        // Atomic terminal cancel (.30.4 P1-02): one transaction clears
+        // the question/prompt/obligations/steering; the panel is told
+        // only after the durable commit, and stale writers are refused
+        // by the store's terminal guard.
+        const reason = 'Stopped by you while waiting for your answer. The requested step was not done.';
+        const stopped = await patchRun(conversationId, record =>
+          record.status === 'awaiting_user' || record.status === 'interrupted'
+            ? {
+                status: 'stopped' as const,
+                reason,
+                pendingQuestion: undefined,
+                pendingPrompt: undefined,
+                obligations: [],
+                steering: [],
+              }
+            : null,
+        ).catch(() => undefined);
+        if (!stopped || stopped.status !== 'stopped' || stopped.reason !== reason) return;
+        await updateConversation(conversationId, { status: 'stopped' });
+        this.emit(conversationId, {
+          type: 'run_status',
+          status: 'stopped',
+          reason,
+          startedAt: stopped.startedAt,
+          runId: stopped.runId,
+          buildId: stopped.buildId ?? BUILD_ID,
+        });
+      })().catch(() => undefined);
+    }
   }
 
   /** Principal switch (.30.2 eval): active runs stop — a run started
    *  under A must not keep reading/writing memory, watches or chats
    *  after B signs in. Queued messages return to their composers. */
+  #identityEpoch = 0;
   stopAllForIdentityChange(): number {
+    this.#identityEpoch += 1;
     const ids = [
       ...new Set([
         ...this.#runs.keys(),
@@ -331,7 +372,7 @@ export class RunManager {
       connection.unsubscribe?.();
       connection.unsubscribe = undefined;
       connection.conversationId = null;
-      this.journal.direct(null, connection.sink, { type: 'principal_changed' });
+      this.journal.direct(null, connection.sink, { type: 'principal_changed', epoch: this.#identityEpoch });
       this.journal.direct(null, connection.sink, { type: 'bound', conversationId: null });
       this.journal.direct(null, connection.sink, {
         type: 'snapshot',
@@ -359,8 +400,7 @@ export class RunManager {
     // The card a run waits on is kept in its record, so a restart knows what to open again. The hand-over's own record,
     // with the call's partial result, is written by the loop.
     const newest = this.broker.promptsOf(conversationId).at(-1);
-    const stored = await getRun(conversationId);
-    if (stored && stored.runId === record.runId && stored.pendingPrompt?.kind !== 'handover') {
+    {
       const pendingPrompt =
         newest?.kind === 'write-card'
           ? { kind: 'write-card' as const, request: newest.data, openedAt: newest.openedAt }
@@ -375,7 +415,9 @@ export class RunManager {
                 openedAt: newest.openedAt,
               }
             : undefined;
-      await putRun({ ...stored, pendingPrompt });
+      await patchRun(conversationId, stored =>
+        stored.runId === record.runId && stored.pendingPrompt?.kind !== 'handover' ? { pendingPrompt } : null,
+      );
     }
     const status: RunStatus = open ? 'awaiting_user' : 'running';
     if (record.status !== status && (record.status === 'running' || record.status === 'awaiting_user')) {
@@ -660,7 +702,11 @@ export class RunManager {
       );
       const continued = answer !== 'withdrawn' && answer.outcome === 'continue';
       const text = continued
-        ? ['ask_user · the user continued', ...(answer.data !== undefined ? [`answer: ${answer.data}`] : [])].join('\n')
+        ? [
+            'ask_user · the user continued',
+            // Ask answers are redacted like composer text (.30.8 P0-20).
+            ...(answer.data !== undefined ? [`answer: ${redactCredentials(answer.data).text}`] : []),
+          ].join('\n')
         : 'error USER_DECLINED (nothing dispatched)\nThe user cancelled the step.';
       await writer.toolResult(toolCallId, toolName, text, !continued);
       await putRun({ ...record, pendingPrompt: undefined });
@@ -695,13 +741,22 @@ export class RunManager {
         return;
       }
       case 'queue': {
+        // Fail closed (.30.8 P0-13): a queued send binds to a visible
+        // conversation of the current principal at enqueue time.
+        if (!(await getConversation(command.conversationId))) return;
         const queue = this.#queues.get(command.conversationId) ?? [];
-        queue.push({ id: command.id, text: command.text, attachments: [], at: new Date().toISOString() });
+        queue.push({
+          id: command.id,
+          text: redactCredentials(command.text).text,
+          attachments: [],
+          at: new Date().toISOString(),
+        });
         this.#queues.set(command.conversationId, queue);
         this.#emitQueue(command.conversationId);
         return;
       }
       case 'unqueue': {
+        if (!(await getConversation(command.conversationId))) return;
         const queue = this.#queues.get(command.conversationId) ?? [];
         this.#queues.set(
           command.conversationId,
@@ -735,6 +790,7 @@ export class RunManager {
           conversationId: command.conversationId,
           filename: exportName(conversation),
           markdown: conversationMarkdown(conversation, await activeBranch(command.conversationId)),
+          owner: conversation.owner ?? (await currentPrincipal()),
         });
         return;
       }
@@ -906,8 +962,8 @@ export class RunManager {
     this.journal.direct(conversationId, connection.sink, { type: 'queue', items: [], returned });
     this.#queueWrites = this.#queueWrites
       .then(async () => {
-        const run = await getRun(conversationId);
-        if (run?.steering.length && !this.#runs.has(conversationId)) await putRun({ ...run, steering: [] });
+        if (!this.#runs.has(conversationId))
+          await patchRun(conversationId, run => (run.steering.length ? { steering: [] } : null));
       })
       .catch(() => undefined);
   }
@@ -918,6 +974,7 @@ export class RunManager {
       title: c.title,
       updatedAt: c.updatedAt,
       status: c.status,
+      outcome: c.outcome,
       agentTabs: 0,
       tabs: [] as number[],
     }));
@@ -1009,6 +1066,7 @@ export class RunManager {
       conversation,
       entries: toDisplay(branch),
       status: run?.status ?? 'idle',
+      outcome: run?.outcome,
       reason: run?.reason,
       ...(run ? { startedAt: run.startedAt } : {}),
       queue: this.#queues.get(conversationId) ?? [],
@@ -1022,7 +1080,13 @@ export class RunManager {
 
   async #send(connection: PanelConnection, command: Extract<PanelCommand, { type: 'send' }>): Promise<void> {
     const epoch = currentWipeEpoch();
-    const text = command.text.trim();
+    // Principal bound at enqueue (.30.8 P0-13): a switch mid-send
+    // aborts instead of creating a B-owned chat carrying A's draft,
+    // quotes or attachments.
+    const principalAtSend = await currentPrincipal();
+    // Credential-like text is redacted at the worker boundary (.30.3
+    // P1-05) before transcript, queue, relay or model ever see it.
+    const text = redactCredentials(command.text.trim()).text;
     if (!text && !command.attachments.length && !command.context.some(c => c.kind === 'selection')) return;
     // A shortcut's start page is a web address on a site the user has not blocked.
     const startUrl = command.startUrl;
@@ -1036,8 +1100,15 @@ export class RunManager {
     let conversation: Conversation | undefined;
     if (command.conversationId) {
       conversation = await getConversation(command.conversationId);
-      if (conversation && !(await this.#takeUp(connection, conversation.id))) return;
+      // Supplied-but-invisible id fails closed (.30.8 P0-13): it is
+      // another principal's chat (or gone), never a new chat.
+      if (!conversation) {
+        this.journal.direct(null, connection.sink, { type: 'error', message: 'conversation.notVisible' });
+        return;
+      }
+      if (!(await this.#takeUp(connection, conversation.id))) return;
     }
+    if ((await currentPrincipal()) !== principalAtSend) return;
     if (!conversation) {
       if (!wipeEpochCurrent(epoch)) return;
       conversation = await createConversation({ mode: command.mode, tabs: [command.tabId] });
@@ -1101,6 +1172,33 @@ export class RunManager {
     // What happened to the files is said after the message they came with.
     for (const warning of warnings) await this.#notice(conversationId, warning, 'warn');
     if (!wipeEpochCurrent(epoch)) return;
+    // Answering a clarification consumes its question exactly once
+    // (.30.3): clear it durably before launching, so a duplicate send
+    // or reload cannot answer the same question twice. Obligations
+    // stay on the record and are restored into the resumed run.
+    {
+      const prior = await getRun(conversationId).catch(() => undefined);
+      if (prior?.pendingQuestion && prior.status === 'awaiting_user') {
+        const question = prior.pendingQuestion;
+        const consumed = await patchRun(conversationId, current =>
+          current.runId === prior.runId && current.pendingQuestion?.id === question.id
+            ? { pendingQuestion: undefined, status: 'running' as const }
+            : null,
+        ).catch(() => undefined);
+        // Minimal authorized task state (.30.4 P1-02): when earlier
+        // history is withheld, the resumed run still knows what it
+        // asked and what is outstanding — the answer is never sent
+        // as a bare orphan, and withheld history is not resent.
+        if (consumed && !consumed.pendingQuestion)
+          await new RunWriter(conversationId, prior.runId)
+            .appNote(
+              `resuming the task you paused on. You asked: "${question.question}" ` +
+                `Outstanding: ${question.taskSummary ?? 'the requested step'}. ` +
+                `The user's latest message is their answer — act on it and verify the result.`,
+            )
+            .catch(() => undefined);
+      }
+    }
     if (startUrl) await openStartPage(command.tabId, startUrl);
     // The run takes the pair this message carried, whatever was chosen since.
     this.#launch(
@@ -1129,7 +1227,17 @@ export class RunManager {
       .catch(() => true);
     for (const ref of refs) {
       const blob = await getBlob(ref.id);
-      if (!blob || (blob.conversationId && blob.conversationId !== conversationId)) continue;
+      // Owner-stamped blobs only (.30.8 P0-13): an unowned blob, or
+      // another principal's, is never accepted into this chat.
+      if (
+        !blob ||
+        (blob.conversationId && blob.conversationId !== conversationId) ||
+        !blob.owner ||
+        !ownerVisibleTo(blob.owner, conversation.owner ?? '')
+      ) {
+        if (blob) warnings.push(`${blob.name} was not attached: it does not belong to this account.`);
+        continue;
+      }
       const kind = attachmentKind(blob.name, blob.mimeType);
       if ('refused' in kind) {
         warnings.push(`${blob.name}: ${kind.refused}`);
@@ -1369,9 +1477,9 @@ export class RunManager {
         }
       };
       const describe = (w: WatchRecipe) =>
-        `${w.id} · ${w.name} · ${w.state}${w.pauseReason ? ` (${w.pauseReason})` : ''} · ${watchConditionLabel(w.condition)}` +
+        `${w.id} · ${w.name} · ${watchStateAt(w, Date.now())}${w.pauseReason ? ` (${w.pauseReason})` : ''} · ${watchConditionLabel(w.condition)}` +
         ` · every ${w.intervalMinutes}m · ${w.runs}/${w.maxRuns} checks · ${minimizedWatchUrl(w.url)}` +
-        `${w.nextRunAt && w.state === 'active' ? ` · next ${new Date(w.nextRunAt).toISOString()}` : ''}` +
+        `${w.nextRunAt && watchStateAt(w, Date.now()) === 'active' ? ` · next ${new Date(w.nextRunAt).toISOString()}` : ''}` +
         `${w.lastStatus ? ` · last: ${w.lastStatus}${w.lastValue ? ` (${w.lastValue})` : ''}` : ''}`;
       const findWatch = (watches: WatchRecipe[]) => {
         const key = String(args.idOrName ?? '')
@@ -1522,6 +1630,10 @@ export class RunManager {
                 target.variantFingerprint = undefined;
                 target.baselineProduct = undefined;
                 target.wasTrue = undefined;
+                // Chat resume rebinds intended identity (.30.9),
+                // exactly like the Settings resume path.
+                if (target.pendingProduct) target.intendedProduct = target.pendingProduct;
+                target.pendingProduct = undefined;
               }
               target.state = 'active';
               target.pauseReason = undefined;
@@ -1591,23 +1703,83 @@ export class RunManager {
       // Bind approval to owner+generation at card open (.30.2): a
       // switch while deciding creates zero watches in either account.
       const watchBinding = await captureWatchBinding();
+      // Honest card (.30.4 P1-04/P3): an update says Update with the
+      // old→new schedule and remaining budget; an exact retry says
+      // Already monitoring. Neither runs a check now.
+      const identical = existing ? undefined : findIdenticalWatch(await listWatches(), valid.input, Date.now());
+      const cardNow = Date.now();
+      const updateSchedule = existing
+        ? watchUpdateSchedule(
+            existing,
+            {
+              intervalMinutes: valid.input.intervalMinutes,
+              maxRuns: valid.input.maxRuns,
+              expiresAt: num(args.lifetimeDays) ? cardNow + valid.input.lifetimeDays * 86_400_000 : existing.expiresAt,
+            },
+            cardNow,
+          )
+        : undefined;
       const answer = await this.broker.open<'approve' | 'decline'>(
         conversationId,
         'watch-confirm',
-        {
-          name: valid.input.name,
-          url: valid.input.url,
-          sourceLabel: valid.input.url,
-          triggerLabel: watchConditionLabel(valid.input.condition),
-          scheduleLabel: `every ${valid.input.intervalMinutes} min · ${valid.input.lifetimeDays} day(s) · max ${valid.input.maxRuns} checks`,
-          actionLabel: 'notify (desktop + in-panel notice)',
-          scope: watchConsentScope(valid.input),
-          warnings: [
-            'Static fetch, no JavaScript or sign-in pages.',
-            'Runs on this device while Chrome is open; first check starts now.',
-            "If the page can't be read you'll be told.",
-          ],
-        },
+        existing
+          ? {
+              title: 'Update this watch?',
+              approveLabel: 'Update watch',
+              name: `${existing.name} (${existing.id})`,
+              url: valid.input.url,
+              sourceLabel: valid.input.url,
+              triggerLabel: watchConditionLabel(valid.input.condition),
+              scheduleLabel:
+                `every ${existing.intervalMinutes} → ${valid.input.intervalMinutes} min · ` +
+                `${existing.runs}/${valid.input.maxRuns} checks used · ${updateSchedule!.remaining} remaining · ` +
+                `expires ${new Date(
+                  num(args.lifetimeDays) ? cardNow + valid.input.lifetimeDays * 86_400_000 : existing.expiresAt,
+                ).toISOString()}`,
+              actionLabel: 'notify (desktop + in-panel notice)',
+              nextCheckLabel: watchNextCheckLabel(updateSchedule!.nextRunAt, cardNow),
+              scope:
+                `Updates the same watch (${existing.id}); the check budget is preserved and no check runs now. ` +
+                (updateSchedule!.state === 'active'
+                  ? `Next check ${new Date(updateSchedule!.nextRunAt!).toISOString()}.`
+                  : `After this update the watch is ${updateSchedule!.state}; monitoring ends.`) +
+                (updateSchedule!.remaining === 1 ? ' One check remains; monitoring ends after it.' : ''),
+              warnings: [
+                'Static fetch, no JavaScript or sign-in pages.',
+                'Runs on this device while Chrome is open.',
+                "If the page can't be read you'll be told.",
+              ],
+            }
+          : identical
+            ? {
+                title: 'Already monitoring',
+                approveLabel: 'Keep existing watch',
+                name: `${identical.name} (${identical.id})`,
+                url: identical.url,
+                sourceLabel: identical.url,
+                triggerLabel: watchConditionLabel(identical.condition),
+                scheduleLabel: `every ${identical.intervalMinutes} min · ${identical.runs}/${identical.maxRuns} checks`,
+                nextCheckLabel: watchNextCheckLabel(identical.nextRunAt, cardNow),
+                actionLabel: 'notify (desktop + in-panel notice)',
+                scope:
+                  `The same watch already exists (${identical.id}) with this exact schedule. ` +
+                  'Keeping it creates no duplicate, runs no check now, and leaves counters and expiry unchanged.',
+                warnings: ['Static fetch, no JavaScript or sign-in pages.'],
+              }
+            : {
+                name: valid.input.name,
+                url: valid.input.url,
+                sourceLabel: valid.input.url,
+                triggerLabel: watchConditionLabel(valid.input.condition),
+                scheduleLabel: `every ${valid.input.intervalMinutes} min · ${valid.input.lifetimeDays} day(s) · max ${valid.input.maxRuns} checks`,
+                actionLabel: 'notify (desktop + in-panel notice)',
+                scope: watchConsentScope(valid.input),
+                warnings: [
+                  'Static fetch, no JavaScript or sign-in pages.',
+                  'Runs on this device while Chrome is open; first check starts now.',
+                  "If the page can't be read you'll be told.",
+                ],
+              },
         signal,
       );
       if (answer !== 'approve')
@@ -1623,7 +1795,6 @@ export class RunManager {
       const now = Date.now();
       // Set inside the mutation when a create reuses an existing recipe.
       let reused = false;
-      let scheduleChanged = false;
       const saved = await serializedWatchMutation(current => {
         if (existing) {
           const target = current.find(w => w.id === existing!.id);
@@ -1644,7 +1815,17 @@ export class RunManager {
             maxRuns: valid.input.maxRuns,
             windowHours: valid.input.windowHours,
             expiresAt: num(args.lifetimeDays) ? now + valid.input.lifetimeDays * 86_400_000 : target.expiresAt,
-            nextRunAt: target.state === 'active' ? now : undefined,
+            // .30.4 P1-04: preserve budget, no immediate check, honest
+            // final state (exhausted/expired have no next run).
+            ...watchUpdateSchedule(
+              target,
+              {
+                intervalMinutes: valid.input.intervalMinutes,
+                maxRuns: valid.input.maxRuns,
+                expiresAt: num(args.lifetimeDays) ? now + valid.input.lifetimeDays * 86_400_000 : target.expiresAt,
+              },
+              now,
+            ),
             ...(changedSource
               ? {
                   wasTrue: undefined,
@@ -1653,6 +1834,11 @@ export class RunManager {
                   baselineCurrency: undefined,
                   variantFingerprint: undefined,
                   baselineProduct: undefined,
+                  // Source-changed update rebinds intended identity
+                  // to the new name (.30.9); a rename-only update
+                  // keeps the bound intended product.
+                  intendedProduct: valid.input.name,
+                  pendingProduct: undefined,
                   consecutiveFailures: 0,
                   consecutiveBlocked: 0,
                 }
@@ -1660,53 +1846,17 @@ export class RunManager {
           });
           return { watches: current, result: target };
         }
-        // Idempotent create (.30): a retry of the same watch (same URL,
-        // name and condition) returns the existing recipe instead of a
-        // duplicate — safe retry after a scheduling failure or restart.
-        // Schedule reuse (.30.1 P1-4): the approved card showed an interval
-        // and lifetime, so a reuse that silently kept the old schedule
-        // would ignore what the user just approved. Apply the approved
-        // schedule to the existing recipe (no duplicate, no ignored
-        // change); an expired/exhausted recipe is not reused at all.
-        const duplicate = current.find(
-          w =>
-            w.url === valid.input.url &&
-            w.name === valid.input.name &&
-            JSON.stringify(w.condition) === JSON.stringify(valid.input.condition) &&
-            w.state !== 'expired' &&
-            w.state !== 'exhausted' &&
-            // Stored state can lag the clock; never resurrect by schedule.
-            w.expiresAt > now,
-        );
+        // Add / edit / retry are distinct (.30.3 P1-02):
+        // - retry: a create identical in every material parameter
+        //   (url, name, condition, interval, lifetime, maxRuns, extract,
+        //   selector, window) returns the existing recipe, same ID;
+        // - second create: same product, different schedule is a second
+        //   independent watch (60 + 120 both stay active);
+        // - edit: only the explicit update action mutates a recipe.
+        // A create never silently rewrites another schedule.
+        const duplicate = findIdenticalWatch(current, valid.input, now);
         if (duplicate) {
           reused = true;
-          const remainingDays = Math.max(1, Math.ceil((duplicate.expiresAt - now) / 86_400_000));
-          const intervalChanged = duplicate.intervalMinutes !== valid.input.intervalMinutes;
-          scheduleChanged =
-            intervalChanged ||
-            duplicate.maxRuns !== valid.input.maxRuns ||
-            duplicate.windowHours !== valid.input.windowHours ||
-            duplicate.extract !== valid.input.extract ||
-            duplicate.selector !== valid.input.selector ||
-            remainingDays !== valid.input.lifetimeDays;
-          if (scheduleChanged) {
-            Object.assign(duplicate, {
-              intervalMinutes: valid.input.intervalMinutes,
-              maxRuns: valid.input.maxRuns,
-              windowHours: valid.input.windowHours,
-              extract: valid.input.extract,
-              selector: valid.input.selector,
-              // Only a changed lifetime moves the expiry; an identical
-              // retry must not extend the watch by the elapsed minutes.
-              ...(remainingDays !== valid.input.lifetimeDays
-                ? { expiresAt: now + valid.input.lifetimeDays * 86_400_000 }
-                : {}),
-              // A new interval takes effect from a check now, not from
-              // whenever the old schedule happened to be due.
-              ...(intervalChanged && duplicate.state === 'active' ? { nextRunAt: now } : {}),
-            });
-            return { watches: current, result: duplicate };
-          }
           return { result: duplicate };
         }
         if (current.length >= WATCH_MAX_COUNT) return { result: undefined };
@@ -1727,22 +1877,34 @@ export class RunManager {
           isError: true,
         };
       const hasSample = fresh.runs > 0 || fresh.history.length > 0;
-      // First check right after approval, without blocking the chat reply.
-      if (fresh.state === 'active' && !hasSample) void runWatchCheck(fresh.id).catch(() => undefined);
+      const freshState = watchStateAt(fresh, Date.now());
+      // First check right after approval, without blocking the chat
+      // reply — brand-new creates only (.30.4 P1-04): an update or an
+      // exact retry never consumes a check.
+      if (!existing && !reused && freshState === 'active' && !hasSample)
+        void runWatchCheck(fresh.id).catch(() => undefined);
+      const remaining = Math.max(0, fresh.maxRuns - fresh.runs);
       const verb = existing
         ? 'updated'
         : reused
-          ? scheduleChanged
-            ? 'already existed; its schedule was updated to the approved one (no duplicate created)'
-            : 'already existed with this exact schedule (no duplicate created)'
+          ? 'already monitoring — already existed with this exact schedule (retry — same watch, no duplicate created, unchanged)'
           : 'created';
       return {
         text:
-          `watch · ${verb} and ${fresh.state}: ${describe(fresh)}. ` +
-          (hasSample
-            ? 'A check has already run. '
-            : 'First check pending — no sample yet, so do not claim a price/result was seen. ') +
-          'Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.',
+          `watch · ${verb} and ${freshState}: ${describe(fresh)}. ` +
+          (existing
+            ? `No check ran for this update; ${remaining} check(s) remaining` +
+              (freshState === 'active' && fresh.nextRunAt
+                ? `, next check ${new Date(fresh.nextRunAt).toISOString()}. `
+                : `; monitoring has ended (${freshState}). `)
+            : reused
+              ? 'No check ran and counters/expiry are unchanged. '
+              : hasSample
+                ? 'A check has already run. '
+                : 'First check pending — no sample yet, so do not claim a price/result was seen. ') +
+          (freshState === 'active'
+            ? 'Tell the user it keeps monitoring after an alert and can be paused/deleted in chat.'
+            : 'Do not claim it is monitoring.'),
         isError: false,
       };
     }
@@ -1904,6 +2066,8 @@ export class RunManager {
           // The whole brief (bounded) so the approval is on what will be
           // saved, not a stub; plain files get a generous preview too.
           preview: (options.previewText ?? content).slice(0, options.forceAsk ? 12_000 : 4_000),
+          previewTotal: (options.previewText ?? content).length,
+          previewShown: Math.min((options.previewText ?? content).length, options.forceAsk ? 12_000 : 4_000),
           ...(options.summary ? { summary: options.summary } : {}),
         },
         signal,
@@ -1991,6 +2155,7 @@ export class RunManager {
     await putBlob({
       ...ref,
       conversationId: '',
+      owner: await ensurePrincipal(),
       data: new Blob([bytes], { type: mimeType }),
       createdAt: new Date().toISOString(),
     });
@@ -2178,11 +2343,14 @@ export class RunManager {
   async #setStatus(record: RunRecord, status: RunStatus, reason?: string): Promise<void> {
     record.status = status;
     record.reason = reason;
-    await putRun(record);
-    const conversation = await updateConversation(record.conversationId, { status });
+    // A refused write means a terminal cancel (or a newer run) already
+    // owns the record: do not re-announce the stale status (.30.4).
+    if (!(await putRun(record))) return;
+    const conversation = await updateConversation(record.conversationId, { status, outcome: record.outcome });
     this.emit(record.conversationId, {
       type: 'run_status',
       status,
+      outcome: record.outcome,
       reason,
       startedAt: record.startedAt,
       runId: record.runId,
@@ -2300,11 +2468,13 @@ export class RunManager {
         const proposal = consent.proposal(present);
         const grant = await consent.ask(proposal);
         if (!grant) {
-          await this.#notice(
-            conversationId,
-            'Model access was not approved, so nothing was sent. Send the message again to decide again.',
-            'info',
-          );
+          await this.#notice(conversationId, MODEL_CONSENT_REFUSED, 'info');
+          // Terminal refusal (.30.5 P1-03): the refused goal ends here.
+          // Its obligations and any pending question must not judge the
+          // next, unrelated answer; resuming takes a visible new user
+          // message plus a fresh consent decision.
+          record.obligations = [];
+          record.pendingQuestion = undefined;
           record.outcome = 'failed';
           await this.#setStatus(record, 'failed', 'Model consent was not approved; nothing was sent.');
           return;
@@ -2411,19 +2581,82 @@ export class RunManager {
         record.settledObligations = loop.settledObligations;
         record.checkpoints = loop.checkpoints;
         record.guards = loop.guards.state;
+        record.pendingQuestion =
+          end.status === 'awaiting_user'
+            ? {
+                id: `q-${runId}`,
+                question: end.summary ?? end.reason ?? 'Waiting for your answer.',
+                askedAt: new Date().toISOString(),
+                obligationIds: loop.obligations.map(o => o.id ?? '').filter(Boolean),
+                taskSummary: loop.obligations.map(requestedEffectLabel).join('; ') || 'the requested step',
+              }
+            : undefined;
         if (end.status === 'failed' && end.reason) await this.#notice(conversationId, end.reason, 'error');
         if (end.status === 'stopped') {
           await this.#notice(conversationId, STOPPED_BY_USER, 'info');
           await new RunWriter(conversationId, runId).appNote(STOPPED_NOTE);
         }
         await this.#setStatus(record, end.status, end.reason);
-        if (end.status !== 'stopped' && end.status !== 'awaiting_user' && !(await this.#inView(conversationId))) {
+        // Finished-task alerts are for action/background outcomes only
+        // (.30.6): a chat/information/draft answer must not alert as a
+        // finished task. The loop does not expose intent, so derive it
+        // from the triggering message plus what is new this run —
+        // restored obligations/receipts from an earlier goal (in
+        // `previous`) never count on their own.
+        const priorObligations = new Set(
+          ((previous?.obligations ?? []) as Array<{ id?: string }>).map(o => o.id).filter(Boolean),
+        );
+        const priorSettled = new Set(previous?.settledObligations ?? []);
+        const receiptKey = (r: { id?: string; tool: string; verb?: string; subject: string; at: string }) =>
+          r.id ?? `${r.tool}|${r.verb ?? ''}|${r.subject}|${r.at}`;
+        const priorReceipts = new Set((previous?.receipts ?? []).map(receiptKey));
+        const priorEvidence = new Set(
+          (previous?.pageEvidence ?? []).map(e => e.id ?? `${e.tool}|${e.target}|${e.at ?? ''}`),
+        );
+        const priorUnresolved = new Set(
+          (previous?.unresolved ?? []).map(u => `${u.tool}|${u.verb ?? ''}|${u.subject}|${u.state}`),
+        );
+        const triggering = [...branch]
+          .reverse()
+          .find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned);
+        const triggeringText =
+          triggering?.type === 'message'
+            ? triggering.message.parts
+                .filter(p => p.type === 'text' && !p.attached)
+                .map(p => (p.type === 'text' ? p.text : ''))
+                .join('\n')
+            : '';
+        const alertWorthy = shouldNotifyFinished({
+          status: end.status,
+          outcome: end.outcome,
+          intent: triggeringText ? classifyRequestIntent(triggeringText) : undefined,
+          newObligations: loop.obligations.filter(o => !o.id || !priorObligations.has(o.id)).length,
+          settledObligations: loop.settledObligations.filter(id => !priorSettled.has(id)).length,
+          // Same mutating filter the loop uses for receipt lines: watch
+          // list/check are reads, not actions.
+          // Mutating receipts only (.30.8 P0-10): a gmail_search /
+          // drive / github / calendar read never alerts an answer.
+          newReceipts: loop.receipts.filter(
+            r =>
+              !priorReceipts.has(receiptKey(r)) &&
+              !['gmail_search', 'drive_search', 'drive_read', 'github_repo', 'calendar_freebusy'].includes(r.tool) &&
+              (r.tool !== 'watch' || !['list', 'check'].includes(r.verb ?? '')),
+          ).length,
+          newPageEvidence: loop.pageEvidence.filter(
+            e => !priorEvidence.has(e.id ?? `${e.tool}|${e.target}|${e.at ?? ''}`),
+          ).length,
+          unresolved: loop.unresolved.filter(
+            u => !priorUnresolved.has(`${u.tool}|${u.verb ?? ''}|${u.subject}|${u.state}`),
+          ).length,
+        });
+        if (alertWorthy && !(await this.#inView(conversationId))) {
           await notifyFinished(
             conversationId,
             end.outcome === 'success',
             (await this.scope.tabsOf(conversationId))[0],
             runId,
             epoch,
+            conversation.owner,
           ).catch(() => undefined);
         }
       } catch (error) {
@@ -2433,10 +2666,6 @@ export class RunManager {
         await this.#setStatus(record, 'failed', message);
       } finally {
         if (wipeEpochCurrent(epoch)) runEnded(record, end ?? {});
-        // A run that finished well counts towards the card that asks for a store rating.
-        if (wipeEpochCurrent(epoch) && endOf(record.status, record.outcome) === 'success') {
-          void ratingStorage.set(u => afterFinishedRun(u, new Date(), conversationId)).catch(() => undefined);
-        }
         this.#runs.delete(conversationId);
         this.#records.delete(conversationId);
         this.broker.withdrawAll(conversationId);

@@ -82,8 +82,14 @@ defineCheck({
       // Esc stops a run.
       await scriptReplies([{ text: 'too late', delayMs: 5000 }]);
       await panel(id, 'type-send', { text: 'Take your time.' });
-      await sleep(400);
-      await approveConsentIfShown(id).catch(() => false);
+      // Settle consent first (.30.7 P1-04): poll for the card and
+      // approve it, then wait for Working, so Esc tests stopping a
+      // dispatched run — not a pending consent decision.
+      for (let i = 0; i < 40; i++) {
+        if (await approveConsentIfShown(id).catch(() => false)) break;
+        if ((await panel(id, 'read')).status === 'Working') break;
+        await sleep(150);
+      }
       const started = await statusIs(id, 'Working', 4000);
       await key(id, { key: 'Escape' });
       const stopped = await statusIs(id, 'Stopped');

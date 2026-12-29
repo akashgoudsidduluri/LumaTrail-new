@@ -1,7 +1,14 @@
 // The side panel. A view: it draws the worker's events and sends commands; it holds no state a run depends on, and it
 // never reads the conversation stores.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { capabilityOf, DEFAULT_SETTINGS, keysStorage, providersStorage, settingsStorage } from '@src/store/settings';
+import {
+  capabilityOf,
+  DEFAULT_SETTINGS,
+  keysStorage,
+  providersStorage,
+  sessionKeysStorage,
+  settingsStorage,
+} from '@src/store/settings';
 import type { ProviderConfig } from '@src/store/settings';
 import type { LivePair, ModelRef, PermissionMode } from '@src/store/types';
 import { makePair } from '@src/llm/profiles';
@@ -17,12 +24,13 @@ import { voiceLanguage, voiceSetup } from '@src/ui/voice';
 import { transcribeAudio } from '@src/llm/transcribe';
 import { newId, putBlob } from '@src/store/conversations';
 import { INITIAL, isActive, reduce } from './state';
+import { outcomeLabelKey } from './outcome-label';
 import { Transcript } from './Transcript';
 import { HistoryDrawer } from './History';
-import { Cards, containsCardNumber } from './Cards';
+import { Cards } from './Cards';
+import { containsCredential, outboundPreview } from '@src/lumatrail/redaction';
 import { NoticeCard } from './NoticeCard';
 import { WhatsNewCard, useWhatsNew } from './WhatsNewCard';
-import { RatingCard, ratingMovedOn, useRatingCard } from './RatingCard';
 import { TabBar } from './TabBar';
 import { HistoryOffBanner, QueueList, RunBar } from './RunControls';
 import type { MessageKey } from '@src/ui/i18n';
@@ -37,15 +45,22 @@ import { AccountCard, useAccountStatus } from './AccountCard';
 import { websiteUrl } from '@src/ui/links';
 import { BUILD_ID } from '@src/lumatrail/build-id';
 import { WatchNotices } from './WatchNotices';
-import { principalSwitch, SYNC_CONFIG_KEY } from '@src/store/principal';
+import {
+  currentPrincipal,
+  ensurePrincipal,
+  principalFromRawConfig,
+  principalStillCurrent,
+  principalSwitch,
+  SYNC_CONFIG_KEY,
+} from '@src/store/principal';
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
 
 /** The starters a new conversation offers when no shortcut is pinned: a short label and the text it sends. */
 const STARTERS = [
-  { label: 'panel.starter.star', text: 'panel.starter.starText' },
   { label: 'panel.starter.summarize', text: 'panel.starter.summarizeText' },
+  { label: 'panel.starter.watch', text: 'panel.starter.watchText' },
   { label: 'panel.starter.news', text: 'panel.starter.newsText' },
 ] as const;
 
@@ -98,7 +113,7 @@ export function App() {
   const providers = useStorage(providersStorage, NO_PROVIDERS);
   // The no-model card waits for the providers to be read, so it does not flash while the panel opens.
   const providersRead = useSyncExternalStore(providersStorage.subscribe, () => providersStorage.getSnapshot() !== null);
-  const apiKeys = useStorage(keysStorage, NO_KEYS);
+  const apiKeys = { ...useStorage(keysStorage, NO_KEYS), ...useStorage(sessionKeysStorage, NO_KEYS) };
   const whatsNew = useWhatsNew();
   const [account, refreshAccount] = useAccountStatus();
   const [accountOpen, setAccountOpen] = useState(false);
@@ -119,8 +134,10 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const shortcuts = useShortcuts();
   const [autoNotice, setAutoNotice] = useState(false);
-  /** A message held back because it looks like a card number. */
-  const [held, setHeld] = useState<string | null>(null);
+  /** A message held back for a credential-like secret, with the exact
+   *  redacted text that would be sent if approved (one representation
+   *  for preview and payload, .30.5 P2-02). */
+  const [held, setHeld] = useState<{ preview: string; kinds: string } | null>(null);
   /** Tabs picked with @ before the conversation exists; shared with the first message. */
   const [pendingTabs, setPendingTabs] = useState<Array<{ tabId: number; title: string }>>([]);
   const [confirmNewChat, setConfirmNewChat] = useState(false);
@@ -135,7 +152,7 @@ export function App() {
   // Selections arrive from the context menu as quote chips for the next message.
   const [quotes, setQuotes] = useState<Array<{ text: string; url: string; title: string }>>([]);
   const [principalEpoch, setPrincipalEpoch] = useState(0);
-  const lastPrincipalClear = useRef(0);
+  const lastPrincipalClear = useRef<string>('');
   const quotesTaken = useRef(0);
   useEffect(() => {
     const fresh = state.selections.slice(quotesTaken.current);
@@ -158,39 +175,47 @@ export function App() {
    * Remounting Composer/Cards/AccountCard/WatchNotices by epoch clears
    * their internal text, menus and alert rows too.
    */
-  const clearForPrincipalChange = useCallback(() => {
-    const now = Date.now();
-    if (now - lastPrincipalClear.current < 1000) return;
-    lastPrincipalClear.current = now;
-    dispatch({ type: 'principal_changed', seq: 0, conversationId: null });
-    setPrincipalEpoch(epoch => epoch + 1);
-    // Account card stays open if it was (sign-out/sign-in from this
-    // panel): the epoch remount clears A's drafts and it re-renders
-    // for B. Closing it would strand the user mid-flow.
-    setDraftMode(null);
-    setDraftPair(null);
-    setHistoryOpen(false);
-    setAutoNotice(false);
-    setHeld(null);
-    setPendingTabs([]);
-    setConfirmNewChat(false);
-    setDraft('');
-    setHistoryBannerDismissedFor(null);
-    for (const f of filesRef.current) if (f.preview) URL.revokeObjectURL(f.preview);
-    setFiles([]);
-    setAttachError(null);
-    setQuotes([]);
-    quotesTaken.current = 0;
-    taken.current = 0;
-    void refreshAccount();
-  }, [refreshAccount]);
+  const clearForPrincipalChange = useCallback(
+    (identityKey?: string) => {
+      // Dedupe by epoch identity, never by time (.30.8 P0-15): the
+      // worker event and the storage change for the SAME switch carry
+      // the same key and clear once; A->B->C inside a second carries a
+      // new key and clears again.
+      const key = identityKey ?? `switch-${Date.now()}-${Math.random()}`;
+      if (key === lastPrincipalClear.current) return;
+      lastPrincipalClear.current = key;
+      dispatch({ type: 'principal_changed', seq: 0, conversationId: null });
+      setPrincipalEpoch(epoch => epoch + 1);
+      // Account card stays open if it was (sign-out/sign-in from this
+      // panel): the epoch remount clears A's drafts and it re-renders
+      // for B. Closing it would strand the user mid-flow.
+      setDraftMode(null);
+      setDraftPair(null);
+      setHistoryOpen(false);
+      setAutoNotice(false);
+      setHeld(null);
+      setPendingTabs([]);
+      setConfirmNewChat(false);
+      setDraft('');
+      setHistoryBannerDismissedFor(null);
+      for (const f of filesRef.current) if (f.preview) URL.revokeObjectURL(f.preview);
+      setFiles([]);
+      setAttachError(null);
+      setQuotes([]);
+      quotesTaken.current = 0;
+      taken.current = 0;
+      void refreshAccount();
+    },
+    [refreshAccount],
+  );
   const clearPrincipalRef = useRef(clearForPrincipalChange);
   clearPrincipalRef.current = clearForPrincipalChange;
   useEffect(() => {
     const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local') return;
       const change = changes[SYNC_CONFIG_KEY];
-      if (change && principalSwitch(change.oldValue, change.newValue)) clearPrincipalRef.current();
+      if (change && principalSwitch(change.oldValue, change.newValue))
+        clearPrincipalRef.current(principalFromRawConfig(change.newValue) ?? 'local');
     };
     chrome.storage?.onChanged?.addListener(listener);
     return () => chrome.storage?.onChanged?.removeListener(listener);
@@ -223,7 +248,13 @@ export function App() {
       }
       const ref = { id: newId(), name: file.name || 'pasted-image.png', mimeType: file.type, size: file.size };
       try {
-        await putBlob({ ...ref, conversationId: '', data: file, createdAt: new Date().toISOString() });
+        await putBlob({
+          ...ref,
+          conversationId: '',
+          owner: await ensurePrincipal(),
+          data: file,
+          createdAt: new Date().toISOString(),
+        });
       } catch {
         setAttachError(t('composer.attachFailed', { name: file.name }));
         continue;
@@ -253,9 +284,21 @@ export function App() {
         installTestHook(tabId);
         created = new PanelClient(tabId);
         created.onEvent(event => {
-          // An export arrives as Markdown for this panel, and is saved as a file.
-          if (event.type === 'export') downloadText(event.filename, event.markdown);
-          if (event.type === 'principal_changed') clearPrincipalRef.current();
+          // An export arrives as Markdown for this panel, and is saved
+          // as a file — only if its owner is still the current
+          // principal (.30.11): a late A export landing after a switch
+          // to B downloads nothing. Types are validated before Blob.
+          if (event.type === 'export') {
+            const { filename, markdown, owner } = event;
+            if (typeof filename === 'string' && typeof markdown === 'string' && typeof owner === 'string')
+              void principalStillCurrent(owner).then(ok => {
+                if (ok) downloadText(filename, markdown);
+              });
+          }
+          if (event.type === 'principal_changed')
+            void currentPrincipal()
+              .then(p => clearPrincipalRef.current(p))
+              .catch(() => clearPrincipalRef.current());
           else dispatch(event);
         });
         created.subscribe();
@@ -310,11 +353,14 @@ export function App() {
     setDraftPair(next);
     void settingsStorage.set(s => ({ ...s, defaultModel: next.model, reasoning: next.reasoning }));
   };
-  const active = isActive(state.status) || state.compacting;
-  const ratingCard = useRatingCard(state.conversationId, state.startedAt, active, !!whatsNew);
-  /** Sends a command the user gave that starts a run; with the rating card showing, it is their Maybe later. */
+  // Awaiting a clarification answer (no card open) is answerable, not
+  // busy (.30.3 P1-04): typing sends the answer and resumes the task
+  // instead of queueing it behind a run that already ended. A card
+  // awaiting approval still queues steering.
+  const waitingAnswer = state.status === 'awaiting_user' && state.prompts.length === 0;
+  const active = state.status === 'running' || state.compacting || (state.status === 'awaiting_user' && !waitingAnswer);
+  /** Sends a command the user gave that starts a run. */
   const startRun = (command: PanelCommand) => {
-    if (ratingCard) ratingMovedOn();
     client?.send(command);
   };
   const history = state.entries.filter(e => e.kind === 'user').map(e => (e as { text: string }).text);
@@ -351,7 +397,10 @@ export function App() {
         return;
       }
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"]') || document.activeElement?.closest('[role="menu"]')) return;
+      // A menu takes Esc first; a consent/write dialog does not block
+      // stopping the run (.30.7 P1-04) — the write card stops
+      // propagation itself when it handles Esc as decline.
+      if (document.activeElement?.closest('[role="menu"]')) return;
       if ((isActive(state.status) || state.compacting) && state.conversationId && client) {
         client.send({ type: 'stop', conversationId: state.conversationId });
       }
@@ -387,6 +436,11 @@ export function App() {
       return;
     }
     if (text.trim() === '/new') return newChat();
+    if (held?.preview !== text && containsCredential(text)) {
+      const preview = outboundPreview(text);
+      setHeld({ preview: preview.text, kinds: preview.redactions.map(r => r.kind).join(', ') });
+      return;
+    }
     if (active && state.conversationId) {
       client.send({
         type: 'queue',
@@ -396,10 +450,6 @@ export function App() {
         attachments: [],
         context: [],
       });
-      return;
-    }
-    if (held !== text && containsCardNumber(text)) {
-      setHeld(text);
       return;
     }
     setHeld(null);
@@ -481,7 +531,11 @@ export function App() {
           type="button"
           title="Local reader: read this page on-device, no model, no network"
           className="shrink-0 rounded-full border border-nb-border px-2 py-1 text-xs text-nb-muted hover:text-nb-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-nb-accent/40"
-          onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('/reader.html') })}>
+          onClick={() =>
+            void chrome.tabs.create({
+              url: chrome.runtime.getURL(`/reader.html${client ? `?source=${client.tabId}` : ''}`),
+            })
+          }>
           Local reader
         </button>
         <button
@@ -514,6 +568,21 @@ export function App() {
         </div>
       ) : null}
       <WatchNotices key={`watch-${principalEpoch}`} />
+      {waitingAnswer ? (
+        <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+          <span className="flex-1">
+            Needs you: answer below to continue this task, or cancel it. {state.reason ?? ''}
+          </span>
+          <button
+            type="button"
+            className="underline"
+            onClick={() =>
+              state.conversationId && client?.send({ type: 'stop', conversationId: state.conversationId })
+            }>
+            Cancel task
+          </button>
+        </div>
+      ) : null}
       {!empty ? (
         <Transcript
           entries={state.entries}
@@ -599,7 +668,7 @@ export function App() {
         }}
       />
       <div role="status" aria-live="polite" className="sr-only">
-        {t(`status.${state.status}`)}
+        {t(outcomeLabelKey(state.status, state.outcome))}
       </div>
       {accountOpen && !empty ? (
         <AccountCard
@@ -659,9 +728,7 @@ export function App() {
         history={history}
         notice={
           <>
-            {/* The What's new card comes first; the notices below still show under it. The rating card waits for it (useRatingCard). */}
             {whatsNew ? <WhatsNewCard release={whatsNew} /> : null}
-            {ratingCard ? <RatingCard /> : null}
             {attachError ? (
               <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">
                 {attachError}
@@ -670,23 +737,57 @@ export function App() {
               <AutoNotice onDone={() => setAutoNotice(false)} />
             ) : providersRead && !models.length ? (
               <NoticeCard
-                title={t('composer.needModelTitle')}
+                title="Start locally — no model, key or account needed"
                 action={{
                   label: t('composer.setUpModel'),
                   run: () => void chrome.tabs.create({ url: chrome.runtime.getURL('/options.html#providers') }),
                 }}>
-                {t('composer.needModel')}
+                <span className="flex flex-col items-start gap-2">
+                  <span>
+                    The local Reader extracts a page’s readable text on this device and can summarize it extractively,
+                    answer questions, and copy or save the result — no model needed, nothing sent anywhere. Chat and
+                    model-written summaries need a model: connect a local one (Ollama/LM Studio, stays on this device)
+                    or a cloud provider with your API key — setup runs a real connection test before saving. Staying
+                    local-only is a complete choice, not a trial.
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-nb-border px-3 py-1.5 text-xs font-medium text-nb-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent"
+                    onClick={() =>
+                      void chrome.tabs.create({
+                        url: chrome.runtime.getURL(`/reader.html${client ? `?source=${client.tabId}` : ''}`),
+                      })
+                    }>
+                    Open local Reader
+                  </button>
+                </span>
               </NoticeCard>
             ) : held ? (
-              <p className="text-xs text-amber-700 dark:text-amber-300">
-                {t('composer.cardWarning')}{' '}
+              <div className="text-xs text-amber-700 dark:text-amber-300">
+                <p>
+                  That looks like a {held.kinds || 'credential'}. The original was not sent and will not be saved. Enter
+                  passwords/codes only on the site itself or in the protected vault. This exact redacted text — and
+                  nothing else — is what would be sent and saved:
+                </p>
+                <p className="my-1 break-words rounded bg-amber-50 px-2 py-1 font-mono text-[11px] dark:bg-amber-950">
+                  {held.preview}
+                </p>
                 <button
                   type="button"
                   className="underline"
                   onClick={() => {
-                    const text = held;
+                    const text = held.preview;
                     setHeld(null);
-                    if (client && text)
+                    if (client && active && state.conversationId)
+                      client.send({
+                        type: 'queue',
+                        conversationId: state.conversationId,
+                        id: crypto.randomUUID(),
+                        text,
+                        attachments: [],
+                        context: [],
+                      });
+                    else if (client)
                       startRun({
                         type: 'send',
                         tabId: client.tabId,
@@ -699,9 +800,12 @@ export function App() {
                         reasoning,
                       });
                   }}>
-                  {t('composer.sendAnyway')}
+                  Send redacted
+                </button>{' '}
+                <button type="button" className="underline" onClick={() => setHeld(null)}>
+                  Edit instead
                 </button>
-              </p>
+              </div>
             ) : state.error ? (
               <p className="text-xs text-red-700 dark:text-red-300">
                 {state.error in en ? t(state.error as MessageKey) : state.error}

@@ -1,11 +1,13 @@
-// Settings, provider configurations and API keys in chrome.storage.local. Keys sit under a key of their own: they
-// are never exported and never logged.
+// Settings and provider configurations in chrome.storage.local; API keys default to chrome.storage.session
+// (.31 P2-02, profile-wide only by explicit choice). Keys are never exported and never logged.
 import type { ProviderKind } from '../llm/providers';
 import { resolveProfile } from '../llm/profiles';
 import type { LearntFacts } from '../llm/profiles';
 import { MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '../llm/catalogue';
 import type { ReasoningEffort, ReasoningSupport } from '../llm/catalogue';
 import { createStorage } from './storage';
+import type { Storage } from './storage';
+import { currentPrincipal, ensurePrincipal, isLocalPrincipal, peekPrincipal } from './principal';
 import type { LivePair, ModelRef, PermissionMode } from './types';
 
 export type UiLanguage = 'auto' | 'en' | 'zh_CN' | 'zh_TW';
@@ -49,6 +51,12 @@ export interface Settings {
    * Empty means no profile name.
    */
   profileName: string;
+  /** Principal owning profileName/customInstructions (.30.9). Absent
+   *  on legacy settings: visible to the local principal only. */
+  profileOwner?: string;
+  /** Per-principal profile fields (.30.9): each principal keeps its
+   *  own name/instructions; switching never overwrites another's. */
+  profileByOwner?: Record<string, { profileName: string; customInstructions: string }>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -84,14 +92,131 @@ export function mergeSettings(stored: unknown): Settings {
   };
   // A malformed stored profile name reads as no name, never as something sent.
   if (typeof merged.profileName !== 'string') merged.profileName = '';
+  if (typeof merged.customInstructions !== 'string') merged.customInstructions = '';
+  if (typeof merged.profileOwner !== 'string' || !merged.profileOwner) delete merged.profileOwner;
+  if (merged.profileByOwner && typeof merged.profileByOwner === 'object') {
+    const clean: Record<string, { profileName: string; customInstructions: string }> = {};
+    for (const [owner, entry] of Object.entries(merged.profileByOwner).slice(0, 20)) {
+      if (!entry || typeof entry !== 'object') continue;
+      clean[owner] = {
+        profileName: typeof entry.profileName === 'string' ? entry.profileName : '',
+        customInstructions: typeof entry.customInstructions === 'string' ? entry.customInstructions : '',
+      };
+    }
+    merged.profileByOwner = clean;
+  } else delete merged.profileByOwner;
   merged.maxSegments = Math.max(1, Math.min(3, Math.floor(Number(merged.maxSegments) || 3)));
   return merged;
 }
 
-export const settingsStorage = createStorage<Settings>('nb.settings', DEFAULT_SETTINGS, {
+const rawSettingsStorage = createStorage<Settings>('nb.settings', DEFAULT_SETTINGS, {
   liveUpdate: true,
   merge: mergeSettings,
 });
+
+/**
+ * Principal-scoped profile (.30.9): profileName/customInstructions
+ * belong to the principal who set them. Another principal reads them
+ * blank, and their unrelated settings writes preserve the owner's
+ * stored profile instead of overwriting or inheriting it. Legacy
+ * unowned profile fields are visible to the local principal only.
+ */
+function profileVisibleTo(settings: Settings, principal: string): boolean {
+  if (settings.profileOwner) return settings.profileOwner === principal;
+  return isLocalPrincipal(principal);
+}
+
+function scopedSettings(settings: Settings, principal: string): Settings {
+  const own = settings.profileByOwner?.[principal];
+  if (own) return { ...settings, profileName: own.profileName, customInstructions: own.customInstructions };
+  if (profileVisibleTo(settings, principal)) return settings;
+  return { ...settings, profileName: '', customInstructions: '' };
+}
+
+let lastKnownPrincipal = '';
+let scopedListeners: Array<() => void> = [];
+// Snapshot identity cache (.30.9): useSyncExternalStore requires a
+// stable getSnapshot result between changes.
+let snapshotCache: { raw: Settings; principal: string; scoped: Settings } | null = null;
+const emitScoped = () => scopedListeners.forEach(listener => listener());
+
+async function refreshScopedPrincipal(): Promise<string> {
+  lastKnownPrincipal = await peekPrincipal().catch(() => lastKnownPrincipal);
+  return lastKnownPrincipal;
+}
+
+rawSettingsStorage.subscribe(() => {
+  void refreshScopedPrincipal().then(emitScoped);
+});
+try {
+  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if ('lt.sync.v1' in changes || 'lt.localPrincipal.v1' in changes) void refreshScopedPrincipal().then(emitScoped);
+  });
+} catch {
+  /* no chrome.storage (unit tests) */
+}
+void refreshScopedPrincipal();
+
+export const settingsStorage: Storage<Settings> = {
+  async get() {
+    const [raw, principal] = await Promise.all([rawSettingsStorage.get(), refreshScopedPrincipal()]);
+    return scopedSettings(raw, principal);
+  },
+  async set(value) {
+    const raw = await rawSettingsStorage.get();
+    const principal = await currentPrincipal();
+    lastKnownPrincipal = principal;
+    const scopedPrevious = scopedSettings(raw, principal);
+    const next =
+      typeof value === 'function'
+        ? await (value as (previous: Settings) => Settings | Promise<Settings>)(scopedPrevious)
+        : value;
+    const profileChanged =
+      next.profileName !== scopedPrevious.profileName || next.customInstructions !== scopedPrevious.customInstructions;
+    // Writing a profile is record creation (.30.11): ensure an exact
+    // local partition. Non-profile settings writes never mint.
+    const owner = profileChanged ? await ensurePrincipal() : principal;
+    if (profileChanged) lastKnownPrincipal = owner;
+    const toStore: Settings = profileChanged
+      ? {
+          ...next,
+          profileOwner: owner,
+          profileByOwner: {
+            ...raw.profileByOwner,
+            [owner]: { profileName: next.profileName, customInstructions: next.customInstructions },
+          },
+        }
+      : {
+          // Preserve every principal's stored profile untouched.
+          ...next,
+          profileName: raw.profileName,
+          customInstructions: raw.customInstructions,
+          profileOwner: raw.profileOwner,
+          profileByOwner: raw.profileByOwner,
+        };
+    await rawSettingsStorage.set(toStore);
+    emitScoped();
+  },
+  getSnapshot() {
+    const raw = rawSettingsStorage.getSnapshot();
+    if (!raw) return null;
+    const principal = lastKnownPrincipal;
+    if (snapshotCache && snapshotCache.raw === raw && snapshotCache.principal === principal)
+      return snapshotCache.scoped;
+    // Fail closed until the principal is known.
+    const scoped = !principal ? { ...raw, profileName: '', customInstructions: '' } : scopedSettings(raw, principal);
+    snapshotCache = { raw, principal, scoped };
+    return scoped;
+  },
+  subscribe(listener) {
+    scopedListeners = [...scopedListeners, listener];
+    void refreshScopedPrincipal().then(emitScoped);
+    return () => {
+      scopedListeners = scopedListeners.filter(l => l !== listener);
+    };
+  },
+};
 
 export type { ProviderKind };
 
@@ -142,8 +267,56 @@ export interface ProviderConfig {
 
 export const providersStorage = createStorage<ProviderConfig[]>('nb.providers', [], { liveUpdate: true });
 
-/** API keys by provider id. Never exported, never logged, never sent anywhere but to their provider. */
+/**
+ * API keys by provider id (.31 P2-02). Never exported, never logged,
+ * never sent anywhere but to their provider. Scope is explicit:
+ * - 'session' (default for every new save): chrome.storage.session,
+ *   cleared when Chrome closes; not kept across sign-out/restart.
+ * - 'profile': chrome.storage.local ('nb.keys', the legacy store),
+ *   profile-wide — it stays after LumaTrail sign-out and is usable
+ *   by any LumaTrail account in this Chrome profile until removed
+ *   or moved into the vault. Only an explicit choice saves here.
+ * The vault remains the encrypted option.
+ */
 export const keysStorage = createStorage<Record<string, string>>('nb.keys', {}, { liveUpdate: true });
+export const sessionKeysStorage = createStorage<Record<string, string>>(
+  'nb.keys.session',
+  {},
+  {
+    area: 'session',
+    liveUpdate: true,
+  },
+);
+export type KeyScope = 'session' | 'profile';
+export const DEFAULT_KEY_SCOPE: KeyScope = 'session';
+
+export async function providerKeys(): Promise<Record<string, string>> {
+  const [profile, session] = await Promise.all([keysStorage.get(), sessionKeysStorage.get()]);
+  return { ...profile, ...session };
+}
+export async function keyScopeOf(providerId: string): Promise<KeyScope | null> {
+  const [profile, session] = await Promise.all([keysStorage.get(), sessionKeysStorage.get()]);
+  if (session[providerId]) return 'session';
+  if (profile[providerId]) return 'profile';
+  return null;
+}
+/** Save in exactly one plain scope (default session); removes the other plain copy. */
+export async function saveProviderKey(
+  providerId: string,
+  key: string,
+  scope: KeyScope = DEFAULT_KEY_SCOPE,
+): Promise<void> {
+  const target = scope === 'session' ? sessionKeysStorage : keysStorage;
+  const other = scope === 'session' ? keysStorage : sessionKeysStorage;
+  await target.set(k => ({ ...k, [providerId]: key }));
+  await other.set(({ [providerId]: _removed, ...rest }) => rest);
+}
+export async function removeProviderKey(providerId: string): Promise<void> {
+  await Promise.all([
+    keysStorage.set(({ [providerId]: _a, ...rest }) => rest),
+    sessionKeysStorage.set(({ [providerId]: _b, ...rest }) => rest),
+  ]);
+}
 
 export const LOCAL_KINDS: ReadonlySet<ProviderKind> = new Set(['ollama', 'lmstudio']);
 

@@ -220,6 +220,8 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
         : '… 1 captured frame could not be placed under its iframe (not in the accessibility tree, for example inside aria-hidden) and is not shown; a screenshot paints over it.',
     );
   if (capture.frames[0]?.status !== 'captured') notices.push('The main frame could not be captured.');
+  for (const frame of capture.frames)
+    if (frame.partial) notices.push(`… partial coverage: ${frame.partial}. Use find or scope for the rest.`);
   if (deepCut)
     notices.push(
       `… ${deepCut} part${deepCut > 1 ? 's' : ''} of the page ${deepCut > 1 ? 'are' : 'is'} nested deeper than ${MAX_TREE_DEPTH} levels: only controls the layout snapshot finds there are listed, under the deepest element shown.`,
@@ -283,7 +285,15 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
     unplaced,
     secrets,
     sensitiveSignIn,
-    status: counts.failed || counts.skipped || cutLines || lost || virtualOmissions.length ? 'partial' : 'complete',
+    status:
+      counts.failed ||
+      counts.skipped ||
+      cutLines ||
+      lost ||
+      virtualOmissions.length ||
+      capture.frames.some(f => f.partial)
+        ? 'partial'
+        : 'complete',
     frames: counts,
     captureMs: capture.ms,
   };

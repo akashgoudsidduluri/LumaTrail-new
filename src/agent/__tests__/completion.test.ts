@@ -32,7 +32,13 @@ const doneCall = (outcome: string, id: string, summary = 'Summary.') => ({
 
 async function run(script: ScriptedReply[], layer: FakeLayer, extra: Partial<LoopOptions> = {}) {
   const c = await createConversation({ mode: 'ask' });
-  await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text: 'Task' }] } });
+  // Response-only placeholder prompt (.30.4): a bare noun like "Task"
+  // is now an unproved generic obligation, which is not what these
+  // debt/done mechanics tests exercise.
+  await appendEntry(c.id, {
+    type: 'message',
+    message: { role: 'user', parts: [{ type: 'text', text: 'Summarize the page' }] },
+  });
   const scripted = new ScriptedModel(script);
   const loop = new AgentLoop({
     conversationId: c.id,
@@ -119,7 +125,9 @@ describe('done and verification debt', () => {
       layer,
     );
     expect(texts.d1).toMatch(/^refused: you have not seen the result of this action: click/);
-    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    // .31 P0: a click + read is not matching proof for the request,
+    // so the accepted ending is answered, never success.
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered' });
   });
 
   it('ends as partial after two refusals in a row', async () => {
@@ -156,7 +164,7 @@ describe('done and verification debt', () => {
     // The tab closes itself after the click.
     setTimeout(() => (layer.tabsData = { tabs: [], activeTabId: null }), 0);
     const { end } = await c;
-    expect(end.outcome).toBe('success');
+    expect(end.outcome).toBe('answered');
     expect(end.summary).toMatch(/not verified, the tab closed/);
   });
 
@@ -181,7 +189,7 @@ describe('ending with plain text', () => {
       [{ toolCalls: [call('read', {}, 'r')] }, { text: 'The answer.' }],
       new FakeLayer(),
     );
-    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    expect(end).toMatchObject({ status: 'done', outcome: 'answered' });
     expect(notes).toBe(0);
   });
 
@@ -271,7 +279,8 @@ describe('the hand-over', () => {
     // The hand-over stops the batch; the call is never sent again.
     expect(texts.x).toMatch(/^skipped/);
     expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(1);
-    expect(end.outcome).toBe('success');
+    // Hand-over return alone is not matching proof (.31 P0).
+    expect(end.outcome).toBe('answered');
   });
 
   it('tells the model when the user cancels', async () => {

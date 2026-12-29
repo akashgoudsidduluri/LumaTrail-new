@@ -63,6 +63,22 @@ export function recordDialog(ctx: ToolContext, dialog: DialogInfo): string {
 
 const FRAME_TAGS = ['iframe', 'frame', 'object', 'embed'];
 
+/**
+ * Outcome classification (.30.5 P1-05), reported separately from the
+ * three receipt facts: a met postcondition is confirmed even when this
+ * call dispatched nothing (already in the desired state); nothing sent
+ * is no-dispatch; anything sent without a verified postcondition is
+ * dispatched-unconfirmed and must be looked at before any repeat.
+ */
+export function classifyOutcome(
+  dispatched: boolean | 'unknown',
+  postcondition: ActionReceipt['postcondition'],
+): NonNullable<ActionReceipt['outcome']> {
+  if (postcondition?.status === 'met') return 'confirmed';
+  if (dispatched === false) return 'no-dispatch';
+  return 'dispatched-unconfirmed';
+}
+
 export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutcome> {
   assertNoModal(ctx);
   return withTarget(ctx, args.target, async first => {
@@ -79,15 +95,26 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
       await preflightNavigation(ctx, target.frame, target.objectId, 'activate', target.description);
       return { target, actionable };
     };
-    // Detached-target retry (.30 P1): a timer re-render can replace the
-    // node between resolve and dispatch. Retry (bounded, 3 attempts),
-    // re-resolving with
+    // Detached-target retry (.30 P1, .30.4 P1-06): a timer re-render
+    // can replace the node between resolve and dispatch. Retry
+    // (bounded, 5 attempts within the timeout budget), re-resolving with
     // unique unchanged identity, only when nothing was dispatched:
     // prepare-phase detachment, or a dispatch-guard refusal with
     // delivered === false and no user prompt consumed. A gate-phase
     // TARGET_CHANGED (site/identity changed while the user decided) is
     // terminal and surfaces as itself. Never replay a delivered click.
     let current = first;
+    const retryDeadline = Date.now() + (args.timeoutMs ?? 10_000);
+    // Desired toggle state, for the no-second-click check on retry.
+    let desiredChecked: boolean | undefined = args.expect?.checked;
+    if (desiredChecked === undefined && ['checkbox', 'switch', 'radio'].includes(first.record.print.role)) {
+      const before = await ctx
+        .tab()
+        .probe?.call<{ checked?: boolean }>(first.frame, first.objectId, 'state')
+        .catch(() => null);
+      if (typeof before?.checked === 'boolean')
+        desiredChecked = first.record.print.role === 'radio' ? true : !before.checked;
+    }
     try {
       for (let attempt = 0; ; attempt++) {
         let phase: 'prepare' | 'gate' | 'dispatch' = 'prepare';
@@ -132,7 +159,20 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
                 `${target.description} is a ${gate.category} action (${gate.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
               );
             }
-            const { outcome, evidence } = await withEvidence(ctx, target, args.expect, {}, () =>
+            // Implicit postcondition (.30.3 P1-07): a plain click on a
+            // checkbox/switch/radio must flip its checked state. Driver
+            // "ok" alone never proves the toggle happened (cart timer
+            // re-render lost clicks silently).
+            let expect = args.expect;
+            if (expect?.checked === undefined && ['checkbox', 'switch', 'radio'].includes(target.record.print.role)) {
+              const before = await ctx
+                .tab()
+                .probe!.call<{ checked?: boolean }>(target.frame, target.objectId, 'state')
+                .catch(() => null);
+              if (typeof before?.checked === 'boolean')
+                expect = { ...expect, checked: target.record.print.role === 'radio' ? true : !before.checked };
+            }
+            const { outcome, evidence } = await withEvidence(ctx, target, expect, {}, () =>
               dispatchClick(ctx, target, actionable.point, {
                 button: args.button,
                 count: args.count,
@@ -145,6 +185,7 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
               target: `[${target.record.ref}] ${target.description}`,
               mechanism: 'pointer',
               dispatched: outcome.dispatched,
+              outcome: classifyOutcome(outcome.dispatched, evidence.postcondition),
               reachedTarget: outcome.reachedTarget,
               effect: evidence.effect,
               postcondition: evidence.postcondition,
@@ -159,18 +200,63 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
             if (target !== first && target !== current) await releaseTarget(ctx, target);
           }
         } catch (error) {
+          const isToggle = ['checkbox', 'switch', 'radio'].includes(first.record.print.role);
           const retryable =
-            attempt < 1 &&
+            attempt < 20 &&
+            Date.now() < retryDeadline &&
             error instanceof LayerError &&
             ['NODE_DETACHED', 'TARGET_CHANGED'].includes(error.code) &&
-            error.delivered === false &&
+            (error.delivered === false ||
+              // Pointer moved but no press sent on a toggle, or the
+              // press landed and its release was withheld because the
+              // node was replaced mid-click (no toggle completed):
+              // safe to re-resolve only when the desired state is
+              // known, so it is re-observed before any retry that
+              // could reverse a change (.30.5 P1-05). Identity-change
+              // refusals and unknown-desired-state toggles stay terminal.
+              (isToggle &&
+                desiredChecked !== undefined &&
+                /no press was sent|release was withheld/.test(error.message))) &&
             (phase === 'prepare' || (phase === 'dispatch' && gate !== undefined && !gate.prompted));
           if (!retryable) throw error;
           if (current !== first) await releaseTarget(ctx, current);
           try {
             current = await resolveTarget(ctx, args.target);
-          } catch {
-            throw error;
+          } catch (reresolveError) {
+            // Name both failures: the original detachment and why the
+            // current identity could not be re-resolved.
+            throw new LayerError(
+              error.code,
+              `${error.message} Re-resolving the current identity also failed: ${reresolveError instanceof Error ? reresolveError.message : String(reresolveError)}`,
+              { delivered: error.delivered },
+            );
+          }
+          // No second click (.30.4 P1-06): if the re-rendered control
+          // already shows the desired checked state, the toggle is
+          // verified as-is — clicking again would undo it.
+          if (desiredChecked !== undefined && ['checkbox', 'switch', 'radio'].includes(current.record.print.role)) {
+            const nowState = await ctx
+              .tab()
+              .probe?.call<{ checked?: boolean }>(current.frame, current.objectId, 'state')
+              .catch(() => null);
+            // Desired state could not be re-observed (the node was
+            // replaced again): clicking could reverse a change that
+            // already landed, so do not dispatch — re-resolve and
+            // re-observe on the next bounded attempt (.30.5 P1-05).
+            if (typeof nowState?.checked !== 'boolean') continue;
+            if (nowState.checked === desiredChecked) {
+              const receipt: ActionReceipt = {
+                action: 'click',
+                target: `[${current.record.ref}] ${current.description}`,
+                mechanism: 'pointer',
+                dispatched: false,
+                outcome: 'confirmed',
+                effect: { verdict: 'none', signals: ['already in the desired state after re-render; no second click'] },
+                postcondition: { status: 'met', detail: `checked is ${desiredChecked}` },
+                ...(gate ? sensitivity(gate) : {}),
+              };
+              return withPageState(ctx, args.observe, { receipt, data: {} });
+            }
           }
         }
       }
@@ -206,6 +292,7 @@ export async function hover(ctx: ToolContext, args: HoverArgs): Promise<ToolOutc
       target: `[${target.record.ref}] ${target.description}`,
       mechanism: 'pointer',
       dispatched: outcome.dispatched,
+      outcome: classifyOutcome(outcome.dispatched, evidence.postcondition),
       effect: evidence.effect,
       postcondition: evidence.postcondition,
       ...(actionable.recovery ? { recovery: actionable.recovery } : {}),
@@ -259,6 +346,7 @@ export async function scroll(ctx: ToolContext, args: ScrollArgs): Promise<ToolOu
         target: `to [${target.record.ref}] ${target.description}`,
         mechanism: 'pointer',
         dispatched: true,
+        outcome: 'dispatched-unconfirmed',
         effect: { verdict: 'changed', signals: ['scrolled into view'] },
       };
       return withPageState(ctx, args.observe, { receipt });
@@ -308,6 +396,7 @@ export async function scroll(ctx: ToolContext, args: ScrollArgs): Promise<ToolOu
       target: container ? `[${container.record.ref}] ${container.description}` : 'page',
       mechanism: 'pointer',
       dispatched: outcome.dispatched,
+      outcome: classifyOutcome(outcome.dispatched, undefined),
       effect: { verdict: moved !== 0 ? 'changed' : 'none', signals },
     };
     return withPageState(ctx, args.observe, {

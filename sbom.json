@@ -1,6 +1,6 @@
 {
   "name": "lumatrail",
-  "version": "0.30.2",
+  "version": "0.31.1",
   "licence": "Apache-2.0",
   "generatedFrom": "package.json + pnpm-lock.yaml + installed package metadata (scripts/generate-notices.mjs)",
   "directRuntime": [

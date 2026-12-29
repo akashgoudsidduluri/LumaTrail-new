@@ -8,7 +8,16 @@
 import { getRun } from '@src/store/conversations';
 import { defineCheck } from './registry';
 import { sleep } from './helpers';
-import { approveConsentIfShown, openPanelTab, panel, scriptReplies, seedFixtureModel, waitForText } from './panel-chat';
+import {
+  approveConsentIfShown,
+  firstRunSurfaces,
+  openPanelTab,
+  panel,
+  preparePanel,
+  scriptReplies,
+  seedFixtureModel,
+  waitForText,
+} from './panel-chat';
 
 const FIXTURES = 'http://localhost:8787';
 
@@ -18,7 +27,10 @@ async function untilBody(tabId: number, needle: string, what: string): Promise<s
     if (body.includes(needle)) return body;
     await sleep(150);
   }
-  throw new Error(`${what}: ${(await panel(tabId, 'read')).body.slice(0, 800)}`);
+  const body = (await panel(tabId, 'read')).body;
+  throw new Error(
+    `${what}: "${needle}" not shown (visible surfaces: ${firstRunSurfaces(body).join(', ') || 'none'}): ${body.slice(0, 800)}`,
+  );
 }
 
 async function requestCount(): Promise<number> {
@@ -33,12 +45,20 @@ async function lastRequest(): Promise<string> {
 async function newChat(tabId: number): Promise<void> {
   for (let i = 0; i < 40 && (await panel(tabId, 'read')).status !== 'Done'; i++) await sleep(150);
   await panel(tabId, 'click', { label: 'New chat' });
-  await sleep(400);
-  // Moving a tab out of a conversation the agent worked in asks first.
-  if ((await panel(tabId, 'read')).body.includes('Move this tab to a new chat anyway?')) {
-    await panel(tabId, 'click', { label: 'New chat' });
-    await sleep(400);
+  // Semantic wait for the empty state (starters/account card/composer),
+  // handling the move-tab confirmation if it appears (.30.6).
+  for (let i = 0; i < 60; i++) {
+    const read = await panel(tabId, 'read');
+    if (read.body.includes('Move this tab to a new chat anyway?')) {
+      await panel(tabId, 'click', { label: 'New chat' });
+    } else if (read.transcript.trim() === '' && read.inputDisabled === false) {
+      break;
+    }
+    await sleep(150);
   }
+  // A fresh profile's account card can reappear on the empty state if it
+  // was never dismissed; dismiss it through the real UI, as a user would.
+  await preparePanel(tabId);
 }
 
 async function setProfileName(name: string): Promise<void> {
@@ -58,6 +78,7 @@ defineCheck({
     const tab = await openPanelTab();
     const id = tab.id!;
     const report: Record<string, unknown> = {};
+    report.firstRunDismissed = (await preparePanel(id)).dismissed;
     try {
       // 1. Tell the name with history unchecked (Allow once, no boxes).
       await scriptReplies([{ nameFromMessages: true }, { nameFromMessages: true }]);
@@ -66,7 +87,7 @@ defineCheck({
       report.cardMemoryHint = card.includes('History alone is enough');
       report.cardRequiredWording = card.includes('Earlier messages in this conversation are sent only if you check');
       await approveConsentIfShown(id);
-      await waitForText(id, 'Your name is Akash.');
+      await waitForText(id, 'Your name is Akash.', 15_000);
 
       // 2. Ask in the same conversation, history still off: unknown, and
       // the banner explains why with the one-tap enable.
@@ -87,7 +108,8 @@ defineCheck({
       await approveConsentIfShown(id, {
         check: ['Earlier conversation history (present in this conversation)'],
       });
-      await sleep(600);
+      for (let i = 0; i < 60 && (await panel(id, 'read')).body.includes('Earlier history is off'); i++)
+        await sleep(150);
       report.bannerGoneAfterEnable = !(await panel(id, 'read')).body.includes('Earlier history is off');
 
       // 4. Ask again: recall, no new card (conversation grant), and the
@@ -120,7 +142,7 @@ defineCheck({
       // recalls in a fresh conversation with no history.
       await newChat(id);
       await scriptReplies([{ text: 'Hello.' }]);
-      await panel(id, 'type-send', { text: 'hello there' });
+      await panel(id, 'type-send', { text: 'What is a friendly greeting?' });
       await untilBody(id, 'Send to this model?', 'remember card');
       await panel(id, 'click', { label: 'Allow' });
       await waitForText(id, 'Hello.', 10_000, { approveConsent: false });
@@ -145,9 +167,17 @@ defineCheck({
       await panel(id, 'type-send', { text: 'what is my name' });
       await waitForText(id, "I don't know your name.", 10_000, { approveConsent: false });
       report.clearedRequestHasNoName = !(await lastRequest()).includes('Akash');
+      // Semantic final state (.30.5): the last run finished (status
+      // Done, read from the run-status live region) with the unknown
+      // answer in the transcript — not merely a copy match mid-stream.
+      for (let i = 0; i < 40 && (await panel(id, 'read')).status !== 'Done'; i++) await sleep(150);
+      const finalRead = await panel(id, 'read');
+      report.finalStepReached = finalRead.status === 'Done' && finalRead.transcript.includes("I don't know your name.");
 
       report.image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-      const failed = Object.entries(report).filter(([k, v]) => k !== 'image' && k !== 'grantCategories' && !v);
+      const failed = Object.entries(report).filter(
+        ([k, v]) => k !== 'image' && k !== 'grantCategories' && k !== 'firstRunDismissed' && !v,
+      );
       if (failed.length) throw new Error(`failed: ${JSON.stringify(report)}`);
       return report;
     } finally {

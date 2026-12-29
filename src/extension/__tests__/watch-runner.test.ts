@@ -24,7 +24,12 @@ function installChrome(withNotifications = true) {
   (globalThis as Record<string, unknown>).chrome = {
     storage: {
       local: {
-        get: async (key: string) => ({ [key]: store.get(key) }),
+        get: async (key: string | string[] | null) =>
+          key === null
+            ? Object.fromEntries(store)
+            : Array.isArray(key)
+              ? Object.fromEntries(key.map(k => [k, store.get(k)]))
+              : { [key]: store.get(key) },
         set: async (obj: Record<string, unknown>) => {
           for (const [k, v] of Object.entries(obj)) store.set(k, structuredClone(v));
         },
@@ -215,7 +220,7 @@ describe('checks, alerts, serialization', () => {
     vi.stubGlobal('fetch', respond('<body>Price ₹649</body>'));
     await upsertWatch(make('w1'));
     await runWatchCheck('w1');
-    expect(store.has(WATCHES_KEY)).toBe(true);
+    expect([...store.keys()].some(k => k.startsWith('lt.watches.'))).toBe(true); // exact local partition (.30.8)
     await clearAllWatchData();
     expect(await listWatches()).toEqual([]);
     expect(await listWatchNotices()).toEqual([]);

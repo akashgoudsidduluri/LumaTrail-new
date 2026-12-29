@@ -52,7 +52,10 @@ import {
 import { getSyncConfig } from '@src/store/sync';
 import { handleWatchRequest, listenForWatchAlarms } from './watch-runner';
 import type { WatchRequestMessage } from './watch-runner';
-import { syncRelayClient } from './relay-client';
+import { stopRelayClient, syncRelayClient } from './relay-client';
+import { lockVault } from '@src/store/vault';
+import { rememberedConsentStore } from './consent-store';
+import { siteRulesStorage } from '@src/store/settings';
 import { handleVaultRequest } from './vault-request';
 import { handleMemoryRequest } from './memory-request';
 import type { MemoryRequestMessage } from './memory-request';
@@ -66,7 +69,30 @@ export const runManager = new RunManager();
 chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area !== 'local') return;
   const change = changes['lt.sync.v1'];
-  if (change && principalSwitch(change.oldValue, change.newValue)) runManager.stopAllForIdentityChange();
+  // Local principal rotation (.30.9) is a switch too: a new local id
+  // replacing an old one clears the same device-global grants.
+  const localChange = changes['lt.localPrincipal.v1'];
+  const localRotation =
+    !!localChange &&
+    typeof localChange.oldValue === 'string' &&
+    typeof localChange.newValue === 'string' &&
+    localChange.oldValue !== localChange.newValue;
+  if (localRotation || (change && principalSwitch(change.oldValue, change.newValue))) {
+    runManager.stopAllForIdentityChange();
+    // Device-global grants do not survive a principal switch
+    // (.30.8 P0-16): vault locks, relay active command clears,
+    // remembered consent and site-allow rules are revoked. Blocked
+    // sites (a safety list) and provider/connector configuration
+    // remain device-global — see the .30.8 report.
+    lockVault();
+    stopRelayClient();
+    void rememberedConsentStore()
+      .revokeAll()
+      .catch(() => undefined);
+    void siteRulesStorage
+      .set(rules => Object.fromEntries(Object.entries(rules).filter(([, e]) => e.rule !== 'allow')))
+      .catch(() => undefined);
+  }
 });
 listenForPanels(runManager);
 listenForSelections(runManager);

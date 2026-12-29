@@ -85,7 +85,8 @@ describe('inlining at the start of a run', () => {
 
   it('ignores a file of another conversation', async () => {
     const c = await createConversation({ mode: 'ask' });
-    const other = await file('someone-else', 'secret.txt', 'text/plain', 'not yours');
+    const otherConversation = await createConversation({ mode: 'ask' });
+    const other = await file(otherConversation.id, 'secret.txt', 'text/plain', 'not yours');
     expect(
       await attachmentParts([other], { conversationId: c.id, wrap, contextWindow: 16_384, vision: false }),
     ).toEqual([]);
@@ -101,7 +102,8 @@ describe('read_attachment', () => {
     expect(r.text).toContain('characters 9000 to 9600 of 10000');
     expect(r.text).toContain('source=attachment «log.txt»');
     expect(r.text).toContain('… 400 more characters; read on with offset 9600.');
-    const theirs = await file('other', 'x.txt', 'text/plain', 'no');
+    const otherConversation = await createConversation({ mode: 'ask' });
+    const theirs = await file(otherConversation.id, 'x.txt', 'text/plain', 'no');
     expect((await readAttachment({ id: theirs.id }, { conversationId: c.id, wrap })).text).toMatch(/^error NOT_FOUND/);
     const img = await file(c.id, 'a.png', 'image/png', 'x');
     expect((await readAttachment({ id: img.id }, { conversationId: c.id, wrap })).text).toMatch(

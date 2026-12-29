@@ -16,6 +16,8 @@ import {
   extractList,
   extractNumber,
   identityMatchesBaseline,
+  intendedProductMatches,
+  isInstallmentContext,
   productIdentity,
   extractPrice,
   extractValue,
@@ -128,6 +130,12 @@ export interface WatchRecipe {
   variantFingerprint?: string;
   /** Product name at baseline, for the product-changed notice. */
   baselineProduct?: string;
+  /** Intended product identity, separate from the display name
+   *  (.30.8 P0-23): renaming a nickname never breaks binding, and
+   *  resume-accept rebinds this to the new product. */
+  intendedProduct?: string;
+  /** New product identity seen when paused product-changed. */
+  pendingProduct?: string;
   /** Proof keys for absence conditions: presence was actually observed once. */
   absenceProof?: string[];
   history: WatchHistoryEntry[];
@@ -451,11 +459,45 @@ export function newWatch(input: ValidWatchInput | WatchInput, now: number = Date
     state: 'active',
     onTrigger: 'notify',
     windowHours: input.windowHours,
+    intendedProduct: input.name,
     nextRunAt: now,
     consecutiveFailures: 0,
     consecutiveBlocked: 0,
     history: [],
   };
+}
+
+/**
+ * Retry identity (.30.3 P1-02): a create identical in every material
+ * parameter returns the existing recipe. Same product with a different
+ * schedule is NOT identical — it is a second independent watch, and
+ * only an explicit update mutates a recipe.
+ */
+export function findIdenticalWatch(
+  current: readonly WatchRecipe[],
+  input: ValidWatchInput,
+  now: number,
+): WatchRecipe | undefined {
+  return current.find(w => {
+    if (
+      w.url !== input.url ||
+      w.name !== input.name ||
+      JSON.stringify(w.condition) !== JSON.stringify(input.condition) ||
+      w.state === 'expired' ||
+      w.state === 'exhausted' ||
+      w.expiresAt <= now
+    )
+      return false;
+    const remainingDays = Math.max(1, Math.ceil((w.expiresAt - now) / 86_400_000));
+    return (
+      w.intervalMinutes === input.intervalMinutes &&
+      w.maxRuns === input.maxRuns &&
+      (w.windowHours ?? undefined) === (input.windowHours ?? undefined) &&
+      w.extract === input.extract &&
+      (w.selector ?? undefined) === (input.selector ?? undefined) &&
+      remainingDays === input.lifetimeDays
+    );
+  });
 }
 
 export function watchConditionLabel(condition: WatchCondition): string {
@@ -493,11 +535,117 @@ export function watchConditionLabel(condition: WatchCondition): string {
   }
 }
 
-export function watchConsentScope(input: ValidWatchInput): string {
+/** Exact local time for a scheduled check, for approval/edit surfaces. */
+export function watchNextCheckLabel(nextRunAt: number | undefined, now: number = Date.now()): string {
+  if (nextRunAt === undefined) return 'no next check scheduled';
+  const when = new Date(nextRunAt).toLocaleString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  return nextRunAt <= now ? `next check overdue (was ${when}); runs when Chrome next wakes` : `next check ${when}`;
+}
+
+const WATCH_COLOURS = new Set([
+  'black',
+  'white',
+  'red',
+  'blue',
+  'green',
+  'grey',
+  'gray',
+  'silver',
+  'gold',
+  'pink',
+  'purple',
+  'orange',
+  'yellow',
+  'brown',
+  'beige',
+  'teal',
+  'navy',
+  'maroon',
+  'cream',
+  'charcoal',
+  'midnight',
+  'starlight',
+]);
+
+function mismatchTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/(\d)\s+(gb|tb|mb|ml|kg|mah|inch|inches|cm|mm)\b/g, '$1$2')
+    .split(/[^a-z0-9₹$€£.]+/)
+    .filter(Boolean);
+}
+
+function mismatchField(token: string): 'capacity/size' | 'colour' | 'model' | 'price' | 'variant' {
+  if (/^\d+(\.\d+)?(gb|tb|mb|ml|l|kg|g|mah|inch|inches|in|cm|mm|w)$/.test(token)) return 'capacity/size';
+  if (WATCH_COLOURS.has(token)) return 'colour';
+  if (/^[₹$€£]?\d[\d,.]*$/.test(token)) return 'price';
+  if (/[a-z]/.test(token) && /\d/.test(token)) return 'model';
+  return 'variant';
+}
+
+/**
+ * Which field actually differs between the watched product and the page
+ * (.30.5 P2-05). The two names often look identical at a glance — the
+ * difference is one token (256GB vs 128GB, red vs blue, X42 vs X43) —
+ * so name that field and both values instead of quoting both names.
+ * Fingerprints (structured SKU/variant tokens) are compared too, for
+ * when the visible names really are the same.
+ */
+export function describeProductMismatch(
+  watchName: string,
+  pageName: string,
+  baselineFingerprint?: string,
+  pageFingerprint?: string,
+): string {
+  const watchTokens = mismatchTokens(watchName);
+  const pageTokens = mismatchTokens(pageName);
+  const onlyWatch = watchTokens.filter(t => !pageTokens.includes(t));
+  const onlyPage = pageTokens.filter(t => !watchTokens.includes(t));
+  const fields = new Map<string, { watch: string[]; page: string[] }>();
+  for (const t of onlyWatch) {
+    const f = mismatchField(t);
+    fields.set(f, { watch: [...(fields.get(f)?.watch ?? []), t], page: fields.get(f)?.page ?? [] });
+  }
+  for (const t of onlyPage) {
+    const f = mismatchField(t);
+    fields.set(f, { watch: fields.get(f)?.watch ?? [], page: [...(fields.get(f)?.page ?? []), t] });
+  }
+  // Generic watch words ("price watch") are not a product difference.
+  const variant = fields.get('variant');
+  if (variant)
+    fields.set('variant', {
+      watch: variant.watch.filter(t => !['price', 'watch', 'alert', 'below', 'above'].includes(t)),
+      page: variant.page,
+    });
+  const parts = [...fields.entries()]
+    .filter(([, v]) => v.watch.length || v.page.length)
+    .map(([field, v]) => `${field}: watch “${v.watch.join(' ') || '—'}”, page “${v.page.join(' ') || '—'}”`);
+  if (parts.length) return `What differs — ${parts.join('; ')}.`;
+  const base = new Set((baselineFingerprint ?? '').split(' ').filter(Boolean));
+  const page = new Set((pageFingerprint ?? '').split(' ').filter(Boolean));
+  const baseOnly = [...base].filter(t => !page.has(t));
+  const pageOnly = [...page].filter(t => !base.has(t));
+  if (baseOnly.length || pageOnly.length)
+    return (
+      'The visible names look the same; the structured variant/SKU tokens differ — ' +
+      `watch “${baseOnly.join(' ') || '—'}”, page “${pageOnly.join(' ') || '—'}”.`
+    );
+  return 'The names look the same, but the variant identity no longer matches the baseline.';
+}
+
+export function watchConsentScope(input: ValidWatchInput, now: number = Date.now()): string {
   return (
     `Reads ${input.url} every ${input.intervalMinutes} minutes for ${input.lifetimeDays} day(s), ` +
     `at most ${input.maxRuns} checks, and will notify when ${watchConditionLabel(input.condition)}. ` +
-    'First check starts right after you approve. Static fetch only (no JavaScript, no sign-in pages); ' +
+    `First check starts right after you approve — approving now means first check about ${new Date(now).toLocaleString()}, ` +
+    `then ${watchNextCheckLabel(now + input.intervalMinutes * 60_000, now)}. Static fetch only (no JavaScript, no sign-in pages); ` +
     'private/local/metadata addresses and redirects to them are refused; ' +
     'runs on this device while Chrome is open, checks are best-effort. Extraction is on-device; no model is called, ' +
     'nothing is sent anywhere except the page request itself, and a watch can never write, submit, purchase, book or sign in. ' +
@@ -538,6 +686,8 @@ export interface WatchEvaluation {
   productChanged?: boolean;
   /** Proof keys for absence conditions: presence was actually observed once. */
   absenceProof?: string[];
+  /** Intended product bound at first trustworthy sample (.30.9). */
+  intendedProduct?: string;
 }
 
 export interface WatchFetchContext {
@@ -728,6 +878,11 @@ function evaluateLevel(
       } else {
         const { found, text } = selectedText(ctx, sel);
         if (!found || !text) return uncertain('Number source not found on the page.');
+        // Number-level EMI guard (.30.9): an installment figure read
+        // through a selector is not the watched number.
+        const numberMatch = /-?[\d][\d.,\s]{0,40}\d|-?\d/.exec(text);
+        if (numberMatch && isInstallmentContext(text, numberMatch.index, numberMatch[0].length))
+          return uncertain('The number found is an EMI/installment figure, not the watched value; not guessing.');
         const num = extractNumber(text);
         if (num === undefined) return uncertain('No number found on the page.');
         if (num === 'ambiguous') return uncertain('Number format is ambiguous; not guessing.');
@@ -895,6 +1050,48 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
     };
   const ctx: EvalCtx = { watch, root, body, text, status: fetchCtx.status, now };
 
+  // Identity for ALL condition kinds (.30.9): text-equals,
+  // item-appears, count, text-changes, new-item, disappears and
+  // count-zero bind to the same product identity as price watches —
+  // a swapped product must never trigger any of them. Only
+  // http-not-ok (a status watch, no product) is exempt.
+  const identity = watch.condition.kind === 'http-not-ok' ? null : productIdentity(root);
+  if (identity) {
+    const intended = intendedProductMatches(watch.intendedProduct ?? watch.name, identity);
+    const blankAfterBaseline = !identity.name && !identity.fingerprint && !!watch.variantFingerprint;
+    if (intended === 'mismatch' || intended === 'blank' || blankAfterBaseline) {
+      return {
+        status: 'uncertain',
+        triggered: false,
+        productChanged: true,
+        detail:
+          intended === 'mismatch'
+            ? `Product changed / mismatch: this page shows “${identity.name.slice(0, 80)}”, but the watch is for “${watch.name.slice(0, 80)}”. ${describeProductMismatch(watch.name, identity.name, watch.variantFingerprint, identity.fingerprint)} ` +
+              'Alerts are suspended and the watch is paused — resume only if this is the product you want, or delete and recreate it for the right variant.'
+            : `Product identity missing: the page no longer names the product${watch.baselineProduct ? ` (“${watch.baselineProduct.slice(0, 80)}”)` : ''}, so this page cannot be trusted for your watch. ` +
+              'Alerts are suspended and the watch is paused — check the page, then resume or recreate it with a selector for the exact product.',
+        value: identity.name.slice(0, 120) || undefined,
+      };
+    }
+    if (watch.variantFingerprint && identity.name && !identityMatchesBaseline(watch.variantFingerprint, identity)) {
+      return {
+        status: 'uncertain',
+        triggered: false,
+        productChanged: true,
+        detail:
+          `Product changed: this page now shows “${identity.name.slice(0, 80)}”` +
+          `${watch.baselineProduct ? `, but the watch is for “${watch.baselineProduct.slice(0, 80)}”` : ''}. ${describeProductMismatch(watch.baselineProduct ?? watch.name, identity.name, watch.variantFingerprint, identity.fingerprint)} ` +
+          'Alerts are suspended and the watch is paused — resume it only if the new product is the one you want, or delete and recreate it.',
+        value: identity.name.slice(0, 120),
+      };
+    }
+  }
+  const identityFields = {
+    variantFingerprint: watch.variantFingerprint ?? (identity?.fingerprint || undefined),
+    baselineProduct: watch.baselineProduct ?? (identity?.name ? identity.name.slice(0, 160) : undefined),
+    intendedProduct: watch.intendedProduct ?? (identity?.name ? identity.name.slice(0, 160) : watch.name),
+  };
+
   if (watch.condition.kind === 'text-changes') {
     const { found, text: watched } = selectedText(ctx, watch.selector);
     if (!found || !watched)
@@ -907,6 +1104,7 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
         detail: 'Baseline recorded; later changes will notify.',
         baselineHash: hash,
         wasTrue: false,
+        ...identityFields,
       };
     const changed = hash !== watch.baselineHash;
     return {
@@ -915,6 +1113,7 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
       detail: changed ? 'Page text changed since the baseline.' : 'Page text unchanged.',
       baselineHash: hash,
       wasTrue: false,
+      ...identityFields,
     };
   }
   if (watch.condition.kind === 'new-item') {
@@ -930,6 +1129,7 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
         baselineList: items,
         value: String(items.length),
         wasTrue: false,
+        ...identityFields,
       };
     const fresh = items.filter(i => !watch.baselineList!.includes(i));
     return {
@@ -939,37 +1139,10 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
       baselineList: items,
       value: fresh[0] ?? String(items.length),
       wasTrue: false,
+      ...identityFields,
     };
   }
 
-  // Variant baseline (.30.2): a price watch binds to the product seen
-  // at its first trustworthy sample. If the whole product at this URL
-  // changed (heading and offer agreeing about a different item), price
-  // alerts suspend with a product-changed notice instead of alerting
-  // for the original item at the new item's price.
-  const hasPrice = (c: WatchCondition): boolean => c.kind === 'price-below' || (c.conditions ?? []).some(hasPrice);
-  // A selector narrows the price node; it must not bypass variant
-  // identity (.30.2 eval): the page heading still names the product,
-  // and a selector retargeted at another variant's price is exactly
-  // the swap the fingerprint exists to catch.
-  const identity = hasPrice(watch.condition) ? productIdentity(root) : null;
-  if (
-    identity &&
-    watch.variantFingerprint &&
-    identity.name &&
-    !identityMatchesBaseline(watch.variantFingerprint, identity)
-  ) {
-    return {
-      status: 'uncertain',
-      triggered: false,
-      productChanged: true,
-      detail:
-        `Product changed: this page now shows “${identity.name.slice(0, 80)}”` +
-        `${watch.baselineProduct ? `, but the watch is for “${watch.baselineProduct.slice(0, 80)}”` : ''}. ` +
-        'Price alerts are suspended and the watch is paused — resume it only if the new product is the one you want, or delete and recreate it.',
-      value: identity.name.slice(0, 120),
-    };
-  }
   const outcome = evaluateLevel(watch.condition, ctx, watch.extract, watch.selector);
   if (outcome.kind === 'uncertain')
     return {
@@ -988,9 +1161,8 @@ export function evaluateWatch(watch: WatchRecipe, html: string, fetchCtx: WatchF
     value: outcome.value,
     wasTrue: nowTrue,
     baselineCurrency: outcome.currency ?? watch.baselineCurrency,
-    // First trustworthy price sample establishes the variant baseline.
-    variantFingerprint: watch.variantFingerprint ?? (identity?.fingerprint || undefined),
-    baselineProduct: watch.baselineProduct ?? (identity?.name ? identity.name.slice(0, 160) : undefined),
+    // First trustworthy sample establishes the variant baseline.
+    ...identityFields,
     absenceProof: outcome.proof,
   };
 }
@@ -1029,6 +1201,14 @@ export function applyWatchRun(watch: WatchRecipe, evaluation: WatchEvaluation, n
     baselineCurrency: evaluation.baselineCurrency ?? watch.baselineCurrency,
     variantFingerprint: evaluation.variantFingerprint ?? watch.variantFingerprint,
     baselineProduct: evaluation.baselineProduct ?? watch.baselineProduct,
+    intendedProduct: evaluation.intendedProduct ?? watch.intendedProduct ?? evaluation.baselineProduct ?? watch.name,
+    // Pending clears on an OK/triggered run (.30.9): a stale pending
+    // product must not rebind a later resume.
+    pendingProduct: evaluation.productChanged
+      ? (evaluation.value ?? watch.pendingProduct)
+      : ok
+        ? undefined
+        : watch.pendingProduct,
     absenceProof: evaluation.absenceProof?.length
       ? [...new Set([...(watch.absenceProof ?? []), ...evaluation.absenceProof])].slice(-16)
       : watch.absenceProof,
@@ -1060,6 +1240,36 @@ export function watchStateAt(watch: WatchRecipe, now: number): WatchState {
   if (now >= watch.expiresAt) return 'expired';
   if (watch.runs >= watch.maxRuns) return 'exhausted';
   return watch.state;
+}
+
+/**
+ * Schedule outcome of an explicit watch update (.30.4 P1-04): a
+ * schedule-only edit preserves the check budget (runs is untouched),
+ * never runs a check now, and reconciles the final state — a watch
+ * whose budget is spent is exhausted with no next run, never "active".
+ */
+export function watchUpdateSchedule(
+  watch: Pick<WatchRecipe, 'runs' | 'state' | 'nextRunAt'>,
+  next: { intervalMinutes: number; maxRuns: number; expiresAt: number },
+  now: number,
+): { state: WatchState; nextRunAt?: number; remaining: number } {
+  const remaining = Math.max(0, next.maxRuns - watch.runs);
+  const state: WatchState =
+    now >= next.expiresAt
+      ? 'expired'
+      : watch.runs >= next.maxRuns
+        ? 'exhausted'
+        : watch.state === 'paused'
+          ? 'paused'
+          : 'active';
+  const nextRunAt =
+    state === 'active'
+      ? Math.min(
+          watch.nextRunAt && watch.nextRunAt > now ? watch.nextRunAt : Number.POSITIVE_INFINITY,
+          now + next.intervalMinutes * 60_000,
+        )
+      : undefined;
+  return { state, nextRunAt, remaining };
 }
 
 export function isWatchDue(watch: WatchRecipe, now: number): boolean {
@@ -1164,6 +1374,8 @@ export function sanitizeWatches(raw: unknown): WatchRecipe[] {
       baselineCurrency: typeof w.baselineCurrency === 'string' ? w.baselineCurrency : undefined,
       variantFingerprint: typeof w.variantFingerprint === 'string' ? w.variantFingerprint.slice(0, 500) : undefined,
       baselineProduct: typeof w.baselineProduct === 'string' ? w.baselineProduct.slice(0, 160) : undefined,
+      intendedProduct: typeof w.intendedProduct === 'string' ? w.intendedProduct.slice(0, 160) : undefined,
+      pendingProduct: typeof w.pendingProduct === 'string' ? w.pendingProduct.slice(0, 160) : undefined,
       absenceProof: Array.isArray(w.absenceProof)
         ? w.absenceProof.filter((x): x is string => typeof x === 'string' && x.length <= 80).slice(0, 16)
         : undefined,
